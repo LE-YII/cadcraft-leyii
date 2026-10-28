@@ -41,6 +41,8 @@ pub struct GpuNotice {
 #[derive(Clone, Debug, Default)]
 pub struct Recovery {
     pub items: Vec<Recoverable>,
+    /// The row the buttons below the list act on, clamped to the list every frame.
+    pub selected: usize,
 }
 
 impl CadApp {
@@ -147,52 +149,63 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     let t = Tokens::get();
-    let mut open = None;
-    let mut discard = None;
+    let mut open = false;
+    let mut discard = false;
     let mut later = false;
+    // The buttons act on the selected row, so keep the index inside a list that may have shrunk.
+    let last = app.recovery.items.len() - 1;
+    if app.recovery.selected > last {
+        app.recovery.selected = last;
+    }
+    let mut selected = app.recovery.selected;
     crate::modal::instant(ctx, egui::Id::unique("cc_drawing_recovery")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(RichText::new(crate::tl!("Drawing Recovery")).strong());
         ui.add_space(4.0);
         ui.label(crate::tl!("CADCraft did not close normally. These drawings were autosaved:"));
         ui.add_space(6.0);
-        egui::Grid::new("cc_recovery_list").num_columns(4).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            for (i, item) in app.recovery.items.iter().enumerate() {
-                ui.label(&item.drawing);
-                ui.label(RichText::new(format!("{} UTC · {} KB", utc(item.modified), item.bytes.div_ceil(1024))).color(t.text_dim));
-                if ui.button(crate::tl!("Open")).clicked() {
-                    open = Some(i);
-                }
-                if ui.button(crate::tl!("Discard")).clicked() {
-                    discard = Some(i);
-                }
-                ui.end_row();
-            }
-        });
+        // One selectable row per drawing. Choosing a drawing is its own step: the buttons that act
+        // on it are in the row below, at one height with Later.
+        for (i, item) in app.recovery.items.iter().enumerate() {
+            let stamp = format!("{} UTC · {} KB", utc(item.modified), item.bytes.div_ceil(1024));
+            ui.selectable_value(&mut selected, i, format!("{}    {stamp}", item.drawing));
+        }
         ui.add_space(6.0);
         ui.label(RichText::new(crate::tl!("Opened drawings have no file name: save them to keep them.")).color(t.text_dim));
         ui.add_space(8.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // One row, right to left: Later, Discard, Open. All three sit on the same line, which the
+        // old layout did not (its Open/Discard were on the list row, its Later on the bottom edge).
+        // `allocate_ui_with_layout` with zero height makes the row just as tall as its buttons.
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(crate::tl!("Later")).on_hover_text(crate::tl!("Keep the files and ask again next time")).clicked() {
                 later = true;
+            }
+            if ui.button(crate::tl!("Discard")).clicked() {
+                discard = true;
+            }
+            if ui.button(crate::tl!("Open")).clicked() {
+                open = true;
             }
         });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             later = true;
         }
     });
-    if let Some(i) = open
-        && let Err(e) = app.recover_item(i)
-    {
+    app.recovery.selected = selected;
+    let i = selected;
+    if open && let Err(e) = app.recover_item(i) {
         app.set_status(e);
     }
-    if let Some(i) = discard {
+    if discard {
         app.discard_item(i);
     }
     if later {
         app.recovery.items.clear();
     }
-    if open.is_some() || discard.is_some() || later {
+    if app.recovery.items.is_empty() {
+        app.recovery.selected = 0;
+    }
+    if open || discard || later {
         ctx.request_repaint();
     }
 }
