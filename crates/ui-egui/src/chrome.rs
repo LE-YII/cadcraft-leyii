@@ -256,7 +256,29 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         if let Some(i) = close {
             app.request_close(Some(i));
         }
+        // The blank strip right of the last tab brings the menu bar back once it is hidden. With
+        // the bar shown this row has no empty part to aim at: the bar sits directly above it and
+        // its titles take the clicks, so the item would be unreachable there anyway.
+        if blank_strip_wanted(app) {
+            let strip = Rect::from_min_max(pos2(x, r.top()), r.max);
+            if strip.width() > 1.0 {
+                let resp = ui.interact(strip, ui.scope_id().with("tabs_blank"), Sense::click());
+                resp.context_menu(|ui| {
+                    if ui.button(crate::tl!("Show Menu Bar")).clicked() {
+                        let _ = app.run("ui.toggle.menubar", json!({"on": true}));
+                        ui.close();
+                    }
+                });
+            }
+        }
     });
+}
+
+/// Whether the tab row carries the empty-strip menu that restores a hidden menu bar. It does only
+/// while the bar is hidden: a visible bar takes that row's clicks itself, so the entry would be
+/// unreachable, and offering it would just be a menu that cannot be opened.
+pub fn blank_strip_wanted(app: &CadApp) -> bool {
+    !app.ui.in_window_menu
 }
 
 /// `text` laid out on one line no wider than `max_width`, ending in "…" when it had to be cut;
