@@ -299,9 +299,16 @@ const STATUS_READOUT_MIN: f32 = 150.0;
 /// A layout tab's name as shown. AutoCAD's default names (`Layout1`, `Layout2`…) are shown in the
 /// interface language; the drawing keeps the English name, so DXF round-trips and drawings shared
 /// with other applications are unchanged. A name the user chose is shown as it is.
+///
+/// A catalog with no `Layout {n}` row leaves the name untouched: the fallback would be the
+/// template itself, `Layout 1`, which differs from the `Layout1` the drawing holds. Only a real
+/// translation replaces it.
 fn shown_layout_name(name: &str) -> String {
     match name.strip_prefix("Layout") {
-        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => crate::i18n::format("Layout {n}", &[("n", rest.to_string())]),
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => {
+            let translated = crate::i18n::format("Layout {n}", &[("n", rest.to_string())]);
+            if translated == format!("Layout {rest}") { name.to_string() } else { translated }
+        }
         _ => name.to_string(),
     }
 }
@@ -650,22 +657,24 @@ mod tests {
     /// English name, so DXF round-trips are unchanged. A user's own name is never rewritten.
     #[test]
     fn default_layout_names_are_translated_and_user_names_kept() {
-        let check = |language: &'static str| {
-            crate::i18n::with_language(language, || {
-                assert_eq!(shown_layout_name("Layout1"), crate::i18n::format("Layout {n}", &[("n", "1".into())]));
-                assert_eq!(shown_layout_name("Layout2"), crate::i18n::format("Layout {n}", &[("n", "2".into())]));
-                // Not a default name: a user's choice, and `Layout` alone, stay as they are.
-                assert_eq!(shown_layout_name("Layout"), "Layout");
-                assert_eq!(shown_layout_name("Layout Plan"), "Layout Plan");
-                assert_eq!(shown_layout_name("MyLayout1"), "MyLayout1");
-            })
-        };
-        check("zh");
-        check("de");
-        // Chinese and German are catalogs; the translated text must actually differ from English
-        // for the default name, which is what makes the lookup worth having.
+        // A language with no `Layout {n}` row shows the drawing's own name, unchanged: the
+        // fallback would be the template, "Layout 1", which is not the "Layout1" it holds.
+        crate::i18n::with_language("en", || {
+            assert_eq!(shown_layout_name("Layout1"), "Layout1");
+            assert_eq!(shown_layout_name("Layout2"), "Layout2");
+        });
+        // German has no row either, so the name must pass through untouched there as well.
+        crate::i18n::with_language("de", || {
+            assert_eq!(shown_layout_name("Layout1"), "Layout1");
+        });
+        // Chinese translates the default name.
         crate::i18n::with_language("zh", || {
             assert_eq!(shown_layout_name("Layout1"), "布局 1");
+            assert_eq!(shown_layout_name("Layout2"), "布局 2");
+            // Not a default name: a user's choice, and `Layout` alone, stay as they are.
+            assert_eq!(shown_layout_name("Layout"), "Layout");
+            assert_eq!(shown_layout_name("Layout Plan"), "Layout Plan");
+            assert_eq!(shown_layout_name("MyLayout1"), "MyLayout1");
         });
     }
 

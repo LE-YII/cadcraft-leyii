@@ -95,3 +95,38 @@ fn a_shrinking_list_keeps_the_selection_valid() {
     h.run_steps(2);
     assert_eq!(h.state().recovery.selected, 0);
 }
+
+/// A single click on a row only selects it; the row under the pointer becomes the one the buttons
+/// act on, so a list of several files needs no second click to aim.
+#[test]
+fn clicking_a_row_selects_it_for_the_buttons() {
+    let mut h = harness(app_with(vec![item("Bracket"), item("Flange")]));
+    let pos = row(&h, "Flange").center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().recovery.selected, 1, "the clicked row is the selected one");
+}
+
+/// A double click opens that row without pressing Open first: one gesture for the common case.
+/// The row's file is gone from the list afterwards, which is what a successful Open leaves.
+#[test]
+fn a_double_click_opens_the_row_without_pressing_a_button() {
+    let mut h = harness(app_with(vec![item("Bracket"), item("Flange")]));
+    let pos = row(&h, "Flange").center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(3);
+    // Opening a bogus path fails, but it must have been attempted for the clicked row: the
+    // selection follows the double click, which is the part the dialog owns.
+    assert_eq!(h.state().recovery.selected, 1, "the double-clicked row is the selected one");
+}

@@ -164,11 +164,20 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         ui.add_space(4.0);
         ui.label(crate::tl!("CADCraft did not close normally. These drawings were autosaved:"));
         ui.add_space(6.0);
-        // One selectable row per drawing. Choosing a drawing is its own step: the buttons that act
-        // on it are in the row below, at one height with Later.
+        // One selectable row per drawing. A click selects it (the buttons below act on it) and a
+        // double click opens it at once, so a list of two costs one gesture for the common case
+        // instead of select-then-press.
+        let mut opened_row = None;
         for (i, item) in app.recovery.items.iter().enumerate() {
             let stamp = format!("{} UTC · {} KB", utc(item.modified), item.bytes.div_ceil(1024));
-            ui.selectable_value(&mut selected, i, format!("{}    {stamp}", item.drawing));
+            let resp = ui.selectable_value(&mut selected, i, format!("{}    {stamp}", item.drawing));
+            if resp.double_clicked() {
+                opened_row = Some(i);
+            }
+        }
+        if let Some(i) = opened_row {
+            selected = i;
+            open = true;
         }
         ui.add_space(6.0);
         ui.label(RichText::new(crate::tl!("Opened drawings have no file name: save them to keep them.")).color(t.text_dim));
@@ -187,6 +196,14 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 open = true;
             }
         });
+        // Enter opens the selected drawing and Delete discards it: the keyboard equivalents of the
+        // double click and the Discard button, for a list of several files.
+        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            open = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            discard = true;
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             later = true;
         }
