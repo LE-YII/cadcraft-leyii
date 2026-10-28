@@ -149,6 +149,8 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// A selection window opened by a press-and-drag, to close where the button is let go.
     drag_window: bool,
+    /// Primary-button origin survives a release in the same frame as a fast movement.
+    primary_press: Option<PrimaryPress>,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
     pub snap_menu: bool,
@@ -683,6 +685,70 @@ struct PromptClickContext<'a> {
     response: &'a egui::Response,
 }
 
+#[derive(Clone, Copy)]
+struct PrimaryPress {
+    origin: Pos2,
+    moved: bool,
+    started: f64,
+}
+
+// A short CAD pick remains a click even while the hand is moving. Only a sustained hold may
+// turn it into a release-to-finish selection window; egui's distance-only rule loses those picks.
+const SELECTION_DRAG_HOLD_SECONDS: f64 = 0.18;
+
+#[derive(Default)]
+struct PrimaryGesture {
+    press: Option<PrimaryPress>,
+    release: Option<Pos2>,
+    held_seconds: f64,
+}
+
+fn collect_primary_gesture(canvas: &mut CanvasState, ui: &egui::Ui) -> PrimaryGesture {
+    let max_click_dist = ui.ctx().options(|o| o.input_options.max_click_dist);
+    ui.input(|i| {
+        if !i.focused || i.key_pressed(egui::Key::Escape) {
+            canvas.primary_press = None;
+            return PrimaryGesture::default();
+        }
+        let mut gesture = PrimaryGesture::default();
+        for event in &i.events {
+            match *event {
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
+                    canvas.primary_press = Some(PrimaryPress { origin: pos, moved: false, started: i.time });
+                }
+                egui::Event::PointerMoved(pos) => {
+                    if let Some(press) = &mut canvas.primary_press {
+                        press.moved |= press.origin.distance(pos) > max_click_dist;
+                    }
+                }
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                    gesture.press = canvas.primary_press.take().map(|mut press| {
+                        press.moved |= press.origin.distance(pos) > max_click_dist;
+                        press
+                    });
+                    gesture.release = Some(pos);
+                }
+                _ => {}
+            }
+        }
+        if gesture.release.is_none() {
+            gesture.press = canvas.primary_press;
+        }
+        gesture.held_seconds = gesture.press.map_or(0.0, |press| (i.time - press.started).max(0.0));
+        gesture
+    })
+}
+
+/// Test the event's position, independently of the frame's final hover position. The overlays
+/// share the canvas's layer but own their input, just as floating palettes and menus do.
+fn canvas_at(ui: &egui::Ui, rect: Rect, pos: Pos2) -> bool {
+    rect.contains(pos)
+        && ui.ctx().layer_id_at(pos) == Some(ui.layer_id())
+        && !["viewcube", "viewcube_wcs", "ucs_x", "ucs_y"]
+            .iter()
+            .any(|name| ui.ctx().read_response(ui.scope_id().with(*name)).is_some_and(|response| response.interact_rect.contains(pos)))
+}
+
 fn collect_prompt_clicks(app: &mut CadApp, ui: &egui::Ui, context: PromptClickContext<'_>) -> bool {
     // egui drops a click whose button comes up a few pixels from where it went down (a drag to it),
     // and eframe hands a slow frame's clicks over together, which egui reports as one.
@@ -734,6 +800,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
     let resp = ui.interact(full, ui.scope_id().with("canvas"), Sense::click_and_drag());
+    let gesture = collect_primary_gesture(&mut app.canvas, ui);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
@@ -761,6 +828,20 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
+    let selection_click = app.session.pending_window.is_some() || app.session.current_prompt().is_none_or(|p| p.accept.select);
+    let moving_pick = selection_click
+        && gesture.release.is_some()
+        && gesture.held_seconds < SELECTION_DRAG_HOLD_SECONDS
+        && gesture.press.is_some_and(|press| press.moved && canvas_at(ui, rect, press.origin) && !over_canvas_menu(app, press.origin));
+    let pressed_primary = pressed_primary || moving_pick;
+    let click_pos = if moving_pick {
+        gesture.press.map(|press| press.origin)
+    } else if selection_click {
+        gesture.release.or(hover_pos)
+    } else {
+        hover_pos
+    };
+    let click_inside = if selection_click { click_pos.is_some_and(|p| canvas_at(ui, rect, p)) } else { inside };
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
@@ -780,9 +861,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
-            inside,
+            inside: click_inside,
             double: dbl_primary,
-            hover: hover_pos,
+            hover: click_pos,
             xf,
             xf_paper,
             scale,
@@ -830,13 +911,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.hover_cycle = None;
         app.canvas.cycle_key = Some(key);
     }
-    let cycled = pressed_primary && !middle_down && cycle_click(app, &xf, hover_pos, raw_world.filter(|_| inside), mods.shift);
+    let click_world = click_pos.filter(|_| click_inside).map(|p| xf.to_world(p));
+    let cycled = pressed_primary && !middle_down && cycle_click(app, &xf, click_pos, click_world, mods.shift);
     // Clicks.
-    if inside
+    if click_inside
         && pressed_primary
         && !middle_down
         && !cycled
-        && let Some(p) = app.canvas.cursor
+        && let Some(p) = if selection_click { click_world } else { app.canvas.cursor }
     {
         if app.session.prompting() {
             // Ctrl held while picking the point of a grip edit makes copies (the Copy option).
@@ -850,43 +932,45 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 app.cmd.buffer.clear();
             }
             // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-            let result = match app.canvas.snap {
+            let result = match app.canvas.snap.filter(|_| !selection_click) {
                 Some(hit) => app.session.input_snapped(hit),
                 None => app.session.input(Input::Point(p)),
             };
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
-        } else if let Some(g) = crate::dyngrips::at(app, &xf, hover_pos) {
+        } else if let Some(g) = crate::dyngrips::at(app, &xf, click_pos) {
             crate::dyngrips::click(app, g);
-        } else if let Some(g) = grip_at(app, &xf, hover_pos) {
+        } else if let Some(g) = grip_at(app, &xf, click_pos) {
             click_grip(app, g, mods.shift);
-        } else if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
+        } else if let Err(e) = app.session.idle_click(p, mods.shift) {
             app.session.echo(e.to_string());
         }
     }
-    // Press-and-drag selection window (PICKDRAG = 2; click-click still works): a drag
+    // Press-and-drag selection window (PICKDRAG = 2; click-click still works): a sustained drag
     // that starts while objects are being selected opens a window where the button went down,
     // and letting go closes it. Drags on grips and drags while drawing are left alone.
     if !app.session.settings.pickdrag {
         app.canvas.drag_window = false;
     }
     if app.session.settings.pickdrag
-        && resp.drag_started_by(egui::PointerButton::Primary)
+        && gesture.held_seconds >= SELECTION_DRAG_HOLD_SECONDS
+        && (resp.drag_started_by(egui::PointerButton::Primary) || gesture.press.is_some_and(|p| p.moved))
         && !middle_down
         && app.canvas.cycle.is_none()
         && app.session.pending_window.is_none()
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        && rect.contains(origin)
+        && let Some(origin) = gesture.press.map(|p| p.origin)
+        && canvas_at(ui, rect, origin)
+        && !over_canvas_menu(app, origin)
         && grip_at(app, &xf, Some(origin)).is_none()
         && crate::dyngrips::at(app, &xf, Some(origin)).is_none()
     {
         app.canvas.drag_window = app.session.begin_window(xf.to_world(origin));
     }
-    if app.canvas.drag_window && resp.drag_stopped_by(egui::PointerButton::Primary) {
+    if app.canvas.drag_window && gesture.release.is_some() {
         app.canvas.drag_window = false;
         if app.session.pending_window.is_some()
-            && let Some(end) = ui.input(|i| i.pointer.interact_pos())
+            && let Some(end) = gesture.release
         {
             let end = xf.to_world(end);
             let done = if app.session.prompting() { app.session.input(Input::Point(end)) } else { app.session.idle_click(end, mods.shift) };
