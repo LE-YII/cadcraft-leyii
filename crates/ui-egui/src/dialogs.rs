@@ -21,6 +21,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "parameters" => crate::parametric::parameters_dialog(app, ctx, &mut open),
         "dsettings" => dsettings(app, ctx, &mut open),
         "units" => units(app, ctx, &mut open),
+        "ucsman" => ucs_settings(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "about" => about(ctx, &mut open),
@@ -36,6 +37,37 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // A dialog that closed by opening another (Plot Preview back to Plot) keeps the new one.
     if !open && app.ui.dialog.as_deref() == Some(d.as_str()) {
         app.ui.dialog = None;
+    }
+}
+
+/// The implemented UCS settings share the existing icon visibility command and workspace state.
+fn ucs_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let mut visible = app.ui.show_ucs_icon;
+    let mut changed = false;
+    let mut close = false;
+    egui::Window::new(crate::tl!("UCS Settings"))
+        .id(egui::Id::unique("cc_ucs_settings"))
+        .open(open)
+        .collapsible(false)
+        .auto_sized()
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            ui.set_width(280.0);
+            changed = ui.checkbox(&mut visible, crate::tl!("Show UCS Icon")).changed();
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui.button(crate::tl!("Close")).clicked();
+                });
+            });
+        });
+    if changed {
+        let _ = app.run("ui.toggle.ucsicon", json!({"on": visible}));
+    }
+    if close || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        *open = false;
     }
 }
 

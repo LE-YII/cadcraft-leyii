@@ -22,7 +22,7 @@ pub(super) const TABS: [(&str, &str); 6] = [
 ];
 
 const WIDTH: f32 = 580.0;
-const MIN_TAB_HEIGHT: f32 = 200.0;
+const TAB_HEIGHT: f32 = 320.0;
 
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
@@ -32,6 +32,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut start = None;
     let mut close = false;
     let center = ctx.content_rect().center();
+    let tab_height = TAB_HEIGHT.min((ctx.content_rect().height() - 160.0).max(80.0));
     egui::Window::new(crate::tl!("Options"))
         .id(egui::Id::unique("cc_options"))
         .open(open)
@@ -50,17 +51,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             });
             ui.separator();
             ui.add_space(4.0);
-            let top = ui.cursor().top();
-            match tab {
-                "files" => files(app, ui, &mut changes),
-                "drafting" => drafting(app, ui, &mut changes, &mut start),
-                "selection" => selection(app, ui, &mut changes),
-                "preferences" => preferences(app, ui, &mut changes),
-                "profiles" => profiles(app, ui, &mut changes),
-                _ => display(app, ui, &mut changes),
-            }
-            // The same height on every tab, so switching tabs doesn't move the buttons.
-            ui.add_space((MIN_TAB_HEIGHT - (ui.cursor().top() - top)).max(8.0));
+            // Reserve the same viewport on every tab. Long content scrolls inside it;
+            // neither the window nor its footer follows the content's natural height.
+            egui::ScrollArea::vertical()
+                .id_salt(("options_tab", tab))
+                .min_scrolled_height(tab_height)
+                .max_height(tab_height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| match tab {
+                    "files" => files(app, ui, &mut changes),
+                    "drafting" => drafting(app, ui, &mut changes, &mut start),
+                    "selection" => selection(app, ui, &mut changes),
+                    "preferences" => preferences(app, ui, &mut changes),
+                    "profiles" => profiles(app, ui, &mut changes),
+                    _ => display(app, ui, &mut changes),
+                });
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

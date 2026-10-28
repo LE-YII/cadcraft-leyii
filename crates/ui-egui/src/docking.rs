@@ -2,7 +2,7 @@
 //! Document contents remain owned by their existing view implementations.
 
 use craft_ui::docking::{
-    Action, Column, DockArea, DockCommand, DockContent, DockHeights, DockOperation, DockStyle, FloatSpace, Group, Layout, Location, Node,
+    Action, Column, DockArea, DockCommand, DockContent, DockHeights, DockOperation, DockStyle, FloatSpace, Group, HidePanels, Layout, Location, Node,
     PanelLimits, Permissions, Placement, Side, Sides, Target, UiDock, Zone,
 };
 use craft_ui::layout::{SplitAxis, SplitSize};
@@ -361,8 +361,7 @@ pub fn arrange_toolsets(app: &mut crate::CadApp, command: &str) -> Result<Value,
             workspace
                 .apply(Action::Move { panel: Panel::ToolSets, anchor: Panel::Canvas, placement: Placement::Edge(Zone::Top) }, permissions)
                 .map_err(|error| error.to_string())?;
-            // Edge drops normally take a quarter of the canvas. Start this toolbar at a
-            // useful compact height instead; its divider remains freely resizable.
+            // Keep a compact size in the canonical workspace as well as its rendered view.
             fn size_row(node: &mut Node<Panel>, height: f32) {
                 if let Node::Split { axis, size, first, second } = node {
                     if *axis == SplitAxis::Vertical && matches!(&**first, Node::Tabs { panels, .. } if panels == &[Panel::ToolSets]) {
@@ -401,6 +400,26 @@ pub fn arrange_toolsets(app: &mut crate::CadApp, command: &str) -> Result<Value,
     Ok(json!({"docking": app.ui.docking}))
 }
 
+/// A standalone toolbar above the drawing uses compact application chrome. Side, floating
+/// and tabbed groups retain the shared dock renderer and its normal title bars.
+fn compact_toolsets(node: &Node<Panel>) -> bool {
+    fn contains_canvas(node: &Node<Panel>) -> bool {
+        match node {
+            Node::Tabs { panels, .. } => panels.contains(&Panel::Canvas),
+            Node::Split { first, second, .. } => contains_canvas(first) || contains_canvas(second),
+            _ => false,
+        }
+    }
+    match node {
+        Node::Split { axis, first, second, .. } => {
+            (*axis == SplitAxis::Vertical && matches!(&**first, Node::Tabs { panels, .. } if panels == &[Panel::ToolSets]) && contains_canvas(second))
+                || compact_toolsets(first)
+                || compact_toolsets(second)
+        }
+        _ => false,
+    }
+}
+
 /// Validate and repair the stored workspace, sync it with the app, and render the dock panels; a failed restore falls back to the default layout with a status message.
 pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
@@ -413,6 +432,13 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     // Bodies can dispatch commands (including the drawing's typed command line).
     // Keep the canonical workspace accessible while rendering an immutable snapshot.
     app.ui.docking = workspace.clone();
+    let compact_top = workspace.layout.root.as_ref().is_some_and(compact_toolsets);
+    if compact_top {
+        let height = crate::palettes::toolsets_preferred_height(app, ui.available_width()).min((ui.available_height() - 180.0).max(60.0));
+        egui::Panel::top("cc_toolsets_top").exact_size(height).frame(egui::Frame::NONE.fill(t.panel)).show(ui, |ui| {
+            crate::palettes::toolsets(app, ui);
+        });
+    }
     let mut style = DockStyle::from_ui(ui);
     // The docking chrome's own labels (tab-group menus, panel menus) are craft-ui strings, not
     // ours; its `localized` hook is the one place they can be translated. Every key becomes a
@@ -434,6 +460,12 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     style.drop_edges = Sides { top: true, ..Sides::NONE };
     style.title_bar_docks = true;
     let mut area = DockArea::new(egui::Id::unique("cadcraft-docking")).input_blocked(native_input_blocked(app, ui.ctx()));
+    // This is a view-only filter: saved placement, visibility, permissions and drag actions
+    // continue to use the complete workspace, including the toolbar rendered just above.
+    let in_dock_area = |panel: &Panel| *panel != Panel::ToolSets;
+    if compact_top {
+        area = area.hide_panels(HidePanels::Except(&in_dock_area));
+    }
     if let Some(panel) = app.raise_panel.take() {
         area = area.raise_panel(panel);
     }

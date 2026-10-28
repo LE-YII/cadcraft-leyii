@@ -194,6 +194,37 @@ fn every_tab_renders() {
 }
 
 #[test]
+fn switching_tabs_keeps_the_options_window_and_close_button_in_place() {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    for size in [egui::vec2(1600.0, 1000.0), egui::vec2(900.0, 460.0)] {
+        let mut a = app();
+        a.ui.dialog = Some("options:drafting".into());
+        let mut h = Harness::builder().with_size(size).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+        h.run_steps(5);
+        let window = h.get_by_role_and_label(egui::accesskit::Role::Window, "Options").rect();
+        let close = h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect();
+        for label in ["Selection", "Display", "Open and Save", "User Preferences", "Profiles", "Drafting"] {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+            let current = h.get_by_role_and_label(egui::accesskit::Role::Window, "Options").rect();
+            assert!(
+                (current.min - window.min).length() < 1.0 && (current.size() - window.size()).length() < 1.0,
+                "{size:?}, {label}: {window:?} -> {current:?}"
+            );
+            assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect(), close, "{label}: footer moved");
+            assert!(current.bottom() <= size.y && current.top() >= 0.0, "dialog must fit the viewport: {current:?}");
+        }
+    }
+}
+
+#[test]
 fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     let mut a = app();
     let r = a.run("options", json!({"selectionColor": "#FF8000", "SELECTIONEFFECT": 0, "SELECTIONPREVIEW": 1, "PREVIEWEFFECT": 1})).unwrap();

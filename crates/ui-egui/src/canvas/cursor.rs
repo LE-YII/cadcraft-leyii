@@ -219,7 +219,13 @@ fn pickbox_half(pickbox: f64) -> Option<f32> {
 
 pub(super) fn draw_crosshair(app: &CadApp, p: &egui::Painter, rect: Rect, at: Pos2, pickbox: bool, ink: Color32) {
     let st = Stroke::new(1.0, ink);
-    let len = (rect.height() * app.session.settings.cursorsize as f32 / 100.0).max(12.0);
+    let len = if app.session.settings.cursorsize >= 100.0 {
+        // Full-screen arms must reach every edge even near a corner or along an
+        // isometric axis. The canvas painter clips them to the active viewport.
+        rect.width().hypot(rect.height())
+    } else {
+        (rect.height() * app.session.settings.cursorsize as f32 / 100.0).max(12.0)
+    };
     let pb = if pickbox { pickbox_half(app.session.settings.pickbox) } else { None };
     let gap = pb.unwrap_or(0.0);
     // Along the isometric plane's axes in isometric drafting.
@@ -237,5 +243,46 @@ pub(super) fn draw_crosshair(app: &CadApp, p: &egui::Painter, rect: Rect, at: Po
     }
     if let Some(pb) = pb {
         p.rect_stroke(Rect::from_center_size(at, vec2(pb * 2.0, pb * 2.0)), 0.0, st, egui::StrokeKind::Middle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_size_crosshair_reaches_every_viewport_edge_from_corners() {
+        let mut app = CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
+        app.session.settings.cursorsize = 100.0;
+        for size in [vec2(1800.0, 500.0), vec2(500.0, 1800.0)] {
+            let rect = Rect::from_min_size(pos2(30.0, 160.0), size);
+            for fraction in [vec2(0.03, 0.03), vec2(0.97, 0.97)] {
+                let at = rect.min + size * fraction;
+                for isometric in [false, true] {
+                    app.session.settings.isodraft = isometric;
+                    let ctx = egui::Context::default();
+                    let input = egui::RawInput { screen_rect: Some(rect.expand(30.0)), ..Default::default() };
+                    let mut output = ctx.run_ui(input, |ui| {
+                        let painter = ui.painter_at(rect);
+                        draw_crosshair(&app, &painter, rect, at, true, Color32::WHITE);
+                    });
+                    output.textures_delta.clear();
+                    let arms: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            Shape::LineSegment { points, .. } => Some((shape.clip_rect, *points)),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(arms.len(), 4);
+                    for (clip, points) in arms {
+                        let far = if points[0].distance(at) > points[1].distance(at) { points[0] } else { points[1] };
+                        assert!(!rect.contains(far), "arm stopped inside {rect:?}, cursor {at:?}, isometric {isometric}: {points:?}");
+                        assert!(rect.contains_rect(clip), "cursor must remain clipped to the drawing viewport");
+                    }
+                }
+            }
+        }
     }
 }

@@ -182,10 +182,15 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
 /// The coordinate-system menu: the WCS (the only coordinate system so far) and the icon switch.
 fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>) {
     let mut hide = false;
+    let mut settings = false;
     popup.show(|ui| {
         ui.radio(true, crate::tl!("World (WCS)"))
             .on_hover_text(crate::tl!("CADCraft draws in the World Coordinate System; user coordinate systems aren't available yet."));
         ui.separator();
+        if ui.button(crate::tl!("UCS Settings...")).clicked() {
+            settings = true;
+            ui.close();
+        }
         if ui.button(crate::tl!("Hide UCS Icon")).clicked() {
             hide = true;
             ui.close();
@@ -193,6 +198,9 @@ fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>) {
     });
     if hide {
         let _ = app.run("ui.toggle.ucsicon", json!({"on": false}));
+    }
+    if settings {
+        app.start("ucsman");
     }
 }
 

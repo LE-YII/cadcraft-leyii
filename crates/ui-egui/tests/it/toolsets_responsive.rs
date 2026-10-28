@@ -32,6 +32,18 @@ fn categories_reflow_with_the_panel_width_and_keep_their_commands() {
 }
 
 #[test]
+fn saved_modeling_selection_restores_the_compact_2d_tools() {
+    let mut h = harness(720.0);
+    h.state_mut().ui.toolset_tab = "Modeling".into();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.toolset_tab, "Drafting");
+    assert!(h.query_by_label("Drafting").is_none());
+    assert!(h.query_by_label("Modeling").is_none());
+    assert!(h.query_by_label("Line").is_some());
+    assert!(h.query_by_label("Move Tool Sets").is_some());
+}
+
+#[test]
 fn dropdown_runs_a_secondary_command_and_escape_dismisses_it() {
     let mut h = harness(450.0);
     h.get_by_label("Draw").click();

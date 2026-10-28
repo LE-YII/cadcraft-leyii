@@ -602,18 +602,26 @@ fn toolsets_layout_menu_docks_below_tabs_and_survives_hide_reload_and_left_retur
     h.run_steps(3);
     h.get_by_label("Dock Below Drawing Tabs").click();
     h.run_steps(4);
-    let tools = hit(&h, Hit::Tab(Panel::ToolSets));
+    let tools = h.get_by_label("Line").rect();
     let drawing = h.state().canvas.rect.unwrap();
     assert!(tools.bottom() < drawing.top(), "Tool Sets must sit above the drawing: {tools:?} {drawing:?}");
+    assert!(
+        !DockArea::<Panel>::hit_rects(&h.ctx, area()).iter().any(|(hit, _)| *hit == Hit::Tab(Panel::ToolSets)),
+        "the top toolbar has no title row"
+    );
     assert!(h.state().ui.docking.layout.floating.is_empty());
     assert!(h.query_by_label("Line").is_some());
+    if let Ok(directory) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        h.render().unwrap().save(format!("{directory}/toolsets-top.png")).unwrap();
+    }
     h.state_mut().run("ui.toggle.toolsets", json!({"on":false})).unwrap();
     h.run_steps(3);
     let saved = serde_json::to_string(&h.state().ui).unwrap();
     let mut reloaded = harness(Some(serde_json::from_str(&saved).unwrap()), 1280.0, 1.0);
     reloaded.state_mut().run("ui.toggle.toolsets", json!({"on":true})).unwrap();
     reloaded.run_steps(4);
-    assert!(hit(&reloaded, Hit::Tab(Panel::ToolSets)).bottom() < reloaded.state().canvas.rect.unwrap().top());
+    assert!(reloaded.get_by_label("Line").rect().bottom() < reloaded.state().canvas.rect.unwrap().top());
     reloaded.state_mut().run("ui.toolsets.left", json!({})).unwrap();
     reloaded.run_steps(4);
     assert_eq!(dock_panels(&reloaded.state().ui.docking.layout, Side::Start), [[[Panel::ToolSets]]]);
@@ -630,9 +638,14 @@ fn dragging_toolsets_to_the_top_edge_creates_a_toolbar_row() {
     let drawing = h.state().canvas.rect.unwrap();
     drag(&mut h, from, egui::pos2(drawing.center().x, column.top() + 3.0));
     assert!(h.state().ui.docking.layout.floating.is_empty(), "the top drop must dock instead of float");
-    assert!(hit(&h, Hit::Tab(Panel::ToolSets)).bottom() < h.state().canvas.rect.unwrap().top());
+    assert!(h.get_by_label("Line").rect().bottom() < h.state().canvas.rect.unwrap().top());
     assert_eq!(h.state().session.doc().unwrap(), &document);
     cadcraft_ui_egui::docking::validate(&h.state().ui.docking).unwrap();
+    let from = h.get_by_label("Move Tool Sets").rect().center();
+    let to = h.state().canvas.rect.unwrap().center();
+    drag(&mut h, from, to);
+    assert_eq!(h.state().ui.docking.layout.floating.len(), 1, "the compact grip must still undock the toolbar");
+    assert_eq!(h.state().session.doc().unwrap(), &document);
 }
 
 #[test]
