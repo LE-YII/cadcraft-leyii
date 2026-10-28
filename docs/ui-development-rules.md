@@ -2,7 +2,12 @@
 
 > 新增或修改任何界面元素前必读。本文从**代码实测**提取（2026-10-28，`main` @ `5654240`），
 > 不是设计意图，而是这个仓库**当前实际遵守**的规则。
-> 配套文档：[development-map.md](development-map.md)（改哪里）、[ui-parity.md](ui-parity.md)（与 AutoCAD 的对齐度）。
+> 配套文档：[development-map.md](development-map.md)（改哪里，含来源与分叉关系）、[ui-parity.md](ui-parity.md)（与 AutoCAD 的对齐度）。
+>
+> **代码出处**：本规范描述的是 [`LE-YII/cadcraft-leyii`](https://github.com/LE-YII/cadcraft-leyii)，
+> 从上游 [`storytold/cadcraft`](https://github.com/storytold/cadcraft) 的 `main` 分支
+> 基点 `5654240`（0.13.0，2026-10-27）独立出来的副本，代码与该基点完全一致。
+> 文中行号以该基点为准；上游继续演进后行号会漂移。
 
 ---
 

@@ -6,6 +6,68 @@
 >
 > **做界面改动前，另读 [ui-development-rules.md](ui-development-rules.md)**（主题令牌、图标绘制、薄 UI 铁律）。
 
+## 来源与分叉关系
+
+这份文档描述的是**本仓库 `cadcraft-leyii`**，它从上游独立出来开发，血统如下：
+
+| 项 | 值 |
+|---|---|
+| 上游项目 | [`storytold/cadcraft`](https://github.com/storytold/cadcraft)（公开仓库，MIT OR Apache-2.0） |
+| 上游约定分支 | `main` |
+| **分叉基点** | `56542407292b911ad30523cfcfa987923fe2f8e2` |
+| 基点提交时间 | 2026-10-27 21:28:53 -0400 |
+| 基点提交信息 | `refactor(cli): parse cadcraft-cli arguments with clap, following RFC-0012 (#2268)` |
+| 基点作者 | aiongg &lt;67543387+aiongg@users.noreply.github.com&gt; |
+| 上游版本号 | 0.13.0 |
+| 本方仓库 | [`LE-YII/cadcraft-leyii`](https://github.com/LE-YII/cadcraft-leyii)（私有） |
+
+**镜像方式**：不是 GitHub 的 fork 功能（API 中 `parent` 为 `null`），而是 `git clone --mirror` 后 `git push --mirror` 推送全部 refs。
+后果：GitHub 不会提供 "Sync fork" 按钮，与上游同步要靠本地命令行（见下）。
+
+**分叉时的完整度**：34 个分支、11 个标签全部同步，与上游 ref 逐一哈希比对一致。`refs/pull/*`（约 1900 条）是 GitHub 服务端隐藏 ref，任何 push 都无法复制，不影响代码完整性。
+
+**本方相对上游新增的提交**（分叉后仅有文档）：
+
+```
+383f0216  docs: add UI development rules extracted from theme and icon code
+58a274e3  docs: add agent-oriented development map
+```
+
+即：**代码本身与上游 `main@5654240` 完全一致，零修改**；差异只在 `docs/` 下新增的这两份文档。
+
+### 与上游同步的方式
+
+**危险点**：裸镜像的 fetch 源是上游，`push --mirror` 会用它**当前持有的 ref** 覆盖远端。
+若曾 `git fetch origin` 取过上游更新再 `push --mirror`，`main` 就被推回基点，**文档提交从远端消失**。
+所以同步上游要按下面情形一走，不要直接在裸镜像里 mirror。
+
+正确做法：
+
+```sh
+# 情形一：取上游新代码（推荐，保留本方文档提交）
+cd cadcraft-work
+git fetch https://github.com/storytold/cadcraft.git main
+git rebase FETCH_HEAD
+# 冲突只会落在 docs/ 新增文件上，正常解决即可
+git push https://github.com/LE-YII/cadcraft-leyii.git main
+
+# 情形二：让裸镜像重新与 GitHub 对齐（顺序不能反）
+cd cadcraft-work && git push https://github.com/LE-YII/cadcraft-leyii.git main
+cd ../cadcraft.git
+git fetch https://github.com/LE-YII/cadcraft-leyii.git '+refs/heads/*:refs/heads/*'
+git push --mirror https://github.com/LE-YII/cadcraft-leyii.git
+
+# ✗ 不要做的：在裸镜像里 fetch 上游后直接 push --mirror。
+#   裸镜像的 origin 是上游，--mirror 会把 main 覆盖回基点，文档提交从远端消失。
+```
+
+若改用 GitHub fork 方式，可用网页 "Sync fork" 按钮，但那会创建一个新的 fork 仓库而非当前的独立私有仓库。
+
+### 引用本文件时的注意事项
+
+- 文中所有行号、文件数、命令数均以 **`5654240`** 为准。上游继续前进后，行号会漂移；文件路径与架构分层相对稳定。
+- 上游是活跃开发项目（分叉时 CRATES 版本 0.13.0，状态标注 early development）。上游若重构 `cmd/` 或 `theme.rs`，本文的定位表需重新核对。
+
 ---
 
 ## 0. 三十秒速查表
