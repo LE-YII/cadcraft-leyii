@@ -2,13 +2,20 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-25 · **Change:** minor (LAYOUT SAveas writes a layout as a DWT template) · **Target:** Autodesk AutoCAD 2027
 
+> **Source correction, 2026-10-28:** the percentage and effort estimates below are historical,
+> not re-measured. Current architecture: [architecture.md](architecture.md).
+
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
 [target-app-parity.md](target-app-parity.md).
 
-**Headline (estimated):** file formats ≈ **30%** of AutoCAD's. Opening the commonest 2D DXF/DWG
-drawings works, but saving is lossy: everything CADCraft doesn't model is dropped, and no test
-uses a real third-party file. DXF and DWG save at 2000–2018 (2018 by default, #421). Remaining: **≈ 170–280 Opus 5.5 hours**:
+**Historical headline (not re-measured):** file formats ≈ **30%** of AutoCAD's.
+DXF now preserves unknown entities/objects, foreign xdata and extension data with reference
+remapping; see `doc/src/foreign.rs` and `io/src/dxf_raw.rs`. DWG still passes through acadrust
+and can lose unsupported data. This source review does not establish real-file corpus coverage
+or a lossless round-trip guarantee. DXF/DWG write versions are 2000–2018; new drawings default
+to 2018, existing drawings use a supported source version, with default DWG output at least 2004.
+Historical remaining estimate: **≈ 170–280 Opus 5.5 hours**:
 ≈ 40–60 h for DXF/DWG fidelity (the part that decides beta), ≈ 110–180 h for the other formats
 below, and ≈ 20–40 h for 3D exchange formats that wait for 3D modelling.
 

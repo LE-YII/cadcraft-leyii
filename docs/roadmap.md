@@ -7,7 +7,19 @@ estimates. The summary is [ROADMAP.md](../ROADMAP.md); the work items behind eve
 [gaps.md](gaps.md); numbers come from [target-app-parity.md](target-app-parity.md). Hours are
 Opus 5.5 agent-hours.
 
-## Current focus
+## Current branch focus (2026-10-28)
+
+The active user request determines work. UI iteration uses dev builds and scoped checks;
+see [development-workflow.md](development-workflow.md). BEDIT, XREF attach/manage,
+autosave/recovery and plot-style implementations are already present. GitHub Actions were
+removed deliberately in `8ccac5dc`; the old proposal to add hosted CI is not this branch's plan.
+See [ROADMAP.md](../ROADMAP.md) for the current source snapshot.
+
+The old gates and estimates below are retained as historical criteria, not freshly verified
+pass/fail results. Their feature-presence statements may lag the code. No new stage or
+readiness score was calculated in this documentation update.
+
+## Historical upstream focus (2026-10-10)
 
 1. **Gate and land.** (`cargo fmt` on main is fixed.) Add a PR workflow that runs
    `cargo xtask ci`, then review and land the 47 open PRs, most of them community bug fixes

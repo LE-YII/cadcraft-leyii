@@ -31,6 +31,9 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
     if ui.collapsed_groups.len() > 64 || ui.collapsed_groups.iter().any(|name| name.len() > 256) {
         return Err("collapsedGroups exceeds the workspace size limit".into());
     }
+    if ui.hidden_tools.len() > 512 || ui.hidden_tools.iter().any(|command| command.len() > 256) {
+        return Err("hiddenTools exceeds the workspace size limit".into());
+    }
     if ui.history_lines > 12 {
         return Err("historyLines must be between 0 and 12".into());
     }
@@ -48,6 +51,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "showLayerList": ui.show_layer_list,
         "toolsetTab": ui.toolset_tab,
         "collapsedGroups": ui.collapsed_groups,
+        "hiddenTools": ui.hidden_tools,
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
@@ -267,6 +271,28 @@ mod tests {
         let tools = reloaded.docking.layout.location(&Panel::ToolSets).unwrap();
         assert_eq!(serde_json::to_value(&tools.group).unwrap()["column"]["side"], json!("Start"), "{tools:?}");
         assert_eq!(reloaded.docking.layout.floating[0].rect, [120.0, 90.0, 340.0, 410.0]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn top_toolsets_survive_native_workspace_file_reload() {
+        use cadcraft_ui_egui::docking::{Panel, reveal_panel};
+        let directory = temp_dir();
+        let path = directory.join("workspace.json");
+        let (mut store, _, _) = Workspace::at(Some(path.clone()));
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.run("ui.toolsets.top", json!({})).unwrap();
+        app.ui.hidden_tools.push("pline".into());
+        app.run("ui.toggle.toolsets", json!({"on":false})).unwrap();
+        store.save_if_changed(&app.ui, Instant::now()).unwrap();
+        let (_, restored, error) = Workspace::at(Some(path));
+        assert!(error.is_none(), "{error:?}");
+        let mut restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert_eq!(restored.hidden_tools, ["pline"]);
+        reveal_panel(&mut restored.docking, Panel::ToolSets).unwrap();
+        let location = restored.docking.layout.location(&Panel::ToolSets).unwrap();
+        assert!(location.floating.is_none() && location.group.is_none(), "top Tool Sets must restore as a docked row: {location:?}");
         fs::remove_dir_all(directory).unwrap();
     }
 

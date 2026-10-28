@@ -38,7 +38,11 @@ fn today() -> String {
 /// rather than falling back to the epoch.
 fn date(t: std::time::SystemTime) -> String {
     let secs = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (y, m, d) = civil_from_days(secs / 86_400);
+    date_from_days(secs / 86_400)
+}
+
+fn date_from_days(days: u64) -> String {
+    let (y, m, d) = civil_from_days(days);
     // `{y:04}` rather than `%Y`, which writes a `+` before years past 9999.
     format!("{y:04}-{m:02}-{d:02}")
 }
@@ -136,7 +140,10 @@ mod tests {
         assert_eq!(day(20_736), "2026-10-10");
         assert_eq!(date(std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400)), "1970-01-01");
         // Past chrono's range keeps the proleptic Gregorian date, not the epoch (old `civil_from_days`).
-        assert_eq!(day(115_740_740), "318857-05-20");
+        // Test the calendar range independently of the operating system's much
+        // smaller SystemTime range (constructing this instant panics on Windows).
+        assert_eq!(date_from_days(115_740_740), "318857-05-20");
+        assert_eq!(date_from_days((u64::MAX / 2) / 86_400), "292277026596-12-04");
         // Windows' SystemTime can't hold u64::MAX / 2 seconds, so it is only checked where it exists.
         if let Some(far) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(u64::MAX / 2)) {
             assert_eq!(date(far), "292277026596-12-04");

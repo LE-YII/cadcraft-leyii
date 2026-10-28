@@ -343,6 +343,64 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
     Ok(json!({"docking": app.ui.docking}))
 }
 
+/// Explicit placements are also available in the Window menu and in floating Tool Sets.
+/// They use the same workspace operations as dragging and retain the saved layout format.
+pub fn arrange_toolsets(app: &mut crate::CadApp, command: &str) -> Result<Value, String> {
+    let mut workspace = app.ui.docking.clone();
+    sync(&mut workspace, app)?;
+    reveal_panel(&mut workspace, Panel::ToolSets)?;
+    match command {
+        "ui.toolsets.top" => {
+            let column_width = if dock_groups(&workspace.layout, Side::Start).iter().flatten().flatten().any(|panel| *panel == Panel::ToolSets) {
+                TOOL_SETS_WIDTH
+            } else {
+                0.0
+            };
+            let width = app.canvas.rect.map_or(900.0, |rect| rect.width()) + column_width;
+            let height = crate::palettes::toolsets_preferred_height(app, width);
+            workspace
+                .apply(Action::Move { panel: Panel::ToolSets, anchor: Panel::Canvas, placement: Placement::Edge(Zone::Top) }, permissions)
+                .map_err(|error| error.to_string())?;
+            // Edge drops normally take a quarter of the canvas. Start this toolbar at a
+            // useful compact height instead; its divider remains freely resizable.
+            fn size_row(node: &mut Node<Panel>, height: f32) {
+                if let Node::Split { axis, size, first, second } = node {
+                    if *axis == SplitAxis::Vertical && matches!(&**first, Node::Tabs { panels, .. } if panels == &[Panel::ToolSets]) {
+                        *size = SplitSize::FixedFirst(height);
+                    } else {
+                        size_row(first, height);
+                        size_row(second, height);
+                    }
+                }
+            }
+            if let Some(root) = &mut workspace.layout.root {
+                size_row(root, height);
+            }
+        }
+        "ui.toolsets.left" => {
+            if !dock_groups(&workspace.layout, Side::Start).iter().flatten().flatten().any(|panel| *panel == Panel::ToolSets) {
+                let target = dock_groups(&workspace.layout, Side::Start).iter().flatten().flatten().copied().next();
+                let to = target.map_or(Target::NewDock { side: Side::Start }, |anchor| Target::At {
+                    anchor,
+                    placement: Placement::Group { below: false, height: None },
+                });
+                workspace.apply(Action::MovePanel { panel: Panel::ToolSets, to }, permissions).map_err(|error| error.to_string())?;
+            }
+        }
+        "ui.toolsets.float" => {
+            workspace
+                .apply(Action::MovePanel { panel: Panel::ToolSets, to: Target::Float { rect: Some([100.0, 100.0, 840.0, 330.0]) } }, permissions)
+                .map_err(|error| error.to_string())?;
+        }
+        _ => return Err("Unknown Tool Sets placement".into()),
+    }
+    validate(&workspace)?;
+    publish_visibility(app, &workspace);
+    app.ui.docking = workspace;
+    app.raise_panel = Some(Panel::ToolSets);
+    Ok(json!({"docking": app.ui.docking}))
+}
+
 /// Validate and repair the stored workspace, sync it with the app, and render the dock panels; a failed restore falls back to the default layout with a status message.
 pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
@@ -369,13 +427,12 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     style.border = egui::Stroke::new(1.0, t.border);
     style.accent = t.accent;
     style.font = crate::theme::body();
-    // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a
-    // dock makes one, and neither the drawing nor the top and bottom edges take a drop.
-    // Floating title bars only move windows.
+    // Side columns remain available. The top edge below the drawing tabs also takes a
+    // toolbar row; the canvas itself never accepts tabs or an overlapping palette.
     style.side_edge_zones = false;
     style.new_dock_zones = true;
-    style.drop_edges = Sides::NONE;
-    style.title_bar_docks = false;
+    style.drop_edges = Sides { top: true, ..Sides::NONE };
+    style.title_bar_docks = true;
     let mut area = DockArea::new(egui::Id::unique("cadcraft-docking")).input_blocked(native_input_blocked(app, ui.ctx()));
     if let Some(panel) = app.raise_panel.take() {
         area = area.raise_panel(panel);
@@ -477,7 +534,7 @@ fn panel_limits(panel: &Panel) -> PanelLimits {
     let (min, max_width) = match panel {
         Panel::Canvas => (egui::vec2(300.0, 180.0), 1_000_000.0),
         Panel::QuickCalc => (egui::vec2(240.0, 160.0), 600.0),
-        Panel::ToolSets => (egui::vec2(220.0, 150.0), 480.0),
+        Panel::ToolSets => (egui::vec2(220.0, 120.0), 1_000_000.0),
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (egui::vec2(220.0, 100.0), 720.0),
     };
     PanelLimits { min, max: egui::vec2(max_width, 1_000_000.0) }

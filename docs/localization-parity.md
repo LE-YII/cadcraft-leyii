@@ -1,90 +1,83 @@
-# Localization parity
+# Localization status and remaining gaps
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (the command line enables the OS IME and handles composition/commit, so single-line TEXT edits accept CJK input; previously: Brazilian Portuguese row updated and terminology reviewed; previously: Swedish catalog completed with the 95 strings added since; previously: Swedish catalog added: complete catalog, menu headings, native-speaker terminology review; previously: complete current Korean catalog with Hangul font coverage) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
+> Source and catalog snapshot: 2026-10-28, functionality at `07c6238f`.
+> Availability and counts below come from this checkout. Old readiness/effort percentages
+> were not re-measured. Runtime font/platform coverage is separate from translation coverage.
 
-How far CADCraft's interface and drawing text are from AutoCAD's languages. Summarised in
-[ROADMAP.md](../ROADMAP.md#languages); work items in [gaps.md](gaps.md#localization).
+## Current implementation
 
-## What the target ships
+CADCraft has **English plus 15 translated TSV catalogs** (16 languages). Preferences support
+Auto/system language, live switching and persistence. English source strings are lookup keys;
+ordinary labels, context keys, placeholders and plural forms are validated by tests.
 
-Measured from the installed AutoCAD 2027 for Mac bundle by listing only (folder names, nothing
-read): `Contents/Resources` has `Base.lproj` (English), `de`, `es`, `fr`, `it`, `ja`, `ko` and
-`zh_CN` localizations, and `Resources/Support` has matching `@de@` … `@zh_CN@` folders. That is
-**8 interface languages** on the Mac. AutoCAD for Windows also has language packs for Traditional
-Chinese, Brazilian Portuguese, Russian, Polish, Czech and Hungarian (Autodesk's published
-language-pack list, not measured here). AutoCAD's spell checker ships about 20 dictionaries
-(`*.dct` names in `Resources/Support`).
+The UI translation layer is `crates/ui-egui/src/i18n.rs` and `i18n/*.tsv`.
+Command labels/menu headings and marked UI literals are collected for the gap report.
+The Simplified Chinese report is currently **`zh: nothing missing`** for that collected set.
+It does not prove every dynamic/uncatalogued message is translated or that native proofreading
+and every platform's visual review have been completed.
 
-Drawing text in AutoCAD: TrueType and SHX big fonts (CJK), Unicode `\U+` escapes, complex-script
-shaping and right-to-left text through TrueType, vertical SHX text styles.
+| Language | Runtime code | Catalog | TSV data rows |
+|---|---|---|---:|
+| English | en | source language | — |
+| Arabic | ar | ar.tsv | 1238 |
+| Czech | cs | cs.tsv | 1224 |
+| German | de | de.tsv | 1040 |
+| Greek | el | el.tsv | 1338 |
+| Spanish | es | es.tsv | 1252 |
+| French | fr | fr.tsv | 1013 |
+| Hungarian | hu | hu.tsv | 1334 |
+| Italian | it | it.tsv | 1360 |
+| Korean | ko | ko.tsv | 1244 |
+| Brazilian Portuguese | pt-BR | pt_br.tsv | 1252 |
+| Russian | ru | ru.tsv | 1014 |
+| Swedish | sv | sv.tsv | 1439 |
+| Turkish | tr | tr.tsv | 1338 |
+| Ukrainian | uk | uk.tsv | 1365 |
+| Simplified Chinese | zh | zh.tsv | 1508 |
 
-## What CADCraft has
+Counts include non-comment rows with three TSV fields, including context and plural entries;
+they are not percentages and do not indicate linguistic quality. They are a dated snapshot,
+not a requirement to recount the catalogs after every UI task.
 
-- **A display-time string catalog** (`crates/ui-egui/src/i18n/`, landed with #36): a TSV per
-  language (context, English source, translation, `@plural` rows), Edit → Interface Language with
-  Auto (system language), live switching, a saved choice, and tests for coverage, placeholders
-  and plurals ([localization.md](localization.md)). The Ukrainian and German catalogs have
-  **989 rows** each,
-  covering menus, command labels, tool groups and tooltips, the Start page, tabs, status
-  controls, object snaps, drafting prompts, property labels and dialogs. Engine diagnostics,
-  CLI/MCP responses and command history stay English, and uncatalogued text falls back to
-  English. For scale: about 1,160 unique capitalised string literals exist in `crates/engine`
-  and `crates/ui-egui` (grep, 2026-10-10).
-- **Drawing text:** TrueType/OpenType/`.ttc` through `skrifa` with per-character font fallback
-  and FONTALT, so CJK characters render (#173). DXF text is written with `\U+` escapes so
-  non-ASCII survives in R2000 files (#169). Lines with right-to-left text get the Unicode
-  Bidirectional Algorithm and OpenType shaping with `harfrust` (Arabic, Persian and Urdu joining,
-  lam-alef, ZWNJ, marks; Hebrew), in TEXT and MTEXT including wrapping (#287). Left-to-right lines
-  are still placed one glyph per code point: **no shaping** for Devanagari and other Indic
-  scripts, and **no vertical text**. SHX fonts are not read; our stroke font stands in.
-- **Text input:** egui/winit IME. The command line — which collects single-line TEXT edits and
-  other prompt text — now enables the operating system IME while a prompt asks for text and shows
-  composition (pre-edit) text until it is committed, so Chinese, Japanese and Korean input works
-  there (#1761); egui's own text fields handle IME themselves. Several upstream IME fixes are
-  queued as PRs (#110–#119: macOS Korean, emoji picker, Windows caret placement, X11 and Wayland),
-  so CJK input is not yet reliable on every platform.
+## What remains
 
-## Languages
+- Engine diagnostics, CLI/MCP replies and command history generally remain English.
+  English fallbacks for uncollected/dynamic interface text may remain.
+- CJK, Hangul and Arabic require suitable glyph coverage. System or optional craft-fonts
+  fallbacks are distinct from whether a translation exists; unavailable font coverage can
+  cause an English fallback with an explanation.
+- Drawing text supports Arabic-script shaping/bidi and MTEXT formatting; the application UI
+  itself is not fully mirrored for right-to-left use. Indic shaping and vertical-text depth
+  are separate work.
+- The command line enables IME for text prompts and handles composition/commit. This does
+  not establish that every IME path works on every supported desktop/browser platform.
+- Japanese, Hindi, Indonesian and Vietnamese do not currently have interface catalogs here.
+- Native proofreading status is not newly established by this source review. Earlier
+  contributor reviews and their provenance remain in the revision history and Git history.
+- Command IDs, typed keywords, drawing contents and user names are not translated.
+  Default layout labels may be localised for display while DXF layout names remain unchanged.
 
-Order and columns from craftrules' progress-docs standard. Every UI percentage is **measured**
-from the catalogs (0 rows for every language without a catalog file). Hours are **estimated**:
-about 3–5 h per language for an Opus 5.5 agent to translate the ~990 catalog rows and fix layout,
-plus native review by a human; extending the catalog to the remaining English-only strings
-(engine diagnostics, uncatalogued text) is about 4–6 h, counted once in the first row.
+## Scoped verification
 
-| Language | Code | UI strings translated | Dialogs / tooltips / help | Script support | Native review | Status | Estimate to `full` |
-|---|---|---|---|---|---|---|---|
-| English | en | source (100%) | 100% (help is a command reference, not AutoCAD-sized help) | Latin: yes | n/a | full | — |
-| Simplified Chinese | zh-Hans | 0 (0%) | 0% | CJK glyphs render via fallback; IME fixes pending (#110–#119); no vertical text | no | none | 8–12 h (includes extending the catalog, 4–6 h) |
-| Spanish | es | 0 (0%) | 0% | Latin: yes | no | none | 3–5 h |
-| Hindi | hi | 0 (0%) | 0% | Devanagari: no shaping | no | none | 3–5 h + 15–25 h shaping (shared with Arabic) |
-| Arabic | ar | 0 (0%) | 0% | Drawing text shaped and laid out right to left (#287); the UI is not mirrored | no | none | 3–5 h + 15–25 h RTL UI |
-| French | fr | ≈ 900 catalog rows (gaps reported, English fallback) | partial | Latin: yes | contributed by @pechnikov2026-star (#624); no native review yet | partial | 2–4 h |
-| Russian | ru | ≈ 900 catalog rows (gaps reported, English fallback) | partial | Cyrillic: yes (bundled egui fonts) | contributed by @pechnikov2026-star (#624); no native review yet | partial | 2–4 h |
-| Portuguese (Brazil) | pt-BR | 1,231 catalog rows; reference catalog and marked UI literals covered (no gaps reported) | dialogs and tooltips yes; command reference searchable in Portuguese | Latin: yes (bundled egui fonts; accented letters tested) | catalog by @WladmirJunior, completed with AI assistance by @RicSchonfelder; terminology reviewed by a native speaker (@ffishman) | complete current catalog; English-only interface gaps remain | line-by-line proofreading + shared English-only UI work |
-| Indonesian | id | 0 (0%) | 0% | Latin: yes | no | none | 3–5 h |
-| Japanese | ja | 0 (0%) | 0% | CJK glyphs render; IME pending; no vertical text | no | none | 4–6 h |
-| German | de | 989 catalog rows (≈ 100% of the catalog; ≈ 80% of all UI strings, estimated: engine diagnostics and uncatalogued text stay English) | dialogs and tooltips yes; command reference searchable in German | Latin: yes (bundled egui fonts cover ä ö ü Ä Ö Ü ß; long strings will need layout checks) | no native review | partial | 1–2 h |
-| Greek | el | 1,330 catalog rows (all collected existing source keys) | Menus, dialogs, tooltips, drawing prompts, command labels and contextual headings; English fallback for uncatalogued UI | Greek script; bundled egui glyph check added | Original AI-assisted translation by @Camthalion77, independent native review pending | complete current catalog; uncatalogued UI remains English | native proofreading and platform layout review |
-| Korean | ko | 1,235 rows (1,229 ordinary, 4 menu, 2 count); full existing catalog union and marked UI coverage | dialogs, tooltips, Options and translated command-reference labels | UI requires catalog-covering installed or optional craft-fonts Hang/Kore face; English fallback without one; IME fixes still pending | original AI-assisted translation; independent native proofreading pending | complete current catalog; English-only interface gaps remain | native review + platform layout/IME validation |
-| Vietnamese | vi | 0 (0%) | 0% | Latin with stacked diacritics: renders per code point, untested | no | none | 3–5 h |
-| Ukrainian | uk | 989 catalog rows (≈ 100% of the catalog; ≈ 80% of all UI strings, estimated: engine diagnostics and uncatalogued text stay English) | dialogs and tooltips yes; command reference searchable in Ukrainian | Cyrillic: yes (bundled egui fonts) | translated by a contributor; no second review | partial | 2–4 h |
-| Czech | cs | 1,202 catalog rows; reference catalog and marked UI literals covered | dialogs and tooltips yes; contextual menu headings; command reference searchable in Czech | Latin: yes (bundled egui proportional and monospace fonts; Czech letters and quotes tested) | AI-assisted by @Losminek; independent review pass; not yet proofread by a native speaker | complete current catalog; English-only interface gaps remain | native review + shared English-only UI work |
-| Swedish | sv | 1,330 catalog rows; reference catalog, marked UI literals and menu headings covered (no gaps reported) | dialogs and tooltips yes; contextual menu headings; command reference searchable in Swedish | Latin: yes (bundled egui proportional and monospace fonts; å ä ö é and Swedish quotes tested) | AI-assisted (Claude Code) by @holmbom; terminology and the running app reviewed by a native speaker | complete current catalog; English-only interface gaps remain | line-by-line proofreading + shared English-only UI work |
-| Italian | it | 1,227 catalog rows; reference catalog and marked UI literals covered | dialogs and tooltips yes; contextual menu headings (Visualizza / Vista, Edita / Modifica); command reference searchable in Italian | Latin: yes (bundled egui fonts; accented letters tested) | AI-assisted by Emanuele Bottelli (Claude), written from the English strings with Italian desktop-CAD vocabulary; no native proofreading pass yet | complete current catalog; English-only interface gaps remain | native review + shared English-only UI work |
-| Hungarian | hu | 1,326 catalog rows; reference catalog, marked UI literals and menu headings covered (no gaps reported) | dialogs and tooltips yes; contextual menu headings; command reference searchable in Hungarian | Latin: yes (bundled egui proportional and monospace fonts; ő ű Ő Ű and the other accented letters tested) | translated by @Skaywalker from the English strings; independent native proofreading pending | complete current catalog; English-only interface gaps remain | native proofreading + shared English-only UI work |
-| Turkish | tr | 1,330 catalog rows; reference catalog, marked UI literals and menu headings covered (no gaps reported) | dialogs and tooltips yes; contextual menu headings (Ölçülendirme / Ölçü); command reference searchable in Turkish | Latin: yes (bundled egui proportional and monospace fonts; Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü tested) | AI-assisted by @ogzhnklvz, written from the English strings with Turkish desktop-CAD vocabulary; the running app reviewed by a native speaker | complete current catalog; English-only interface gaps remain | line-by-line proofreading + shared English-only UI work |
+```powershell
+cargo ui-test i18n::tests::
+cargo ui-test i18n::tests::translation_gaps -- --ignored --exact --nocapture
+```
 
-Other languages shipped: Ukrainian, Brazilian Portuguese, German, Czech, Russian, French, Italian, Korean, Swedish, Hungarian and Turkish.
-Czech, Swedish, Hungarian and Brazilian Portuguese cover the reference catalog and every marked UI literal; engine diagnostics and uncatalogued text
-remain English. AutoCAD for Mac ships 7
-non-English languages (zh-Hans, es, fr, ja, de, ko, it); of those, CADCraft now ships German and Korean,
-and additionally Ukrainian, which AutoCAD for Mac doesn't ship.
+The ordinary i18n suite tests catalog syntax, placeholders/plurals, locale selection,
+live switching without drawing/automation mutation, dialog rendering and font-chain coverage.
+The ignored gap report is informational. Missing translations are not automatically a build
+failure and a clean collected-key report is not a full-product translation guarantee.
 
-**Total to put all twelve at `full`:** about 55–95 Opus 5.5 hours (catalog extension 4–6 h,
-ten translations 30–50 h, complex-script shaping and RTL 30–45 h), plus native-speaker review for
-each language, which needs humans. Translations parallelise fully once the catalog exists.
+A Chinese UI change should update its affected Chinese keys and check the relevant surface.
+Do not make a small label/spacing change depend on translating every other language.
+See [development-workflow.md](development-workflow.md) for the full scope matrix.
 
+## Historical assessment
+
+The older 0% Chinese/Spanish rows and the claim that only German and Korean were available
+did not describe this branch. The old twelve-language completion-hour estimate is withdrawn
+as a current estimate. No new AutoCAD language-parity score is asserted here.
 ## Revision history
 
 | Date | Change | Summary |

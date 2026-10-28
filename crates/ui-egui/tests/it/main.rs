@@ -37,5 +37,6 @@ mod tab_strip_menubar;
 mod text_double_click;
 mod toolsets_gear;
 mod toolsets_parametric;
+mod toolsets_responsive;
 mod viewport_double_click_selection;
 mod workspace_focus;

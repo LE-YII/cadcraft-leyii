@@ -2,8 +2,13 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-24 · **Change:** minor (COMPAREEXPORT; numbers not re-measured) · **Target:** Autodesk AutoCAD 2027
 
-The authoritative assessment of how close CADCraft is to AutoCAD, and how much Opus 5.5 work
-remains. [ROADMAP.md](../ROADMAP.md) summarises it, [gaps.md](gaps.md) lists every shortfall,
+> **2026-10-28 source review:** the readiness scores, weights, user evidence and effort
+> estimates in this document remain historical. They have not been re-measured for this
+> independent branch; do not present them as current. See [architecture.md](architecture.md)
+> for current code and [development-workflow.md](development-workflow.md) for validation scope.
+
+A dated assessment of how close CADCraft was to AutoCAD and the estimated remaining work.
+[ROADMAP.md](../ROADMAP.md) summarises current source status, [gaps.md](gaps.md) records gaps,
 and the deep checklists are [geometry-parity.md](geometry-parity.md),
 [ui-parity.md](ui-parity.md), [file-format-parity.md](file-format-parity.md),
 [hardware-parity.md](hardware-parity.md) and [localization-parity.md](localization-parity.md).

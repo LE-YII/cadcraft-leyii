@@ -135,159 +135,25 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
     ),
 ];
 
-fn command_known(id: &str) -> bool {
-    cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
+fn command_availability(app: &CadApp, id: &str) -> Result<(), String> {
+    if crate::menus::is_ui_command(id) {
+        return Ok(());
+    }
+    match cadcraft_engine::find_command(id) {
+        Some(command) => (command.enabled)(&app.session),
+        None => Err(crate::tl!("Command unavailable").into()),
+    }
 }
 
-/// Tool Sets strip with Drafting/Modeling tabs, their command buttons and the collapse control.
+mod toolsets_ui;
+
+/// Responsive Tool Sets categories with common commands and complete dropdowns.
 pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = Tokens::get();
-    egui::Frame::NONE.fill(t.panel).show(ui, |ui| {
-        let r = ui.max_rect();
-        let p = ui.painter().clone();
-        // Tabs.
-        let tab_h = 28.0;
-        let mut x = r.left();
-        for name in ["Drafting", "Modeling"] {
-            let w = 92.0;
-            let tr = Rect::from_min_size(pos2(x, r.top()), vec2(w, tab_h));
-            let active = app.ui.toolset_tab == name;
-            let resp = ui.interact(tr, ui.scope_id().with(("ts", name)), Sense::click());
-            p.rect_filled(tr, 0.0, if active { t.tab_active } else { t.chrome });
-            p.text(
-                tr.center(),
-                egui::Align2::CENTER_CENTER,
-                crate::i18n::t(name),
-                egui::FontId::proportional(13.5),
-                if active { t.text } else { t.text_dim },
-            );
-            icons::describe_control(ui, &resp, crate::i18n::t(name), Some(active), true);
-            if resp.clicked() {
-                app.ui.toolset_tab = name.into();
-            }
-            x += w;
-        }
-        p.rect_filled(Rect::from_min_max(pos2(x, r.top()), pos2(r.right(), r.top() + tab_h)), 0.0, t.chrome);
-        let cr = Rect::from_center_size(pos2(r.right() - 14.0, r.top() + tab_h / 2.0), vec2(14.0, 14.0));
-        let cresp = ui.interact(cr, ui.scope_id().with("ts_collapse"), Sense::click());
-        icons::paint(&p, cr, Icon::ChevronLeft, false);
-        icons::describe_control(ui, &cresp, "Collapse Tool Sets", None, false);
-        if cresp.on_hover_text(crate::tl!("Collapse Tool Sets")).clicked() {
-            app.ui.show_toolsets = false;
-        }
-        let body = Rect::from_min_max(pos2(r.left(), r.top() + tab_h), r.max);
-        let mut clicked: Option<&'static str> = None;
-        let mut toggle_group = None;
-        let mut tool_visible: Option<(String, bool)> = None;
-        let mut restore: Vec<String> = Vec::new();
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                let groups: &[(&str, &[Tool], &[Tool])] = if app.ui.toolset_tab == "Drafting" { DRAFTING } else { MODELING };
-                for (name, large, small) in groups {
-                    let collapsed = app.ui.collapsed_groups.iter().any(|g| g == name);
-                    // Header.
-                    let (hr, hresp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-                    let pp = ui.painter();
-                    icons::paint(
-                        pp,
-                        Rect::from_center_size(pos2(hr.left() + 11.0, hr.center().y), vec2(11.0, 11.0)),
-                        if collapsed { Icon::ChevronRight } else { Icon::ChevronDown },
-                        false,
-                    );
-                    pp.text(
-                        pos2(hr.left() + 22.0, hr.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        crate::i18n::t(name),
-                        egui::FontId::proportional(12.5),
-                        t.text,
-                    );
-                    let gear = Rect::from_center_size(pos2(hr.right() - 12.0, hr.center().y), vec2(13.0, 13.0));
-                    let gresp = ui.interact(gear, ui.scope_id().with(("ts_gear", name)), Sense::click());
-                    icons::paint(pp, Rect::from_center_size(gear.center(), vec2(11.0, 11.0)), Icon::Gear, false);
-                    icons::describe_control(ui, &hresp, name, Some(!collapsed), false);
-                    icons::describe_control(ui, &gresp, &format!("{name} options"), None, false);
-                    let gresp = gresp.on_hover_text(crate::tl!("Show and hide the tools of this category"));
-                    if hresp.clicked() {
-                        toggle_group = Some(name.to_string());
-                    }
-                    let hidden = |cmd: &str| app.ui.hidden_tools.iter().any(|h| h == cmd);
-                    egui::Popup::from_toggle_button_response(&gresp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        ui.label(crate::tl!("Show in Tool Sets"));
-                        for (_, cmd, tip) in large.iter().chain(small.iter()) {
-                            let mut shown = !hidden(cmd);
-                            if ui.checkbox(&mut shown, *tip).changed() {
-                                tool_visible = Some((cmd.to_string(), shown));
-                            }
-                        }
-                        if ui.selectable_label(false, crate::tl!("Show All")).clicked() {
-                            restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
-                        }
-                    });
-                    if !collapsed {
-                        ui.add_space(4.0);
-                        // Large icons.
-                        if !large.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(8.0);
-                                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-                                for (icon, cmd, tip) in large.iter() {
-                                    if hidden(cmd) {
-                                        continue;
-                                    }
-                                    ui.add_enabled_ui(command_known(cmd), |ui| {
-                                        if icons::button(ui, *icon, 40.0, tip, false).clicked() {
-                                            clicked = Some(cmd);
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                        // Small icons, 8 per row.
-                        let visible: Vec<Tool> = small.iter().copied().filter(|(_, cmd, _)| !hidden(cmd)).collect();
-                        for row in visible.chunks(8) {
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                ui.add_space(8.0);
-                                ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                                for (icon, cmd, tip) in row.iter() {
-                                    ui.add_enabled_ui(command_known(cmd), |ui| {
-                                        if icons::button(ui, *icon, 23.0, tip, false).clicked() {
-                                            clicked = Some(cmd);
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                        ui.add_space(6.0);
-                    }
-                    let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                    ui.painter().hline(sr.x_range().shrink(6.0), sr.center().y, Stroke::new(1.0, t.border));
-                }
-            });
-        });
-        if let Some((cmd, shown)) = tool_visible {
-            if shown {
-                app.ui.hidden_tools.retain(|h| h != &cmd);
-            } else if !app.ui.hidden_tools.contains(&cmd) {
-                app.ui.hidden_tools.push(cmd);
-            }
-        }
-        if !restore.is_empty() {
-            app.ui.hidden_tools.retain(|h| !restore.contains(h));
-        }
-        if let Some(g) = toggle_group {
-            if let Some(i) = app.ui.collapsed_groups.iter().position(|x| *x == g) {
-                app.ui.collapsed_groups.remove(i);
-            } else {
-                app.ui.collapsed_groups.push(g);
-            }
-        }
-        if let Some(c) = clicked {
-            app.cmd.buffer.clear();
-            app.start(c);
-        }
-    });
+    toolsets_ui::show(app, ui);
+}
+
+pub(crate) fn toolsets_preferred_height(app: &CadApp, width: f32) -> f32 {
+    toolsets_ui::preferred_height(app, width)
 }
 
 pub const MODELING: &[(&str, &[Tool], &[Tool])] = &[

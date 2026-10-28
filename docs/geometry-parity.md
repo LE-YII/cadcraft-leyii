@@ -2,6 +2,10 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (bounded constraint expression and parameter depth) · **Target:** Autodesk AutoCAD 2027
 
+> **2026-10-28:** capability scores and remaining-work estimates below are historical,
+> not re-measured for this branch. Current structure is in [architecture.md](architecture.md).
+> Verify the relevant implementation/test before treating an older gap as still open.
+
 CAD users trust numbers: a trimmed endpoint, an offset, an intersection or an area is either right
 to the last displayed digit or the tool is unusable for production drawings. This document
 audits CADCraft's geometry kernel (`crates/geom`, the curve code in `crates/engine/src/cmd`,

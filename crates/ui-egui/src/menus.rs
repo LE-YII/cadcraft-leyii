@@ -20,6 +20,9 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.spacemouse.navigate", "3D Mouse Navigation", &[], None),
     ("ui.dock", "Arrange Panel", &[], None),
     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
+    ("ui.toolsets.top", "Dock Below Drawing Tabs", &["Window", "Tool Sets Position", "Dock Below Drawing Tabs"], None),
+    ("ui.toolsets.left", "Dock Tool Sets Left", &["Window", "Tool Sets Position", "Dock Tool Sets Left"], None),
+    ("ui.toolsets.float", "Float Tool Sets", &["Window", "Tool Sets Position", "Float Tool Sets"], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
     ("ui.saveas", "Save As...", &[], None),
@@ -100,6 +103,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     }
     if matches!(id, "ui.dock" | "ui.dock.reset") {
         return Some(crate::docking::command(app, id == "ui.dock.reset", params));
+    }
+    if matches!(id, "ui.toolsets.top" | "ui.toolsets.left" | "ui.toolsets.float") {
+        return Some(crate::docking::arrange_toolsets(app, id));
     }
     if matches!(id, "ui.panel.properties" | "ui.panel.layers") {
         let panel = if id == "ui.panel.properties" { "properties" } else { "layers" };

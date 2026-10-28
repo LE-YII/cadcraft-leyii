@@ -531,7 +531,7 @@ fn collapsed_tool_sets_leave_a_visible_control_that_expands_them() {
 }
 
 #[test]
-fn palettes_dock_only_in_the_left_and_right_columns() {
+fn palettes_keep_side_columns_and_never_cover_the_canvas_or_bottom_edge() {
     let mut h = harness(None, 1280.0, 1.0);
     let document = h.state().session.doc().unwrap().clone();
     let drawing = h.state().canvas.rect.expect("the drawing view is drawn");
@@ -592,4 +592,68 @@ fn group_drag_bar_moves_the_whole_group_into_the_other_dock() {
     assert!(end[0].iter().any(|group| group.contains(&Panel::ToolSets) && group.contains(&Panel::Layers)), "{end:?}");
     assert_eq!(frames(layout), [[Panel::Canvas]]);
     assert_eq!(h.state().session.doc().unwrap(), &document);
+}
+
+#[test]
+fn toolsets_layout_menu_docks_below_tabs_and_survives_hide_reload_and_left_return() {
+    let mut h = harness(None, 1280.0, 1.0);
+    let document = h.state().session.doc().unwrap().clone();
+    h.get_by_label("Tool Sets layout").click();
+    h.run_steps(3);
+    h.get_by_label("Dock Below Drawing Tabs").click();
+    h.run_steps(4);
+    let tools = hit(&h, Hit::Tab(Panel::ToolSets));
+    let drawing = h.state().canvas.rect.unwrap();
+    assert!(tools.bottom() < drawing.top(), "Tool Sets must sit above the drawing: {tools:?} {drawing:?}");
+    assert!(h.state().ui.docking.layout.floating.is_empty());
+    assert!(h.query_by_label("Line").is_some());
+    h.state_mut().run("ui.toggle.toolsets", json!({"on":false})).unwrap();
+    h.run_steps(3);
+    let saved = serde_json::to_string(&h.state().ui).unwrap();
+    let mut reloaded = harness(Some(serde_json::from_str(&saved).unwrap()), 1280.0, 1.0);
+    reloaded.state_mut().run("ui.toggle.toolsets", json!({"on":true})).unwrap();
+    reloaded.run_steps(4);
+    assert!(hit(&reloaded, Hit::Tab(Panel::ToolSets)).bottom() < reloaded.state().canvas.rect.unwrap().top());
+    reloaded.state_mut().run("ui.toolsets.left", json!({})).unwrap();
+    reloaded.run_steps(4);
+    assert_eq!(dock_panels(&reloaded.state().ui.docking.layout, Side::Start), [[[Panel::ToolSets]]]);
+    assert_eq!(h.state().session.doc().unwrap(), &document);
+    assert_eq!(reloaded.state().session.doc().unwrap(), &document);
+}
+
+#[test]
+fn dragging_toolsets_to_the_top_edge_creates_a_toolbar_row() {
+    let mut h = harness(None, 1280.0, 1.0);
+    let document = h.state().session.doc().unwrap().clone();
+    let from = hit(&h, Hit::Tab(Panel::ToolSets)).center();
+    let column = hit(&h, Hit::ColumnBar(Panel::ToolSets));
+    let drawing = h.state().canvas.rect.unwrap();
+    drag(&mut h, from, egui::pos2(drawing.center().x, column.top() + 3.0));
+    assert!(h.state().ui.docking.layout.floating.is_empty(), "the top drop must dock instead of float");
+    assert!(hit(&h, Hit::Tab(Panel::ToolSets)).bottom() < h.state().canvas.rect.unwrap().top());
+    assert_eq!(h.state().session.doc().unwrap(), &document);
+    cadcraft_ui_egui::docking::validate(&h.state().ui.docking).unwrap();
+}
+
+#[test]
+fn floating_toolsets_reflow_when_the_window_is_resized() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.dock", json!({"operation":"float", "panel":"toolSets", "rect":[80,100,840,330]})).unwrap();
+    h.run_steps(5);
+    let category = |h: &Harness<'_, CadApp>, label: &str| h.query_all_by_label(label).find(|node| node.rect().width() > 50.0).unwrap().rect();
+    let draw = category(&h, "Draw");
+    let hatch = category(&h, "Hatch");
+    assert!((draw.top() - hatch.top()).abs() < 1.0 && hatch.left() > draw.right());
+    if let Ok(directory) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        h.render().unwrap().save(format!("{directory}/toolsets-floating-wide.png")).unwrap();
+    }
+    h.state_mut().run("ui.dock", json!({"operation":"moveFloating", "panel":"toolSets", "rect":[80,100,240,500]})).unwrap();
+    h.run_steps(5);
+    let draw = category(&h, "Draw");
+    let hatch = category(&h, "Hatch");
+    assert!(hatch.top() > draw.bottom(), "a resized floating window must restack its categories: {draw:?} {hatch:?}");
+    if let Ok(directory) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
+        h.render().unwrap().save(format!("{directory}/toolsets-floating-narrow.png")).unwrap();
+    }
 }

@@ -2,6 +2,10 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-13 · **Change:** minor (zoom and pan regenerate in the background) · **Target:** Autodesk AutoCAD 2027 (Mac and Windows)
 
+> **2026-10-28:** device/runtime scores and effort estimates below are historical and
+> were not re-tested during the source/workflow update. See [architecture.md](architecture.md)
+> for the current host/rendering design; device validation is scoped to relevant changes.
+
 The hardware AutoCAD uses and how CADCraft compares, per platform. Work items:
 [gaps.md](gaps.md#hardware).
 

@@ -2,6 +2,11 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-22 · **Change:** minor (distinct polyline midpoint grips) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
 
+> **2026-10-28:** this is a dated behavioural assessment with partial later updates,
+> not a new review of every row. Use [architecture.md](architecture.md) for current source
+> structure and [development-workflow.md](development-workflow.md) for scoped UI validation.
+> Do not turn the historical checklist into mandatory work for an unrelated small UI change.
+
 How CADCraft's interaction compares with AutoCAD's: point entry, object snaps, tracking, dynamic
 input, grips, selection, the command line, chrome and navigation. A drafter's speed in AutoCAD
 comes from these, so "the command exists" isn't enough: it has to accept the same input, snap to

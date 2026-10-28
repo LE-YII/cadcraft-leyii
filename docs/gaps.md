@@ -2,9 +2,14 @@
 
 > **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-25 · **Change:** minor (Named Viewports dialog: U11 narrowed; MVIEW Restore and PURGE of multiline styles had landed: F15 and F21 corrected) · **Target:** Autodesk AutoCAD 2027
 
-Every known shortfall, one row each, ranked within each section by user impact. This is the work
-list: agents pick from here (top of a section first), and remove or update a row in the same PR
-that closes it. Numbers and weights live in [target-app-parity.md](target-app-parity.md); hours
+> **2026-10-28:** this is a dated gap assessment with partial later updates. Read
+> [architecture.md](architecture.md) for current structure and [ROADMAP.md](../ROADMAP.md)
+> for source status. Percentages, issue counts and effort estimates were not re-measured.
+> The user's active task takes priority; agents do not automatically pick the top row.
+
+Known shortfalls, ranked within each section by historical user-impact estimates.
+Verify the relevant source before treating a row as missing and update rows affected by work.
+Numbers and weights live in [target-app-parity.md](target-app-parity.md); hours
 are Opus 5.5 agent-hours, calibrated as explained there. "Est." means a judgement from the cited
 evidence. Rows marked **[alpha blocker]** are what fails the [alpha gate](roadmap.md#alpha-gate);
 do them first.
@@ -107,7 +112,7 @@ Detail: [localization-parity.md](localization-parity.md).
 | # | Gap | Est. |
 |---|---|---|
 | L1 | Catalog covers the UI (989 rows, #36) but not engine diagnostics, CLI/MCP replies or command history | 4–6 |
-| L2 | AutoCAD for Mac's other languages (zh-Hans, es, fr, ja, ko, it; de landed 2026-10-11) plus pt, hi, ar, id, vi from the standard's list | 35–55 + native review |
+| L2 | English and 15 translated catalogs are present, including Chinese, Spanish, French, Korean and Italian. Remaining work includes uncollected/dynamic UI, native review and languages without catalogs (Japanese, Hindi, Indonesian, Vietnamese). Chinese collected-key gaps are clear as of 2026-10-28; engine diagnostics remain English | Re-estimate per chosen language |
 | L3 | Complex-script shaping for Devanagari and other Indic scripts in drawing text; RTL (mirrored) UI. Arabic-script shaping and bidi in drawing text landed (#287) | 20–30 |
 | L4 | IME fixes on every platform (PRs #110–#119); vertical text styles | 6–10 |
 
@@ -115,9 +120,9 @@ Detail: [localization-parity.md](localization-parity.md).
 
 | # | Gap | Evidence | Est. |
 |---|---|---|---|
-| S1 | No CI runs `cargo xtask ci` on pull requests (only packaging lint and release builds) | `.github/workflows/` | 2–3 |
+| S1 | This branch deliberately removed GitHub Actions in `8ccac5dc`. Full local verification remains `cargo xtask ci`; small UI changes use scoped checks. Do not restore hosted workflows unless requested | `docs/development-workflow.md` | Policy, not an automatic task |
 | S2 | ~~`cargo fmt --check` fails on main~~ fixed on main (8fceaaf) | — | 0 |
-| S3 | 40 open PRs, many community bug fixes awaiting review | `gh pr list` | 10–20 |
+| S3 | Upstream PR backlog/count is historical and has not been re-queried for this independent branch | Historical assessment; inspect only when the task requires it | Not re-estimated |
 | S4 | Open correctness issues: extents union far-apart geometry (#166), lines not visible mid-command (#44), browser plot shows raw PDF bytes (#134) (closing a tab and browser saves fixed, #76, #133) | issues | 4–6 |
 | S5 | No smoke test of every command through the UI (PR #42 proposes one) | — | 6–10 |
 

@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+ui = "run -p cadcraft --"
+ui-build = "build -p cadcraft"
+ui-check = "check -p cadcraft"
+ui-test = "test -p cadcraft-ui-egui --lib"
+ui-it = "test -p cadcraft-ui-egui --test it"

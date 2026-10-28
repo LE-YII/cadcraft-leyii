@@ -18,7 +18,7 @@ usage: cargo xtask <command>
 
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
-  layers          enforce the crate dependency layering (plan/architecture.md §3)
+  layers          enforce the crate dependency layering (docs/architecture.md)
   wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   test            cargo nextest run (cargo test without nextest) plus the doctests
   i18n            print the strings each interface language shows in English (never fails)
@@ -61,9 +61,21 @@ fn main() -> ExitCode {
     }
 }
 
-/// Workspace root (parent of the xtask crate).
+/// Prefer the checkout containing the invocation directory. Cached executables
+/// may have been compiled before the checkout was moved to a different path.
 pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask has a parent dir").to_path_buf()
+    resolve_root(std::env::current_dir().ok().as_deref(), Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+fn resolve_root(current: Option<&Path>, compiled: &Path) -> PathBuf {
+    current
+        .and_then(workspace_root_from)
+        .or_else(|| workspace_root_from(compiled))
+        .unwrap_or_else(|| compiled.parent().unwrap_or(compiled).to_path_buf())
+}
+
+fn workspace_root_from(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find(|dir| dir.join("Cargo.toml").is_file() && dir.join("xtask/Cargo.toml").is_file()).map(Path::to_path_buf)
 }
 
 pub fn cargo() -> Command {
@@ -88,7 +100,7 @@ pub fn metadata() -> Result<serde_json::Value, String> {
 
 fn cmd_layers() -> Result<(), String> {
     let crates = layers::from_metadata(&metadata()?)?;
-    println!("Dependency layering (plan/architecture.md §3)\n");
+    println!("Dependency layering (docs/architecture.md)\n");
     println!("{:<28} {:<14} workspace deps", "crate", "layer");
     for c in &crates {
         let ws: Vec<String> = c
@@ -229,4 +241,31 @@ fn cmd_ci() -> Result<(), String> {
 fn cmd_corpus(_download: bool) -> Result<(), String> {
     println!("Test corpora live in storytold/cadcraft-corpus (planned); never commit large binaries here.");
     Ok(())
+}
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+
+    fn checkout() -> PathBuf {
+        workspace_root_from(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("test is built in a workspace")
+    }
+
+    #[test]
+    fn moved_checkout_takes_precedence_over_stale_compiled_path() {
+        let checkout = checkout();
+        let stale = checkout.join("missing-old-checkout/xtask");
+        assert_eq!(resolve_root(Some(&checkout), &stale), checkout);
+    }
+
+    #[test]
+    fn invocation_from_a_nested_crate_finds_the_workspace() {
+        let checkout = checkout();
+        assert_eq!(workspace_root_from(&checkout.join("crates/ui-egui/src")), Some(checkout));
+    }
+
+    #[test]
+    fn compiled_location_is_a_fallback_when_no_current_directory_is_available() {
+        assert_eq!(resolve_root(None, Path::new(env!("CARGO_MANIFEST_DIR"))), checkout());
+    }
 }

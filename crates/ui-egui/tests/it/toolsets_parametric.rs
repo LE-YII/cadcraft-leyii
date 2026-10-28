@@ -24,6 +24,19 @@ fn harness() -> Harness<'static, CadApp> {
     harness
 }
 
+fn scroll_to_constraint_tools(h: &mut Harness<'_, CadApp>) {
+    h.event(egui::Event::PointerMoved(h.get_by_label("Parallel").rect().center()));
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -310.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(8);
+}
+
 #[test]
 fn the_parametric_category_lists_fix_symmetric_and_delete_constraints() {
     let parametric = cadcraft_ui_egui::palettes::DRAFTING.iter().find(|(name, _, _)| *name == "Parametric").unwrap();
@@ -44,8 +57,12 @@ fn the_parametric_category_lists_fix_symmetric_and_delete_constraints() {
         assert!(ids.contains(&id), "{id} is missing from the Parametric tool set: {ids:?}");
     }
 
-    let harness = harness();
-    for label in ["Fix", "Symmetric", "Delete Constraints"] {
+    let mut harness = harness();
+    harness.get_by_role_and_label(Role::Button, "Parametric").click();
+    harness.run_steps(4);
+    assert!(!harness.get_by_role_and_label(Role::Button, "Parallel").accesskit_node().is_disabled());
+    scroll_to_constraint_tools(&mut harness);
+    for label in ["Fix", "Symmetric"] {
         let button = harness.get_by_role_and_label(Role::Button, label);
         assert!(!button.accesskit_node().is_disabled(), "{label} is a known command, so its button is enabled");
     }
@@ -55,6 +72,9 @@ fn the_parametric_category_lists_fix_symmetric_and_delete_constraints() {
 fn clicking_fix_in_the_tool_set_starts_gcfix() {
     let mut harness = harness();
     assert!(harness.state().session.running.is_none());
+    harness.get_by_role_and_label(Role::Button, "Parametric").click();
+    harness.run_steps(4);
+    scroll_to_constraint_tools(&mut harness);
     harness.get_by_role_and_label(Role::Button, "Fix").click();
     harness.run_steps(5);
     assert_eq!(harness.state().session.running.as_ref().map(|r| r.id.as_str()), Some("gcfix"));

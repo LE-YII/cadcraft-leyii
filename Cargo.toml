@@ -88,6 +88,14 @@ debug = false
 opt-level = 1
 debug = "line-tables-only"
 
+# UI iteration should not optimize the large front end on every small edit.
+# Keep the engine/rendering and third-party dependencies optimized as above.
+[profile.dev.package.cadcraft-ui-egui]
+opt-level = 0
+
+[profile.dev.package.cadcraft]
+opt-level = 0
+
 [profile.release]
 opt-level = 3
 lto = "thin"
