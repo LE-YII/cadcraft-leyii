@@ -3,6 +3,8 @@
 > 目的：让 agent 在几分钟内从「我想改 X」定位到「改哪个 crate / 哪个文件 / 哪个函数」。
 > 本文所有数字与路径均**从当前 main 分支代码实测**（2026-10-28，快照 `5654240`）。
 > 上一版 `docs/architecture.md` 写于 2026-10-10（约 5.7 万行），已明显过时，本文替代它作为定位入口。
+>
+> **做界面改动前，另读 [ui-development-rules.md](ui-development-rules.md)**（主题令牌、图标绘制、薄 UI 铁律）。
 
 ---
 
@@ -460,6 +462,7 @@ WASM：`cargo install trunk` + `cd apps/cadcraft-web && trunk serve`（需 `wasm
 | 文档 | 内容 |
 |---|---|
 | `AGENTS.md` | 给 agent 的硬性规则（分层、永不崩溃、全命令化、clean-room） |
+| `docs/ui-development-rules.md` | **UI 开发规范**：令牌、字号、图标 24×24 三色语义、薄 UI 铁律、新增面板流程 |
 | `docs/architecture.md` | 旧版架构说明（2026-10-10，体量与命令数已过时，概念部分仍有效） |
 | `docs/control-protocol.md` | 控制通道完整协议 |
 | `docs/mcp.md` | MCP 服务器 |
