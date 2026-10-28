@@ -64,6 +64,39 @@ pub fn permissions(panel: &Panel) -> Permissions {
     if *panel == Panel::Canvas { Permissions { accepts_splits: true, ..Permissions::PROTECTED } } else { Permissions::default() }
 }
 
+/// A dock chrome label by its craft-ui key, translated. The English default craft-ui would use is
+/// the catalog's source string, so each key maps to that default and `t` looks it up.
+fn dock_label(key: &str) -> Option<&'static str> {
+    let english: &'static str = match key {
+        "dock.float" => "Float Panel",
+        "dock.close" => "Close Panel",
+        "dock.movePanelTo" => "Move Panel to Group",
+        "dock.panels" => "Panels",
+        "dock.resize" => "Resize panels",
+        "dock.resizeWindow" => "Resize panel window",
+        "dock.moveGroup" => "Move tab group",
+        "dock.closeGroup" => "Close Tab Group",
+        "dock.minimize" => "Minimize",
+        "dock.expand" => "Expand",
+        "dock.floatGroup" => "Float Tab Group",
+        "dock.moveGroupTo" => "Move Group To",
+        "dock.moveColumn" => "Move panel column",
+        "dock.collapseToIcons" => "Collapse to Icons",
+        "dock.expandPanels" => "Expand Panels",
+        "dock.collapseColumn" => "Collapse column to icons",
+        "dock.expandColumn" => "Expand column",
+        "dock.moveWindow" => "Move panel window",
+        "dock.closeWindow" => "Close panel window",
+        "dock.closeOthers" => "Close Other Panels in Group",
+        "dock.maximize" => "Maximize Frame",
+        "dock.restoreFrame" => "Restore Frame Size",
+        "dock.autoCollapse" => "Auto-Collapse Iconic Panels",
+        "dock.floatHint" => "Hold {key} to undock",
+        _ => return None,
+    };
+    Some(crate::i18n::t(english))
+}
+
 fn tabs(panel: Panel) -> Node<Panel> {
     Node::Tabs { panels: vec![panel], active: 0 }
 }
@@ -323,6 +356,10 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     // Keep the canonical workspace accessible while rendering an immutable snapshot.
     app.ui.docking = workspace.clone();
     let mut style = DockStyle::from_ui(ui);
+    // The docking chrome's own labels (tab-group menus, panel menus) are craft-ui strings, not
+    // ours; its `localized` hook is the one place they can be translated. Every key becomes a
+    // catalog row below, so the whole dock chrome follows the interface language.
+    style = style.localized(|key| dock_label(key).map(str::to_owned));
     style.min_pane = 96.0;
     style.background = t.panel;
     style.tab_background = t.chrome;
@@ -444,4 +481,48 @@ fn panel_limits(panel: &Panel) -> PanelLimits {
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (egui::vec2(220.0, 100.0), 720.0),
     };
     PanelLimits { min, max: egui::vec2(max_width, 1_000_000.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every key craft-ui can ask about has an English default, and the Chinese catalog
+    /// translates all of them: an untranslated key would leave the docking chrome in English.
+    #[test]
+    fn every_dock_key_has_a_translated_label() {
+        const KEYS: &[&str] = &[
+            "dock.float",
+            "dock.close",
+            "dock.movePanelTo",
+            "dock.panels",
+            "dock.resize",
+            "dock.resizeWindow",
+            "dock.moveGroup",
+            "dock.closeGroup",
+            "dock.minimize",
+            "dock.expand",
+            "dock.floatGroup",
+            "dock.moveGroupTo",
+            "dock.moveColumn",
+            "dock.collapseToIcons",
+            "dock.expandPanels",
+            "dock.collapseColumn",
+            "dock.expandColumn",
+            "dock.moveWindow",
+            "dock.closeWindow",
+            "dock.closeOthers",
+            "dock.maximize",
+            "dock.restoreFrame",
+            "dock.autoCollapse",
+            "dock.floatHint",
+        ];
+        for key in KEYS {
+            let english = super::dock_label(key).unwrap_or_else(|| panic!("no label for {key}"));
+            crate::i18n::with_language("zh", || {
+                let shown = crate::i18n::t(english);
+                assert_ne!(shown, english, "{key}: `{english}` is not translated");
+            });
+        }
+        // An unknown key is left to craft-ui rather than blanking the label.
+        assert_eq!(super::dock_label("dock.notAKey"), None);
+    }
 }

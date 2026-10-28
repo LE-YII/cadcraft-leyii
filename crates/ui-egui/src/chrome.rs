@@ -222,7 +222,7 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                     let cr = Rect::from_center_size(pos2(tr.right() - 11.0, tr.center().y), vec2(12.0, 12.0));
                     let cresp = ui.interact(cr, id.with("x"), Sense::click());
                     icons::paint(ui.painter(), cr, Icon::Close, false);
-                    icons::describe_control(ui, &cresp, &format!("Close {label}"), None, false);
+                    icons::describe_control(ui, &cresp, &crate::tf!("Close {label}", label = label), None, false);
                     close = cresp.clicked();
                 }
                 icons::describe_control(ui, &resp, label, Some(active), true);
@@ -273,6 +273,16 @@ fn elided(p: &egui::Painter, text: &str, font: egui::FontId, color: egui::Color3
 const LAYOUT_TAB_TEXT: f32 = 150.0;
 /// Room the layout tabs leave for the coordinates and messages.
 const STATUS_READOUT_MIN: f32 = 150.0;
+
+/// A layout tab's name as shown. AutoCAD's default names (`Layout1`, `Layout2`…) are shown in the
+/// interface language; the drawing keeps the English name, so DXF round-trips and drawings shared
+/// with other applications are unchanged. A name the user chose is shown as it is.
+fn shown_layout_name(name: &str) -> String {
+    match name.strip_prefix("Layout") {
+        Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => crate::i18n::format("Layout {n}", &[("n", rest.to_string())]),
+        _ => name.to_string(),
+    }
+}
 
 /// Which of the tabs with these `widths` to show in `room`: all of them when they fit, else a run
 /// that holds the `active` one (shown even when it alone is too wide), starting as early as it can.
@@ -423,7 +433,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             ls.sort_by_key(|l| l.tab_order);
             tabs.extend(ls.iter().map(|l| l.name.clone()));
         }
-        let shown_name = |i: usize, name: &str| if i == 0 { crate::tl!("Model").to_string() } else { name.to_string() };
+        let shown_name = |i: usize, name: &str| if i == 0 { crate::tl!("Model").to_string() } else { shown_layout_name(name) };
         let limit = (coord_right - STATUS_READOUT_MIN).max(x);
         let labels: Vec<_> =
             tabs.iter().enumerate().map(|(i, n)| elided(&p, &shown_name(i, n), crate::theme::body(), t.text, LAYOUT_TAB_TEXT)).collect();
@@ -455,7 +465,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                 tp.rect_filled(tr, 2.0, t.control.gamma_multiply(0.5));
             }
             tp.galley(pos2(tr.left() + 13.0, tr.center().y - g.size().y / 2.0), g, if active { t.text } else { t.text_dim });
-            icons::describe_control(ui, &resp, name, Some(active), true);
+            // The accessible name follows the visible one: a reader announces what the user sees.
+            icons::describe_control(ui, &resp, &shown_name(i, name), Some(active), true);
             let resp = if cut { resp.on_hover_text(shown_name(i, name)) } else { resp };
             if resp.clicked() {
                 switch = Some(name.clone());
@@ -612,6 +623,29 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A default AutoCAD layout name is shown in the interface language; the drawing keeps the
+    /// English name, so DXF round-trips are unchanged. A user's own name is never rewritten.
+    #[test]
+    fn default_layout_names_are_translated_and_user_names_kept() {
+        let check = |language: &'static str| {
+            crate::i18n::with_language(language, || {
+                assert_eq!(shown_layout_name("Layout1"), crate::i18n::format("Layout {n}", &[("n", "1".into())]));
+                assert_eq!(shown_layout_name("Layout2"), crate::i18n::format("Layout {n}", &[("n", "2".into())]));
+                // Not a default name: a user's choice, and `Layout` alone, stay as they are.
+                assert_eq!(shown_layout_name("Layout"), "Layout");
+                assert_eq!(shown_layout_name("Layout Plan"), "Layout Plan");
+                assert_eq!(shown_layout_name("MyLayout1"), "MyLayout1");
+            })
+        };
+        check("zh");
+        check("de");
+        // Chinese and German are catalogs; the translated text must actually differ from English
+        // for the default name, which is what makes the lookup worth having.
+        crate::i18n::with_language("zh", || {
+            assert_eq!(shown_layout_name("Layout1"), "布局 1");
+        });
+    }
 
     #[test]
     fn mac_title_row_centres_and_clears_the_traffic_lights() {
