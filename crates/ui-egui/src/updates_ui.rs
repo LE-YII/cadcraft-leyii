@@ -1,8 +1,16 @@
-//! One background update check at startup, the "Update and Restart" prompt, and Help ▸ Check for
-//! Updates… (desktop only; the web build is always the latest). The flow itself is
-//! `craft_update::updater::Updater`.
+//! Help ▸ Check for Updates… and the card that reports its outcome (desktop only; the web build is
+//! always the latest). The check itself is `craft_update::updater::Updater`.
+//!
+//! **A startup check is deliberately absent on this branch.** The app carries local features
+//! upstream does not have, so an upstream release is neither newer nor compatible for it; a
+//! prompt offering one invites replacing this build with a version missing them.
+//!
+//! The update *card* is `craft-update`'s own dialog, whose buttons ("LATER", "DOWNLOAD",
+//! "What's new") are that crate's English strings. They are only reachable after the user asks for
+//! a check, and this branch never offers an update: `show` skips the card when a release exists
+//! and reports the release page instead, in the interface's language.
 
-use craft_update::updater::{Action, Status, Updater};
+use craft_update::updater::{Status, Updater};
 use craft_update::{CheckResultDialog, CheckResultResponse};
 
 use crate::CadApp;
@@ -71,11 +79,23 @@ pub fn tick(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
-/// Draw the prompt while there is one and act on its answer.
+/// Draw the result card while it is open, and skip the update prompt.
+///
+/// A check that finds a release leaves the status `Idle` with a prompt queued inside the updater.
+/// This branch does not offer that update, so the prompt is never shown: the release page is named
+/// in the command history instead, which is the only useful thing to say about another build.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
-    // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
-    let clean = !app.session.docs.iter().any(|d| d.is_dirty());
     let rt = &mut app.updates_rt;
+    if rt.updater.prompt_open() {
+        let _ = rt.updater.show_if(ctx, false);
+        rt.updater.dismiss_status();
+        app.session.echo(format!(
+            "{} — {}",
+            crate::tl!("This build updates with its own source tree; the release page is:"),
+            crate::UPDATE_APP.releases_url()
+        ));
+        return;
+    }
     if rt.result_open {
         match CheckResultDialog::new(&crate::UPDATE_APP, VERSION).show(ctx, rt.updater.status()) {
             CheckResultResponse::Close => {
@@ -88,12 +108,5 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             }
             CheckResultResponse::None => {}
         }
-    }
-    match app.updates_rt.updater.show_if(ctx, clean) {
-        Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        // The guarded close path asks about unsaved changes; the restart helper relaunches once the
-        // process has exited.
-        Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-        Action::None => {}
     }
 }

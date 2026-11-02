@@ -27,6 +27,9 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toolsets.float", "Float Tool Sets", &["Window", "Tool Sets Position", "Float Tool Sets"], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
+    // The building-plan flow, where a user looks for importing a picture.
+    ("ui.planimport", "Import Floor Plan Image...", &["Insert", "Import Floor Plan Image..."], None),
+    ("plan.build", "Build Walls and Openings", &["Insert", "Build Walls and Openings"], None),
     ("ui.saveas", "Save As...", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
     ("ui.toggle.toolsets", "Tool Sets", &["Window", "Tool Sets"], Some("Cmd+3")),
@@ -380,6 +383,27 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "ui.newtemplate" => {
             if let Some(p) = app.services.pick_open.as_ref().and_then(|f| f()) {
                 return Some(app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string()));
+            }
+            Ok(Value::Null)
+        }
+        // Pick a PNG/JPEG floor plan and read it into the parametric building layer: its walls,
+        // axes and rooms, then draw them. With no picker (the web) the command line asks for a
+        // path instead, so the action still exists there.
+        "ui.planimport" => {
+            if let Some(p) = app.services.pick_image.as_ref().and_then(|f| f()) {
+                let r = app.run("plan.import", json!({ "path": p }));
+                if r.is_ok() {
+                    // Show the result: the walls and openings as built, so the picture that was
+                    // read and what became of it can be compared at once.
+                    let _ = app.run("plan.build", json!({}));
+                    let _ = app.run("zoom", json!({ "mode": "extents" }));
+                }
+                return Some(r);
+            }
+            if app.services.no_file_system {
+                let hint = "PLANIMPORT: there is no file system here; pass the image bytes as `data`";
+                app.session.echo(hint.to_string());
+                app.set_status(hint);
             }
             Ok(Value::Null)
         }
