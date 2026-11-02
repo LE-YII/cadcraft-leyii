@@ -41,3 +41,4 @@ mod toolsets_responsive;
 mod ucs_settings;
 mod viewport_double_click_selection;
 mod workspace_focus;
+mod zoomed_far_in;

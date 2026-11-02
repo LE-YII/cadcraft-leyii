@@ -4,6 +4,7 @@
 # UTF-8: context<TAB>English source<TAB>Chinese translation.
 # Empty context = ordinary label; @plural = one|other forms with {n}.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
+# Menu and command labels the October 2026 update missed (#1129).
 	  Cancel  	取消
 	  OK  	确定
 	 or [	 或 [
@@ -1524,3 +1525,21 @@
 	Show common tools	显示常用工具
 	Command unavailable	此命令尚不可用
 	{category} options	{category}设置
+	Change	更改
+	Change Properties	修改特性
+	Clear Recent Files	清除最近的文件
+	Units	单位
+	Building Plan	建筑平面
+	New Plan	新建平面
+	Import Floor Plan Image	导入平面图图片
+	Import Image...	导入图片...
+	Inspect Plan	查看平面
+	View Plan	平面视图
+	Edit Plan	编辑平面
+	Detect Rooms	识别房间
+	Build Plan	生成墙体门窗
+	Build Walls and Openings	生成墙体与门窗
+	Save Plan	保存平面
+	Open Plan	打开平面
+	Calibrate Plan Scale	标定平面比例
+	Plan Command Help	平面命令帮助

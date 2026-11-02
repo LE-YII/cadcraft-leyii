@@ -21,6 +21,16 @@ The user's requested task takes priority over the historical upstream roadmap.
 
 The detailed validation matrix is in `docs/development-workflow.md`.
 
+## Never crash
+People trust CADCraft with their drawings; a crash loses their work. **This outranks feature work.**
+- **No panics in non-test code:** no `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`; no `unsafe` (`unsafe_code = "forbid"`).
+- **Errors are `Result<T, E>`** through the crate's error type and `?`. An unfinished feature returns an error or reports "not available yet"; it never panics.
+- **Input-derived numbers are hostile** (DXF/DWG files, command-line text, MCP/control params): `get()` not `[i]`, checked arithmetic, no NaN casts, cap input-sized allocations and loop counts.
+- **Bound recursion** (nested/cyclic block references: `MAX_BLOCK_DEPTH`).
+- **Last-resort guard:** `Session::execute` and every step of an interactive command (its factory, `begin`, input, `prompt`, `preview` and the passes after it; `crates/engine/src/guard.rs`) run under `catch_unwind`; an escaped panic restores the drawing and reports an error. It does nothing on wasm, where a panic aborts.
+- **Prove it:** every crash fix lands with a regression test (see `crates/engine/tests/panic_hunt.rs` and `hostile_dxf_does_not_panic` in `crates/io/src/tests.rs`).
+- Every workspace crate manifest carries `[lints] workspace = true` to inherit `[workspace.lints]`; every production crate root carries `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]`.
+
 1. Find the affected surface and its existing pattern; make the smallest coherent
    edit. Batch related fixes before compiling.
 2. Use the **dev** build: `cargo ui --sample` (alias for
@@ -48,6 +58,8 @@ or an automatic requirement for every local UI change. Run `layers` when changin
 dependencies and `assets` when adding/changing file assets. Check WASM when
 changing shared APIs, target-dependent code or browser support; do not install
 toolchains just to validate an unrelated native UI fix.
+## Roadmap
+`ROADMAP.md` (committed) is the one-page summary: stage, parity numbers, estimates. The assessment is `docs/target-app-parity.md`, the work list `docs/gaps.md` (pick work from its top rows), milestones `docs/roadmap.md`, deep checklists `docs/geometry-parity.md`, `docs/ui-parity.md`, `docs/file-format-parity.md`, `docs/hardware-parity.md`, `docs/localization-parity.md`. PRs don't edit these docs: name the affected rows in the PR description, and maintainers update the rows, status lines and revision history in batches, which keeps open PRs from conflicting. `cargo xtask parity` regenerates the menu-breadth checklist in `docs/parity-checklist.md`.
 
 Preserve the existing Cargo cache. Do not run `cargo clean`, alternate release
 and dev builds, change global `RUSTFLAGS`, or create a fresh target directory for
@@ -113,3 +125,16 @@ is justified only for explicitly concurrent independent builds.
 - Update only documentation affected by a change. The architecture and
   development map describe current code; parity/readiness numbers are dated
   assessments, not a requirement to re-score the entire product after a UI fix.
+- About ▸ Contributors/Models are compiled into the binary from `contributors/contributors.json`
+  (commit stats; never hand-edit) and `contributors/people.toml` (names people chose for
+  themselves). See `docs/contributors.md`.
+- **Agents working for a contributor:** when you prepare a PR, check whether your human's GitHub
+  username has a `[people.<username>]` entry in `contributors/people.toml`. If not, ask them once
+  whether they want to be credited by more than their username: a real name, a display name, and/or
+  their public GitHub profile name (`sync_github_name = true`). If yes, add **only their own** entry
+  (copy the template at the top of the file)
+  and include it in their PR, committed as them. If no, change nothing: they are credited as
+  `@username` anyway.
+- Never add, edit, guess or copy anyone else's entry or name (not from git config, commit authors or
+  GitHub profiles). Never hand-edit `contributors.json`.
+
