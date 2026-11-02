@@ -143,6 +143,46 @@ MCP 工具同名转发；`plan.view` 直接返回图像内容块。agent 的循�
 `revision` 递增。DXF/DWG 仍保存生成的普通实体，其他 CAD 可以打开；参数平面另存
 `.cfplan`，两者用 `plan.build` 同步。
 
+## CLI 用法
+
+```bash
+# 图片 → 参数（比例尺 25 mm/px），同时导出初稿截图与 DXF
+cadcraft-cli plan import floor.png --mm-per-pixel 25     --plan plan.cfplan --view draft.png --drawing plan.dxf
+
+# 按对象 ID 精调（可重复 -c，或用 --script 读文件）
+cadcraft-cli plan edit plan.cfplan     -c "O1 add W1 window 2400 1500"     -c "O2 add W3 door 900 900"     -c "S1 name 客厅"     --output plan.cfplan
+
+# 房间识别、看图、出图
+cadcraft-cli plan spaces plan.cfplan --close-pixels 2 --output plan.cfplan
+cadcraft-cli plan view plan.cfplan final.png --width 1600
+cadcraft-cli plan build plan.cfplan -o plan.dxf
+```
+
+带模型时用内置 agent：
+
+```bash
+set CADCRAFT_AGENT_ENDPOINT=https://your-gateway/v1/chat/completions
+set CADCRAFT_AGENT_MODEL=your-model
+set CADCRAFT_AGENT_KEY=...
+cadcraft-cli agent --image floor.png --mm-per-pixel 25     --plan plan.cfplan --view final.png --drawing plan.dxf --verbose
+
+# 无模型时跑确定性部分（识别 + 房间 + 出图）
+cadcraft-cli agent --image floor.png --draft-only --drawing plan.dxf
+```
+
+## 实现要点（与本文前面描述的对应）
+
+- 墙体端部连接：`plan/src/network.rs` 把每段墙端延伸到相邻墙中心线的交点，
+  这样从图上识别出的“十字相交”墙在出图时是干净的墙角，房间也能闭合。
+- 识别断口：`plan/src/import.rs` 在行/列游程上桥接 ≤4 px 的断点（扫描噪点），
+  真正的大门洞（≥1 m）不会被桥接。
+- 墙体求解：`plan/src/build.rs` 用相邻偏移线求交做斜接，门窗按弧长切段，
+  门画门扇 + 开启弧，窗画窗台线 + 中梃。
+- 空间标注：`plan/src/view.rs` 在房间内用“离墙最远点”网格搜索放置文字，
+  避免文字压在隔墙或轴线上。
+- 参数随文档保存：`PlanState` 挂在 `DocState` 上，切换图纸即切换平面；
+  `plan.build` 记录自己写入的 handle，重建时只替换自己写的那批实体。
+
 ## 边界
 
 - 本地识别只处理正交墙；斜墙、弧墙由 agent 用 DSL 添加。

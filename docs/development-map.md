@@ -40,6 +40,8 @@
 | 几何算法 | `geom/src/` |
 | 实体定义和存储 | `doc/src/entity.rs`、`entity/`、`store.rs`、`lib.rs` |
 | 约束与自由度 | `constraints/src/`；引擎联动 `engine/src/cmd/constraints.rs` |
+| 参数化建筑平面、图片转墙体 | `plan/src/{model,build,edit,import,spaces,view,network}.rs`；命令 `engine/src/cmd/plan.rs` |
+| 内置 agent、工具循环 | `agent/src/{lib,tools}.rs`；CLI `apps/cadcraft-cli/src/plan.rs` |
 | AutoLISP | `engine/src/lisp/`、`cmd/lisp.rs` |
 | 显示列表、线型、填充、文字、标注 | `render/src/pipeline.rs` 及对应模块 |
 | GPU、平移缩放、后台重建 | `ui-egui/src/gpu.rs`、`canvas/rebuild.rs`、`canvas/list.rs` |

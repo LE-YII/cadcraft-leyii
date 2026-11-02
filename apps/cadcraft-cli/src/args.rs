@@ -78,9 +78,180 @@ pub(crate) enum Command {
     Convert(ConvertArgs),
     Run(RunArgs),
     Commands(CommandsArgs),
+    Plan(PlanArgs),
+    Agent(AgentArgs),
     Mcp(McpArgs),
     Perf(PerfArgs),
     Sample(SampleArgs),
+}
+
+/// Read a floor plan image into the parametric building layer, and save what it became.
+#[derive(Args)]
+pub(crate) struct PlanImportArgs {
+    /// The PNG or JPEG floor plan
+    #[arg(value_name = "IMAGE")]
+    pub(crate) image: PathBuf,
+    /// Millimetres per pixel of the image; without it the scale is guessed and reported
+    #[arg(long, value_name = "MM")]
+    pub(crate) mm_per_pixel: Option<f64>,
+    /// Thinnest wall to recognise (mm)
+    #[arg(long, default_value_t = 80.0, value_name = "MM")]
+    pub(crate) wall_min: f64,
+    /// Thickest wall to recognise (mm)
+    #[arg(long, default_value_t = 400.0, value_name = "MM")]
+    pub(crate) wall_max: f64,
+    /// Do not look for rooms
+    #[arg(long)]
+    pub(crate) no_spaces: bool,
+    /// Save the plan here (.cfplan)
+    #[arg(long, short, value_name = "PLAN")]
+    pub(crate) plan: Option<PathBuf>,
+    /// Also save an annotated picture here (PNG)
+    #[arg(long, value_name = "PNG")]
+    pub(crate) view: Option<PathBuf>,
+    /// Also build the drawing and save it here (DXF or DWG)
+    #[arg(long, short, value_name = "DRAWING")]
+    pub(crate) drawing: Option<PathBuf>,
+    /// One line of JSON instead of pretty-printed
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+/// Write the annotated picture of a saved plan.
+#[derive(Args)]
+pub(crate) struct PlanViewArgs {
+    #[arg(value_name = "PLAN")]
+    pub(crate) plan: PathBuf,
+    #[arg(value_name = "PNG")]
+    pub(crate) output: PathBuf,
+    #[arg(long, default_value_t = 1600)]
+    pub(crate) width: u32,
+    #[arg(long, default_value_t = 1200)]
+    pub(crate) height: u32,
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+/// Print a saved plan's objects.
+#[derive(Args)]
+pub(crate) struct PlanInspectArgs {
+    #[arg(value_name = "PLAN")]
+    pub(crate) plan: PathBuf,
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+/// Apply object-level commands to a saved plan.
+#[derive(Args)]
+pub(crate) struct PlanEditArgs {
+    #[arg(value_name = "PLAN")]
+    pub(crate) plan: PathBuf,
+    /// One command, e.g. `W1 offset +120`; repeat for more
+    #[arg(long, short = 'c', value_name = "COMMAND")]
+    pub(crate) command: Vec<String>,
+    /// A file of commands, one per line
+    #[arg(long, value_name = "FILE")]
+    pub(crate) script: Option<PathBuf>,
+    /// Save the changed plan here
+    #[arg(long, short, value_name = "PLAN")]
+    pub(crate) output: Option<PathBuf>,
+    /// Look for rooms again afterwards
+    #[arg(long)]
+    pub(crate) spaces: bool,
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+/// Draw a saved plan as ordinary CAD entities.
+#[derive(Args)]
+pub(crate) struct PlanBuildArgs {
+    #[arg(value_name = "PLAN")]
+    pub(crate) plan: PathBuf,
+    /// The drawing to write (DXF or DWG by extension)
+    #[arg(long, short, value_name = "DRAWING")]
+    pub(crate) output: PathBuf,
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+/// Find and list a saved plan's rooms.
+#[derive(Args)]
+pub(crate) struct PlanSpacesArgs {
+    #[arg(value_name = "PLAN")]
+    pub(crate) plan: PathBuf,
+    /// The mask resolution in millimetres per pixel
+    #[arg(long, default_value_t = 20.0)]
+    pub(crate) resolution: f64,
+    /// The smallest room kept, in m²
+    #[arg(long, default_value_t = 0.5)]
+    pub(crate) min_area: f64,
+    /// Grow the walls by this many mask pixels, to close hairline gaps
+    #[arg(long, default_value_t = 1)]
+    pub(crate) close_pixels: u32,
+    /// Save the plan with the rooms in it
+    #[arg(long, short, value_name = "PLAN")]
+    pub(crate) output: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) compact: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct PlanArgs {
+    #[command(subcommand)]
+    pub(crate) command: PlanCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum PlanCommand {
+    Import(PlanImportArgs),
+    View(PlanViewArgs),
+    Inspect(PlanInspectArgs),
+    Edit(PlanEditArgs),
+    Spaces(PlanSpacesArgs),
+    Build(PlanBuildArgs),
+}
+
+/// The built-in agent: read a plan, look at it, correct it, draw it.
+#[derive(Args)]
+pub(crate) struct AgentArgs {
+    /// What to do, in words
+    #[arg(long, short, value_name = "TEXT")]
+    pub(crate) task: Option<String>,
+    /// A floor plan image to trace (the task is then the standard tracing flow)
+    #[arg(long, value_name = "IMAGE")]
+    pub(crate) image: Option<PathBuf>,
+    /// Millimetres per pixel of the image
+    #[arg(long, value_name = "MM")]
+    pub(crate) mm_per_pixel: Option<f64>,
+    /// The chat-completions URL (CADCRAFT_AGENT_ENDPOINT)
+    #[arg(long, env = "CADCRAFT_AGENT_ENDPOINT", default_value = "https://api.openai.com/v1/chat/completions")]
+    pub(crate) endpoint: String,
+    /// The model name (CADCRAFT_AGENT_MODEL)
+    #[arg(long, env = "CADCRAFT_AGENT_MODEL", default_value = "gpt-4o")]
+    pub(crate) model: String,
+    /// The bearer token the endpoint wants (CADCRAFT_AGENT_KEY)
+    #[arg(long, env = "CADCRAFT_AGENT_KEY")]
+    pub(crate) api_key: Option<String>,
+    /// The most tool-calling turns
+    #[arg(long, default_value_t = 24)]
+    pub(crate) max_steps: usize,
+    /// Print each tool call
+    #[arg(long)]
+    pub(crate) verbose: bool,
+    /// Only the deterministic part: import, detect rooms and build, with no model
+    #[arg(long)]
+    pub(crate) draft_only: bool,
+    /// Save the plan here
+    #[arg(long, value_name = "PLAN")]
+    pub(crate) plan: Option<PathBuf>,
+    /// Save the final annotated picture here
+    #[arg(long, value_name = "PNG")]
+    pub(crate) view: Option<PathBuf>,
+    /// Save the drawing here
+    #[arg(long, value_name = "DRAWING")]
+    pub(crate) drawing: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) compact: bool,
 }
 
 /// Print a drawing's summary as JSON

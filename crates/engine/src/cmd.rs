@@ -29,6 +29,7 @@ mod modify2;
 mod mtext_opts;
 mod overkill;
 mod pline_opts;
+pub mod plan;
 pub mod plotters;
 mod props;
 pub use draw2::breakline::BreaklineOptions;
@@ -205,6 +206,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(table::specs());
         v.extend(tolerance::specs());
         v.extend(txt2mtxt::specs());
+        v.extend(plan::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v

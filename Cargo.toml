@@ -20,6 +20,8 @@ cadcraft-doc = { path = "crates/doc" }
 cadcraft-constraints = { path = "crates/constraints" }
 cadcraft-fonts = { path = "crates/fonts" }
 cadcraft-render = { path = "crates/render" }
+cadcraft-plan = { path = "crates/plan" }
+cadcraft-agent = { path = "crates/agent" }
 cadcraft-io = { path = "crates/io" }
 cadcraft-engine = { path = "crates/engine" }
 cadcraft-ui-egui = { path = "crates/ui-egui" }
@@ -31,6 +33,8 @@ craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-l
 craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs", rev = "92d392cff132eaf53e13afff77f38b5c11b73aa0", default-features = false }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4.6.11"
+# OpenAI-compatible chat completions for the built-in plan agent (native only).
+ureq = { version = "2.12", default-features = false, features = ["tls", "json", "gzip"] }
 clap_mangen = { version = "0.3.3", features = ["env"] }
 
 # foundation

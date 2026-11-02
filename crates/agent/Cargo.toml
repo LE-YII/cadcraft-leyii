@@ -1,0 +1,18 @@
+[package]
+name = "cadcraft-agent"
+description = "CADCraft's built-in agent: an OpenAI-compatible tool-calling loop that drafts and corrects building plans"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cadcraft-engine = { workspace = true }
+cadcraft-plan = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { workspace = true }
+log = { workspace = true }

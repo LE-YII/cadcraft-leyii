@@ -88,6 +88,7 @@ mod parallel_display_list;
 mod pedit_splinedit;
 mod pick_text;
 mod pickdrag;
+mod plan_layer;
 mod pline_arc_xline_options;
 mod plot_styles;
 mod point_modifiers;

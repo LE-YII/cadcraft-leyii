@@ -36,6 +36,45 @@ fn lifecycle_and_tools() {
     assert_eq!(bad["error"]["code"], -32601);
 }
 
+/// The parametric building layer is reachable over MCP: the tools are listed, a plan can be
+/// written and read, and a picture comes back as an image content part.
+#[test]
+fn the_plan_tools_are_listed_and_work() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    call(&mut s, 1, "initialize", json!({"protocolVersion": "2025-06-18"}));
+    let tools = call(&mut s, 2, "tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
+    for expected in ["plan_import", "plan_view", "plan_inspect", "plan_edit", "plan_spaces", "plan_build", "plan_help"] {
+        assert!(names.contains(&expected), "{expected} is not offered: {names:?}");
+    }
+    tool(&mut s, "new_drawing", json!({"metric": true}));
+    // A plan belongs to a drawing, so the agent starts one before it can edit it.
+    tool(&mut s, "execute", json!({"command": "plan.new", "params": {"name": "MCP plan"}}));
+    tool(&mut s, "plan_help", json!({}));
+    let edited = tool(
+        &mut s,
+        "plan_edit",
+        json!({"commands": "W1 add 0,0 6000,0 240
+W2 add 6000,0 6000,4000 240
+O1 add W1 door 3000 900"}),
+    );
+    assert_eq!(edited["rejected"].as_array().map(Vec::len), Some(0), "{edited}");
+    let inspected = tool(&mut s, "plan_inspect", json!({}));
+    assert_eq!(inspected["counts"]["walls"], 2);
+    assert_eq!(inspected["counts"]["openings"], 1);
+    let built = tool(&mut s, "plan_build", json!({}));
+    assert!(built["count"].as_u64().unwrap_or(0) > 0, "{built}");
+    // `plan_view` answers with a picture, not only text.
+    let view = call(
+        &mut s,
+        9,
+        "tools/call",
+        json!({"name": "plan_view", "arguments": {"width": 200, "height": 150}}),
+    );
+    let content = view["result"]["content"].as_array().cloned().unwrap_or_default();
+    assert!(content.iter().any(|c| c["type"] == "image" && c["mimeType"] == "image/png"), "{view}");
+}
+
 /// Guards that an agent can complete a drawing (plate, holes, layer, text) using only the MCP
 /// tools, and verify it only through MCP: counts, selection queries, undo and a PNG render.
 #[test]

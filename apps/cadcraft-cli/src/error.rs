@@ -24,6 +24,10 @@ pub(crate) enum CliError {
     NotUnicode(std::path::PathBuf),
     #[error("cannot connect to {addr}: {source}")]
     McpConnect { addr: String, source: std::io::Error },
+    #[error("{0}")]
+    Usage(String),
+    #[error("{0}")]
+    EngineText(String),
 }
 
 pub(crate) type Result<T = (), E = CliError> = std::result::Result<T, E>;

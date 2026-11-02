@@ -7,7 +7,7 @@
 ## 产品与宿主
 
 CADCraft 0.13.0 是以二维制图为主的 Rust CAD。workspace 使用 Rust 2024，
-声明最低 Rust 1.95。共有 12 个库、3 个应用和一个 xtask 工具。
+声明最低 Rust 1.95。共有 14 个库、3 个应用和一个 xtask 工具。
 
 - `apps/cadcraft`：原生桌面，eframe/egui + wgpu；负责窗口、系统服务、
   文件选择器、文件 I/O hooks、控制服务、工作区持久化。
@@ -31,6 +31,7 @@ CADCraft 0.13.0 是以二维制图为主的 Rust CAD。workspace 使用 Rust 202
 | L2 | `render` | 图形展开、DisplayList、填充、标注、线型、CPU 光栅化、图纸空间 |
 | L2 | `constraints` | 参数表达式、约束推断、求解、自由度与冲突分析 |
 | L3 | `io` | Drawing 与 DXF 映射、DWG 桥接、SVG/SVGZ 导入、PDF/SVG/PNG 导出、出图 |
+| L3 | `plan` | 参数化建筑平面：轴线/墙/门窗/空间，图片识别初稿、墙体求解、高层编辑语言、`.cfplan` |
 | L4 | `engine` | 会话、命令、交互机器、捕捉/追踪、选择/夹点、撤销、AutoLISP |
 | L5 | `ui-egui` | 可替换前端：画布、面板、菜单、对话框、主题、国际化、控制分发 |
 | L5 | `mcp` | JSON-RPC/stdio MCP、无头后端或运行中桌面的控制桥接 |
@@ -135,6 +136,17 @@ GPU 画布批量生成/上传顶点；CPU raster、PDF 和 SVG 复用该展开�
   检测冗余/冲突，并限制规模和迭代。
 - 生产代码禁止 unsafe 和显式 panic 类用法；递归、外部输入和分配都需有边界。
   保留 clean-room、素材版权和生成贡献者资料的来源规则。
+
+## 参数化建筑平面（PLAN）
+
+`crates/plan` 是架在普通实体之上的语义层：轴线（A1…）、墙（W1…）、门窗（O1…）、
+空间（S1…）与标签（T1…）以参数保存，`plan.build` 再由参数生成普通实体。
+墙体求解把轴线与厚度展开成两侧墙面，门窗沿墙按弧长切洞——墙线在洞口处自然断开，
+不需要修剪。空间识别在墙体掩膜上做连通域填充与边界追踪，得到可命名的房间。
+详见 [parametric-plan.md](parametric-plan.md)。
+
+`engine/src/cmd/plan.rs` 提供 `plan.*` 命令；`crates/agent` 是内置 agent 的工具循环，
+`crates/mcp` 暴露同名工具。三者与命令行走同一条命令路径。
 
 ## 自动化与本地化
 

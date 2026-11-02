@@ -16,6 +16,7 @@ mod info;
 mod mcp;
 mod output;
 mod perf;
+mod plan;
 mod run;
 mod sample;
 
@@ -99,7 +100,7 @@ where
         Command::Run(a) => a.settings.apply(),
         Command::Mcp(a) => a.settings.apply(),
         Command::Sample(a) => a.settings.apply(),
-        Command::Info(_) | Command::Commands(_) | Command::Perf(_) => {}
+        Command::Info(_) | Command::Commands(_) | Command::Perf(_) | Command::Plan(_) | Command::Agent(_) => {}
     }
     let mut io = Streams::new(out, err);
     let result = match &cli.command {
@@ -110,6 +111,15 @@ where
         Command::Mcp(a) => mcp(a),
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),
+        Command::Plan(a) => match &a.command {
+            args::PlanCommand::Import(x) => plan::import(x, &mut io),
+            args::PlanCommand::View(x) => plan::view(x, &mut io),
+            args::PlanCommand::Inspect(x) => plan::inspect(x, &mut io),
+            args::PlanCommand::Edit(x) => plan::edit(x, &mut io),
+            args::PlanCommand::Spaces(x) => plan::spaces(x, &mut io),
+            args::PlanCommand::Build(x) => plan::build(x, &mut io),
+        },
+        Command::Agent(a) => plan::agent(a, &mut io),
     };
     let mut code = 0;
     if let Err(e) = result {
