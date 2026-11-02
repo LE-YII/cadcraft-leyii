@@ -123,7 +123,9 @@ where
     };
     let mut code = 0;
     if let Err(e) = result {
-        io.errln(format_args!("error: {e}"));
+        // The reason a desktop may word itself rides after a marker; a terminal shows the sentence.
+        let shown = cadcraft_engine::strip_detail(&e.to_string()).to_string();
+        io.errln(format_args!("error: {shown}"));
         code = 1;
     }
     io.finish();

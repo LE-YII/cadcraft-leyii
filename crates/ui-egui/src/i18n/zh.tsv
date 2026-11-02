@@ -1549,3 +1549,23 @@
 	Insert Image...	插入图片...
 	Trace Image into Walls	由图片生成墙体
 	Insert Image	插入图片
+	Invalid parameters for {command}: {message}	命令 {command} 的参数无效：{message}
+	Unknown command: {command}	未知命令：{command}
+	Command {command} is not available right now: {why}	命令 {command} 现在不可用：{why}
+	Internal error in {command} (the drawing was kept as it was): {why}	内部错误：{command}（图形保持原样）：{why}
+	No active document	没有打开的图形
+	Cannot read the image: {reason}	无法读取图片：{reason}
+	This drawing has no plan yet: use plan.new or plan.import first	这个图形里还没有平面，请先执行 plan.new 或 plan.import
+	No walls were recognised in this picture	这张图片里没有识别到墙体
+	The image cannot be decoded: it is not a PNG or JPEG this build reads	无法解码这张图片：它不是本程序可读的 PNG 或 JPEG
+	The image is {width}×{height}: larger than the {limit} pixel limit	图片为 {width}×{height}，超过 {limit} 像素的上限
+	The image is {width}×{height}, too small to read	图片为 {width}×{height}，太小，无法识别
+	(read as {ink}, runs of at least {length} px)	（按{ink}读取，最短线长 {length} 像素）
+	dark ink on a light background	浅底深线
+	light ink on a dark background	深底浅线
+	; {n} runs were too thick to be a wall face: the plan may draw walls as solid bands, which needs `solidWalls`, or the picture is too small to resolve them	；有 {n} 条线太粗，不像墙线：图纸可能把墙画成了实心带，需要打开 `solidWalls`，或者图片分辨率太低
+	; {n} runs were shorter than that: try a larger picture or a smaller `minRunFraction`	；有 {n} 条线短于这个长度：换一张更大的图片，或调小 `minRunFraction`
+	; {n} lines were found but no two sat a wall's thickness apart: set the wall thickness range to match the drawing, or pass `mmPerPixel` so thicknesses are in real units	；找到 {n} 条线，但没有两条相距一个墙厚：把墙厚范围调整到与图纸一致，或传入 `mmPerPixel` 让厚度按真实尺寸计算
+	; is this a floor plan? A key, a site map or a photo of a building will not read as one	；这是平面图吗？图例、总平面或建筑照片都识别不出来
+	INSERT IMAGE: there is no file system here; pass the image bytes as `data`	插入图片：此环境没有文件系统，请把图片字节作为 `data` 传入
+	TRACE IMAGE: there is no file system here; pass the image bytes as `data` to plan.import	由图片生成墙体：此环境没有文件系统，请把图片字节作为 `data` 传给 plan.import

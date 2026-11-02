@@ -78,8 +78,7 @@ fn an_image_becomes_a_plan_and_a_plan_becomes_entities() {
 fn a_door_cuts_the_wall_faces_and_a_rebuild_stays_consistent() {
     let mut s = session();
     s.execute("plan.new", &json!({})).expect("plan.new");
-    s.execute("plan.edit", &json!({"commands": "W1 add 0,0 6000,0 200\nW2 add 6000,0 6000,4000 200"}))
-        .expect("walls");
+    s.execute("plan.edit", &json!({"commands": "W1 add 0,0 6000,0 200\nW2 add 6000,0 6000,4000 200"})).expect("walls");
     s.execute("plan.edit", &json!({"commands": "O1 add W1 door 3000 900"})).expect("door");
     let v = s.execute("plan.inspect", &json!({})).expect("inspect");
     assert_eq!(v["counts"]["openings"], 1);
@@ -226,4 +225,48 @@ fn room_detection_labels_the_space_and_a_name_sticks() {
     s.execute("plan.edit", &json!({"commands": format!("{id} name 客厅")})).expect("name");
     let again = s.execute("plan.spaces", &json!({})).expect("spaces again");
     assert_eq!(again["spaces"][0]["name"], "客厅", "the name survives a re-detect");
+}
+
+/// The reason a desktop may word itself rides after a marker in the error text, so a script that
+/// prints the error does not show it: `strip_detail` is what the CLI, MCP and the control channel
+/// use. The sentence before it keeps naming the settings to change.
+#[test]
+fn a_failed_import_explains_why_and_marks_the_reason_for_a_front_end() {
+    let mut s = session();
+    // A blank picture has no ink at all, so nothing can be recognised.
+    let w = 120u32;
+    let img = image::GrayImage::from_pixel(w, 120, image::Luma([255u8]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma8(img).write_to(&mut out, image::ImageFormat::Png).expect("encode");
+    let data = cadcraft_engine::cmd::file::base64_encode(out.get_ref());
+    let e = s.execute("plan.import", &json!({"data": data})).expect_err("no walls in a blank picture");
+    let text = e.to_string();
+    let body = cadcraft_engine::strip_detail(&text);
+    assert!(body.starts_with("invalid parameters for `plan.import`: no walls were recognised in this picture"), "{text}");
+    let detail = text.split_once(cadcraft_engine::cmd::plan::ERROR_DETAIL).map(|(_, d)| d).expect("a marker and a reason");
+    let v: serde_json::Value = serde_json::from_str(detail).expect("the reason is JSON");
+    assert_eq!(v["kind"], json!("noWalls"));
+    assert!(v["minRun"].as_u64().is_some_and(|n| n > 0), "{v}");
+    assert!(!body.contains(cadcraft_engine::cmd::plan::ERROR_DETAIL), "the sentence alone is clean");
+}
+
+/// A picture that cannot be decoded says so, and the reason is marked the same way.
+#[test]
+fn an_unreadable_picture_says_so() {
+    let mut s = session();
+    let data = cadcraft_engine::cmd::file::base64_encode(b"not an image");
+    let e = s.execute("plan.import", &json!({"data": data})).expect_err("garbage is not a picture");
+    let text = e.to_string();
+    let body = cadcraft_engine::strip_detail(&text);
+    assert!(body.contains("cannot read the image"), "{text}");
+    let detail = text.split_once(cadcraft_engine::cmd::plan::ERROR_DETAIL).map(|(_, d)| d).expect("a reason");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(detail).expect("JSON")["kind"], json!("unreadable"));
+}
+
+/// The engine's own text, when a command fails for a reason no front end knows, has no marker.
+#[test]
+fn an_ordinary_failure_carries_no_marker() {
+    let mut s = session();
+    let e = s.execute("line", &json!({"points": [[0, 0]]})).expect_err("one point is not a line");
+    assert!(!e.to_string().contains(cadcraft_engine::cmd::plan::ERROR_DETAIL), "{e}");
 }

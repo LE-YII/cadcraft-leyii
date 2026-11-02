@@ -75,12 +75,8 @@ pub fn render(plan: &Plan, opts: &ViewOptions) -> Result<Rendered, String> {
 
     let list = build(&d, &Space::Model, &Options::default());
     let view = View::fit(&bounds, opts.width, opts.height, opts.margin);
-    let png = render_png(
-        &list,
-        &view,
-        &RasterOptions { background: Rgb(255, 255, 255), hairline: 1.2, px_per_mm: 0.0, antialias: true },
-    )
-    .ok_or_else(|| "the picture could not be rendered".to_string())?;
+    let png = render_png(&list, &view, &RasterOptions { background: Rgb(255, 255, 255), hairline: 1.2, px_per_mm: 0.0, antialias: true })
+        .ok_or_else(|| "the picture could not be rendered".to_string())?;
     Ok(Rendered { png, bounds, width: opts.width, height: opts.height, labels_written })
 }
 
@@ -182,10 +178,7 @@ fn add_ids(d: &mut Drawing, plan: &Plan, text_h: f64) -> usize {
     }
     for s in &plan.spaces {
         let centre = room_centre(plan, s);
-        for (value, dy) in [
-            (format!("{} {}", s.id, s.display_name()), text_h * 1.4),
-            (format!("{:.2} m²", s.area() / 1_000_000.0), -text_h * 0.2),
-        ] {
+        for (value, dy) in [(format!("{} {}", s.id, s.display_name()), text_h * 1.4), (format!("{:.2} m²", s.area() / 1_000_000.0), -text_h * 0.2)] {
             note(d, centre + Vec2::new(0.0, dy), text_h, value, INK_SPACE, HAlign::Center, VAlign::Middle);
             written += 1;
         }

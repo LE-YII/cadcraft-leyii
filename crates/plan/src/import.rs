@@ -79,8 +79,6 @@ impl Default for ImportOptions {
     }
 }
 
-
-
 /// What the import found and what it left out.
 #[derive(Clone, Debug, Default)]
 pub struct ImportReport {
@@ -145,21 +143,65 @@ pub fn image_size(bytes: &[u8]) -> Result<(u32, u32), String> {
 /// The plan's lengths are in millimetres. `y` points up, as in a drawing, so the plan reads the
 /// same way as the image it came from.
 pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Plan, ImportReport), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("cannot read the image: {e}"))?;
+    import_detailed(bytes, opts).map_err(|e| e.to_string())
+}
+
+/// Why a picture could not be read as a plan, as data rather than a sentence.
+///
+/// The message [`import`] returns is English and names settings (`solidWalls`, `minRunFraction`);
+/// a translated interface should say the same thing in its own words, so the reason travels
+/// structurally and the front end decides how to word it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportFailure {
+    /// The bytes are not an image this build decodes.
+    Unreadable(String),
+    /// Larger than [`MAX_PIXELS`], or smaller than 8×8.
+    BadSize { pixels: (u32, u32), too_big: bool },
+    /// The analyser ran and found nothing wall-like.
+    NoWalls(NoWalls),
+}
+
+/// What the analyser saw when it found no walls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoWalls {
+    pub foreground: Foreground,
+    pub min_run: usize,
+    pub strokes: usize,
+    /// Runs dropped for being thicker than a wall face.
+    pub too_thick: usize,
+    /// Runs dropped for being shorter than `min_run`.
+    pub too_short: usize,
+    /// Runs that were found but had no partner a wall's thickness away.
+    pub unpaired: usize,
+}
+
+impl std::fmt::Display for ImportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImportFailure::Unreadable(e) => write!(f, "cannot read the image: {e}"),
+            ImportFailure::BadSize { pixels: (w, h), too_big: true } => {
+                write!(f, "the image is {w}×{h}: larger than the {MAX_PIXELS} pixel limit")
+            }
+            ImportFailure::BadSize { pixels: (w, h), too_big: false } => write!(f, "the image is {w}×{h}, too small to read"),
+            ImportFailure::NoWalls(n) => f.write_str(&no_walls_message(n)),
+        }
+    }
+}
+
+/// [`import`], with the reason as data when it fails.
+pub fn import_detailed(bytes: &[u8], opts: &ImportOptions) -> std::result::Result<(Plan, ImportReport), ImportFailure> {
+    let img = image::load_from_memory(bytes).map_err(|e| ImportFailure::Unreadable(e.to_string()))?;
     let (w, h) = img.dimensions();
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return Err(format!("the image is {w}×{h}: larger than the {MAX_PIXELS} pixel limit"));
+        return Err(ImportFailure::BadSize { pixels: (w, h), too_big: true });
     }
     if w < 8 || h < 8 {
-        return Err(format!("the image is {w}×{h}, too small to read"));
+        return Err(ImportFailure::BadSize { pixels: (w, h), too_big: false });
     }
     let gray = img.to_luma8();
     let scale = (f64::from(WORK_SIDE) / f64::from(w.max(h))).min(1.0);
-    let (ww, wh) = if scale < 1.0 {
-        ((f64::from(w) * scale).round().max(16.0) as u32, (f64::from(h) * scale).round().max(16.0) as u32)
-    } else {
-        (w, h)
-    };
+    let (ww, wh) =
+        if scale < 1.0 { ((f64::from(w) * scale).round().max(16.0) as u32, (f64::from(h) * scale).round().max(16.0) as u32) } else { (w, h) };
     let small = if ww == w && wh == h { gray } else { image::imageops::resize(&gray, ww, wh, image::imageops::FilterType::Triangle) };
     let work_scale = f64::from(w) / f64::from(ww);
 
@@ -191,6 +233,7 @@ pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Plan, ImportReport)
         mm_per_pixel: mm_work / work_scale,
         guessed_scale: opts.mm_per_pixel.is_none(),
         foreground: ink,
+        min_run,
         ..Default::default()
     };
 
@@ -245,11 +288,18 @@ pub fn import(bytes: &[u8], opts: &ImportOptions) -> Result<(Plan, ImportReport)
         plan.walls.push(w);
     }
     if plan.walls.is_empty() {
-        return Err(no_walls_message(&report));
+        return Err(ImportFailure::NoWalls(NoWalls {
+            foreground: report.foreground,
+            min_run: report.min_run,
+            strokes: report.strokes,
+            too_thick: report.skipped.get("tooThick").copied().unwrap_or(0),
+            too_short: report.skipped.get("tooShort").copied().unwrap_or(0),
+            unpaired: report.skipped.get("unpaired").copied().unwrap_or(0),
+        }));
     }
     report.axes = plan.axes.len();
     report.walls = plan.walls.len();
-    plan.validate().map_err(|e| e.to_string())?;
+    plan.validate().map_err(|e| ImportFailure::Unreadable(e.to_string()))?;
     Ok((plan, report))
 }
 
@@ -437,11 +487,7 @@ fn merge_thickness(mut list: Vec<Stroke>) -> Vec<Stroke> {
     // adjacent rows: that is one stroke drawn a few pixels thick, not two faces of a wall.
     for s in list {
         match out.last_mut() {
-            Some(last)
-                if (s.line - last.line) <= 1.5
-                    && (s.a - last.a).abs() <= 1.5
-                    && (s.b - last.b).abs() <= 1.5 =>
-            {
+            Some(last) if (s.line - last.line) <= 1.5 && (s.a - last.a).abs() <= 1.5 && (s.b - last.b).abs() <= 1.5 => {
                 let n = last.width;
                 last.width = n + 1.0;
                 last.line = (last.line * n + s.line) / (n + 1.0);
@@ -571,11 +617,8 @@ fn axes_for(walls: &[(Vec2, Vec2, f64)]) -> (Vec<Axis>, Vec<Option<String>>) {
     let mut lines: Vec<(bool, f64, f64, f64)> = Vec::new(); // (horizontal, centre, lo, hi)
     for (a, b, _) in walls {
         let horizontal = (b.x - a.x).abs() >= (b.y - a.y).abs();
-        let (centre, lo, hi) = if horizontal {
-            ((a.y + b.y) / 2.0, a.x.min(b.x), a.x.max(b.x))
-        } else {
-            ((a.x + b.x) / 2.0, a.y.min(b.y), a.y.max(b.y))
-        };
+        let (centre, lo, hi) =
+            if horizontal { ((a.y + b.y) / 2.0, a.x.min(b.x), a.x.max(b.x)) } else { ((a.x + b.x) / 2.0, a.y.min(b.y), a.y.max(b.y)) };
         if let Some(l) = lines.iter_mut().find(|l| l.0 == horizontal && (l.1 - centre).abs() < 1.0) {
             l.2 = l.2.min(lo);
             l.3 = l.3.max(hi);
@@ -620,24 +663,22 @@ fn letter_label(n: usize) -> String {
 
 /// Why nothing was recognised, and what to try. A bare "no walls" leaves the caller guessing
 /// whether the picture was wrong or its settings were.
-fn no_walls_message(report: &ImportReport) -> String {
+fn no_walls_message(report: &NoWalls) -> String {
     let mut msg = String::from("no walls were recognised in this picture");
     let ink = match report.foreground {
         Foreground::Dark => "dark ink on a light background",
         Foreground::Light => "light ink on a dark background",
     };
     msg.push_str(&format!(" (read as {ink}, runs of at least {} px)", report.min_run));
-    let skipped = &report.skipped;
-    let count = |k: &str| skipped.get(k).copied().unwrap_or(0);
-    let too_thick = count("tooThick");
-    let too_short = count("tooShort");
+    let too_thick = report.too_thick;
+    let too_short = report.too_short;
     if too_thick > 0 && too_short == 0 {
         msg.push_str(&format!(
             "; {too_thick} runs were too thick to be a wall face — the plan may draw walls as solid bands, which needs `solidWalls`, or the picture is too small to resolve them"
         ));
     } else if too_short > 0 && too_thick == 0 {
         msg.push_str(&format!("; {too_short} runs were shorter than that — try a larger picture or a smaller `minRunFraction`"));
-    } else if count("unpaired") > 0 && report.strokes > 0 {
+    } else if report.unpaired > 0 && report.strokes > 0 {
         msg.push_str(&format!(
             "; {} lines were found but no two sat a wall's thickness apart — set the wall thickness range to match the drawing, or pass `mmPerPixel` so thicknesses are in real units",
             report.strokes
@@ -720,7 +761,6 @@ mod tests {
         let (h_on, _) = strokes(&dark, w as usize, h as usize, 24, true);
         assert_eq!(h_on.len(), 2, "its two edges are faces: {h_on:?}");
     }
-
 
     /// A dark-theme drawing: light lines on a dark background, the same room as [`room_png`].
     fn dark_room_png() -> Vec<u8> {
@@ -816,10 +856,8 @@ mod tests {
 
     #[test]
     fn merging_joins_two_pieces_of_one_wall() {
-        let merged = merge_collinear(vec![
-            (Vec2::new(0.0, 0.0), Vec2::new(1000.0, 0.0), 200.0),
-            (Vec2::new(900.0, 5.0), Vec2::new(3000.0, 5.0), 200.0),
-        ]);
+        let merged =
+            merge_collinear(vec![(Vec2::new(0.0, 0.0), Vec2::new(1000.0, 0.0), 200.0), (Vec2::new(900.0, 5.0), Vec2::new(3000.0, 5.0), 200.0)]);
         assert_eq!(merged.len(), 1);
         assert!((merged[0].1.x - 3000.0).abs() < 1e-6);
     }

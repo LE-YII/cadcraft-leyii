@@ -160,10 +160,13 @@ pub(crate) fn offset_path(path: &[Vec2], d: f64) -> Vec<Vec2> {
     if n < 2 || d == 0.0 {
         return path.to_vec();
     }
-    let dirs: Vec<Vec2> = path.windows(2).filter_map(|w| match w {
-        [a, b] if a.dist(*b) > 1e-12 => Some((*b - *a).normalized()),
-        _ => None,
-    }).collect();
+    let dirs: Vec<Vec2> = path
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] if a.dist(*b) > 1e-12 => Some((*b - *a).normalized()),
+            _ => None,
+        })
+        .collect();
     let Some(first) = dirs.first().copied() else { return path.to_vec() };
     let mut out = vec![path[0] + first.perp() * d];
     for k in 1..n {
@@ -178,9 +181,7 @@ pub(crate) fn offset_path(path: &[Vec2], d: f64) -> Vec<Vec2> {
         // intersection would throw the path across the drawing, so the corner point wins then.
         let a = path[k - 1] + prev.perp() * d;
         let b = at + cur.perp() * d;
-        let joint = cadcraft_geom::line_line_infinite(a, a + prev, b, b + cur)
-            .map(|(p, _, _)| p)
-            .filter(|p| p.dist(at) <= d.abs() * 8.0 + 1.0);
+        let joint = cadcraft_geom::line_line_infinite(a, a + prev, b, b + cur).map(|(p, _, _)| p).filter(|p| p.dist(at) <= d.abs() * 8.0 + 1.0);
         out.push(joint.unwrap_or(b));
     }
     out

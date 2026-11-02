@@ -146,7 +146,12 @@ pub fn run(cfg: &AgentConfig, tools: &mut dyn Toolset, task: &str) -> Result<Age
         }
         // The assistant turn is recorded exactly as the endpoint wrote it; the tool results then
         // answer each call by id, as the protocol requires.
-        messages.push(Message { role: "assistant", content: message.get("content").cloned().unwrap_or(Value::Null), tool_calls: Some(Value::Array(requested.clone())), tool_call_id: None });
+        messages.push(Message {
+            role: "assistant",
+            content: message.get("content").cloned().unwrap_or(Value::Null),
+            tool_calls: Some(Value::Array(requested.clone())),
+            tool_call_id: None,
+        });
         for call in &requested {
             let id = call.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let function = call.get("function").cloned().unwrap_or(Value::Null);

@@ -178,7 +178,9 @@ fn ok(v: Value) -> Outcome {
     Outcome::Done(json!({"ok": true, "result": v}))
 }
 fn err(e: impl std::fmt::Display) -> Outcome {
-    Outcome::Done(json!({"ok": false, "error": e.to_string()}))
+    // The control channel is a program's interface: it gets the engine's own sentence, never the
+    // marker that lets the desktop word the reason itself.
+    Outcome::Done(json!({"ok": false, "error": cadcraft_engine::strip_detail(&e.to_string()).to_string()}))
 }
 fn wrap(r: Result<Value, String>) -> Outcome {
     match r {
@@ -248,7 +250,8 @@ pub fn cmdline_state(app: &CadApp) -> Value {
         "keywords": p.as_ref().map(|p| p.keywords.clone()).unwrap_or_default(),
         "accept": p.as_ref().map(|p| p.accept),
         "buffer": app.cmd.buffer,
-        "history": app.session.log.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(),
+        // The engine's own sentences, without the marker a front end may render in its language.
+        "history": app.session.log.iter().rev().take(20).rev().map(|l| crate::engine_text::plain(l).to_string()).collect::<Vec<_>>(),
         "historyExpanded": app.cmd.expanded,
     })
 }
@@ -305,7 +308,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             let text = s("text").unwrap_or("");
             let before = app.session.log.len();
             let error = app.cmdline(text);
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log.iter().skip(before).map(|l| crate::engine_text::plain(l).to_string()).collect();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));
@@ -318,7 +321,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
         "cmdline.script" => {
             let before = app.session.log.len();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log.iter().skip(before).map(|l| crate::engine_text::plain(l).to_string()).collect();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
@@ -337,7 +340,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
-            let out: Vec<String> = app.session.log.iter().skip(before).cloned().collect();
+            let out: Vec<String> = app.session.log.iter().skip(before).map(|l| crate::engine_text::plain(l).to_string()).collect();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
                 o.insert("output".into(), json!(out));

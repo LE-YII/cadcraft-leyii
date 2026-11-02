@@ -121,10 +121,7 @@ pub(crate) fn edit(a: &PlanEditArgs, io: &mut Streams) -> Result {
 pub(crate) fn spaces(a: &PlanSpacesArgs, io: &mut Streams) -> Result {
     let mut s = session();
     load(&mut s, &a.plan)?;
-    let v = s.execute(
-        "plan.spaces",
-        &json!({ "resolution": a.resolution, "minArea": a.min_area, "closePixels": a.close_pixels }),
-    )?;
+    let v = s.execute("plan.spaces", &json!({ "resolution": a.resolution, "minArea": a.min_area, "closePixels": a.close_pixels }))?;
     if let Some(out) = &a.output {
         save_plan(&mut s, out)?;
     }
@@ -172,7 +169,11 @@ pub(crate) fn agent(a: &crate::args::AgentArgs, io: &mut Streams) -> Result {
         return Ok(());
     }
     let task = if let Some(image) = &a.image {
-        format!("这张建筑平面图在 `{}`。先用 plan_import 读入（比例尺 {}），再看图、精调、命名房间、最后 plan_build 出图。", unicode(image)?, a.mm_per_pixel.map_or("未知，按图估算".to_string(), |m| format!("{m} mm/px")))
+        format!(
+            "这张建筑平面图在 `{}`。先用 plan_import 读入（比例尺 {}），再看图、精调、命名房间、最后 plan_build 出图。",
+            unicode(image)?,
+            a.mm_per_pixel.map_or("未知，按图估算".to_string(), |m| format!("{m} mm/px"))
+        )
     } else if let Some(task) = &a.task {
         task.clone()
     } else {
@@ -189,10 +190,13 @@ pub(crate) fn agent(a: &crate::args::AgentArgs, io: &mut Streams) -> Result {
     if let Some(drawing) = &a.drawing {
         save_drawing(&mut s, drawing)?;
     }
-    io.json(&json!({
-        "summary": run.summary,
-        "steps": run.steps,
-        "calls": run.calls.iter().map(|(n, a)| json!({"tool": n, "args": a})).collect::<Vec<_>>(),
-    }), a.compact);
+    io.json(
+        &json!({
+            "summary": run.summary,
+            "steps": run.steps,
+            "calls": run.calls.iter().map(|(n, a)| json!({"tool": n, "args": a})).collect::<Vec<_>>(),
+        }),
+        a.compact,
+    );
     Ok(())
 }

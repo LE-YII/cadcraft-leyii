@@ -65,12 +65,7 @@ O1 add W1 door 3000 900"}),
     let built = tool(&mut s, "plan_build", json!({}));
     assert!(built["count"].as_u64().unwrap_or(0) > 0, "{built}");
     // `plan_view` answers with a picture, not only text.
-    let view = call(
-        &mut s,
-        9,
-        "tools/call",
-        json!({"name": "plan_view", "arguments": {"width": 200, "height": 150}}),
-    );
+    let view = call(&mut s, 9, "tools/call", json!({"name": "plan_view", "arguments": {"width": 200, "height": 150}}));
     let content = view["result"]["content"].as_array().cloned().unwrap_or_default();
     assert!(content.iter().any(|c| c["type"] == "image" && c["mimeType"] == "image/png"), "{view}");
 }

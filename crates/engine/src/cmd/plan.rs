@@ -24,6 +24,10 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, bool_or, f64_or, str_param};
 use crate::{Result, Session};
 
+/// Separates an error's English sentence from a machine-readable reason a front end may state in
+/// its own words (see `plan.import`). Defined with the other error shapes.
+pub use crate::error::ERROR_DETAIL;
+
 /// The largest underlay file read (64 MiB): a plan scan, not a photo library.
 const MAX_UNDERLAY_BYTES: usize = 64 << 20;
 /// The largest `.cfplan` read.
@@ -138,17 +142,9 @@ fn run_image_attach(s: &mut Session, p: &Value) -> Result<Value> {
     });
     let view_width = s.state().map(|st| st.view().height * 1.4).unwrap_or(1000.0);
     let width = p.get("width").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(view_width);
-    let height = p
-        .get("height")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(width * f64::from(h) / f64::from(w).max(1.0));
-    let name = std::path::Path::new(&path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Image")
-        .to_string();
+    let height =
+        p.get("height").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(width * f64::from(h) / f64::from(w).max(1.0));
+    let name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("Image").to_string();
     let img = cadcraft_doc::Image {
         insert: at.to3(0.0),
         // One pixel's vectors, so the picture spans `width` × `height` in drawing units.
@@ -183,12 +179,12 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     // No path and no data: trace the picture IMAGEATTACH just put in the drawing. That is the
     // two-step flow the menu offers (Insert Image, then Trace Image).
     let mut borrowed = p.clone();
-    if str_param(p, "path").is_none() && str_param(p, "data").is_none() {
-        if let Some(path) = state(s, CMD)?.last_image.clone().filter(|p| !p.is_empty()) {
-            if let Some(o) = borrowed.as_object_mut() {
-                o.insert("path".into(), json!(path));
-            }
-        }
+    if str_param(p, "path").is_none()
+        && str_param(p, "data").is_none()
+        && let Some(path) = state(s, CMD)?.last_image.clone().filter(|p| !p.is_empty())
+        && let Some(o) = borrowed.as_object_mut()
+    {
+        o.insert("path".into(), json!(path));
     }
     let bytes = read_underlay(CMD, &borrowed)?;
     let foreground = match str_param(p, "foreground").map(str::to_ascii_lowercase).as_deref() {
@@ -206,7 +202,42 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         solid_walls: bool_or(p, "solidWalls", true),
         min_run_fraction: f64_or(p, "minRunFraction", 0.03).clamp(0.0, 0.5),
     };
-    let (mut plan, report) = cadcraft_plan::import(&bytes, &opts).map_err(|e| bad(CMD, e))?;
+    let (mut plan, report) = match cadcraft_plan::import_detailed(&bytes, &opts) {
+        Ok(v) => v,
+        Err(failure) => {
+            // The English sentence is what a script or an agent reads; a machine-readable reason
+            // rides along after a marker so the desktop can say the same thing in its language.
+            let mut e = bad(CMD, failure.to_string());
+            if let crate::EngineError::BadParams { msg, .. } = &mut e {
+                let detail = match &failure {
+                    cadcraft_plan::import::ImportFailure::NoWalls(n) => json!({
+                        "kind": "noWalls",
+                        "foreground": match n.foreground {
+                            cadcraft_plan::import::Foreground::Dark => "dark",
+                            cadcraft_plan::import::Foreground::Light => "light",
+                        },
+                        "minRun": n.min_run,
+                        "strokes": n.strokes,
+                        "tooThick": n.too_thick,
+                        "tooShort": n.too_short,
+                        "unpaired": n.unpaired,
+                    }),
+                    cadcraft_plan::import::ImportFailure::BadSize { pixels: (w, h), too_big } => {
+                        json!({
+                            "kind": "badSize",
+                            "width": w,
+                            "height": h,
+                            "tooBig": too_big,
+                            "limit": cadcraft_plan::import::MAX_PIXELS,
+                        })
+                    }
+                    cadcraft_plan::import::ImportFailure::Unreadable(_) => json!({ "kind": "unreadable" }),
+                };
+                msg.push_str(&format!("{}{}", ERROR_DETAIL, detail));
+            }
+            return Err(e);
+        }
+    };
     if let Some(n) = str_param(p, "name") {
         plan.name = n.to_string();
     }
@@ -253,11 +284,8 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     let st = state(s, CMD)?;
     let plan = st.get().map_err(|e| bad(CMD, e))?.clone();
     let detail = bool_or(p, "detail", true);
-    let only = |k: &str| {
-        p.get("objects")
-            .and_then(Value::as_array)
-            .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| x.eq_ignore_ascii_case(k)))
-    };
+    let only =
+        |k: &str| p.get("objects").and_then(Value::as_array).is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| x.eq_ignore_ascii_case(k)));
     let want = |k: &str| p.get("objects").is_none() || only(k);
     let mut out = plan_summary(&plan);
     if detail {
@@ -330,7 +358,10 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
             o.insert(
                 "labels".into(),
                 Value::Array(
-                    plan.labels.iter().map(|l| json!({"id": l.id, "text": l.text, "at": [round3(l.at.x), round3(l.at.y)], "height": round3(l.height)})).collect(),
+                    plan.labels
+                        .iter()
+                        .map(|l| json!({"id": l.id, "text": l.text, "at": [round3(l.at.x), round3(l.at.y)], "height": round3(l.height)}))
+                        .collect(),
                 ),
             );
         }
@@ -403,11 +434,7 @@ fn run_spaces(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "plan.spaces";
     let st = state(s, CMD)?;
     let plan = st.get_mut().map_err(|e| bad(CMD, e))?;
-    let seeds = p
-        .get("seeds")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(super::point_value).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let seeds = p.get("seeds").and_then(Value::as_array).map(|a| a.iter().filter_map(super::point_value).collect::<Vec<_>>()).unwrap_or_default();
     let opts = SpaceOptions {
         resolution: f64_or(p, "resolution", 20.0).clamp(2.0, 500.0),
         min_area: f64_or(p, "minArea", 0.5).max(0.0),
@@ -429,7 +456,8 @@ fn run_spaces(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_build(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "plan.build";
     let replace = bool_or(p, "replace", true);
-    let layers: Option<Vec<String>> = p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let layers: Option<Vec<String>> =
+        p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
     let bo = match &layers {
         Some(l) if !l.is_empty() => BuildOptions::with_layers(l),
         _ => BuildOptions::default(),

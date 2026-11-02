@@ -381,12 +381,7 @@ impl Plan {
     /// handed out, so a deleted id is never reused and an agent's stale reference can't silently
     /// point at a different object.
     pub fn next_id(&mut self, prefix: &str) -> String {
-        let in_use = self
-            .ids(prefix)
-            .filter_map(|id| id.strip_prefix(prefix))
-            .filter_map(|n| n.parse::<u64>().ok())
-            .max()
-            .unwrap_or(0);
+        let in_use = self.ids(prefix).filter_map(|id| id.strip_prefix(prefix)).filter_map(|n| n.parse::<u64>().ok()).max().unwrap_or(0);
         let reached = self.counters.get(prefix).copied().unwrap_or(0);
         let n = in_use.max(reached).saturating_add(1);
         self.counters.insert(prefix.to_string(), n);
@@ -664,7 +659,8 @@ mod tests {
 
     #[test]
     fn a_walls_point_at_a_distance_walks_its_bend() {
-        let w = Wall { path: vec![Vec2::ZERO, Vec2::new(1000.0, 0.0), Vec2::new(1000.0, 1000.0)], ..Wall::straight("W1", Vec2::ZERO, Vec2::ZERO, 200.0) };
+        let w =
+            Wall { path: vec![Vec2::ZERO, Vec2::new(1000.0, 0.0), Vec2::new(1000.0, 1000.0)], ..Wall::straight("W1", Vec2::ZERO, Vec2::ZERO, 200.0) };
         assert_eq!(w.length(), 2000.0);
         assert!(w.at(1500.0).is_some_and(|p| p.near(Vec2::new(1000.0, 500.0), 1e-6)));
         assert!(w.at(2500.0).is_none());

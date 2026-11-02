@@ -101,6 +101,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "parametric",
         "quick",
         "vpscale",
+        "engine_text",
         "options/dialog",
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

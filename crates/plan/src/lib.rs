@@ -30,9 +30,9 @@ pub mod view;
 
 pub use build::{BuildOptions, Generated, LAYERS, build};
 pub use edit::{EditOutcome, apply as apply_edits, edit_help};
-pub use import::{ImportOptions, ImportReport, import};
-pub use network::extend as extend_walls;
+pub use import::{ImportFailure, ImportOptions, ImportReport, import, import_detailed};
 pub use model::{Axis, Justify, Label, Opening, OpeningKind, Plan, PlanError, SCHEMA, Side, Space, Wall};
+pub use network::extend as extend_walls;
 pub use spaces::{SpaceOptions, detect as detect_spaces};
 
 /// The longest edit script accepted (8 KiB): far more than a plan's worth of commands for one

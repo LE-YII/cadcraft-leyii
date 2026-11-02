@@ -255,11 +255,12 @@ fn wall_lines(w: &Wall) -> (Vec<Vec<Vec2>>, Vec<(Opening, Vec2, Vec2, f64, f64)>
 }
 
 fn polyline_len(p: &[Vec2]) -> f64 {
-    p.windows(2).map(|s| match s {
-        [a, b] => a.dist(*b),
-        _ => 0.0,
-    })
-    .sum()
+    p.windows(2)
+        .map(|s| match s {
+            [a, b] => a.dist(*b),
+            _ => 0.0,
+        })
+        .sum()
 }
 
 /// The wall's two face offsets (`left`, `right`) from its path.
@@ -352,10 +353,7 @@ fn axis_bubble(a: &crate::model::Axis, out: &mut Vec<Generated>) {
     let ends = [(a.a, -1.0), (a.b, 1.0)];
     for (p, sign) in ends {
         let centre = p + dir * (sign * r * 1.35);
-        out.push(Generated {
-            layer: LAYER_AXIS,
-            kind: EntityKind::Circle(cadcraft_doc::Circle { center: centre.to3(0.0), radius: r }),
-        });
+        out.push(Generated { layer: LAYER_AXIS, kind: EntityKind::Circle(cadcraft_doc::Circle { center: centre.to3(0.0), radius: r }) });
         out.push(Generated {
             layer: LAYER_AXIS,
             kind: EntityKind::Text(Text {
@@ -403,7 +401,10 @@ fn opening_drawing(w: &Wall, o: &Opening, pa: Vec2, pb: Vec2, da: f64, db: f64, 
         OpeningKind::Window => {
             // Two jambs across the wall, and a glazing line down the middle of the wall.
             for (at, side) in [(pa, left), (pb, right)] {
-                out.push(Generated { layer: LAYER_WINDOW, kind: EntityKind::Line(Line { a: (at + n * side).to3(0.0), b: (at + n * if side == left { right } else { left }).to3(0.0) }) });
+                out.push(Generated {
+                    layer: LAYER_WINDOW,
+                    kind: EntityKind::Line(Line { a: (at + n * side).to3(0.0), b: (at + n * if side == left { right } else { left }).to3(0.0) }),
+                });
             }
             let inset = (width * 0.06).min(w.thickness * 0.25);
             let g1 = pa + n * (left - inset);
@@ -562,10 +563,8 @@ mod tests {
 
     #[test]
     fn a_bent_wall_mitres_its_corner() {
-        let w = Wall {
-            path: vec![Vec2::ZERO, Vec2::new(3000.0, 0.0), Vec2::new(3000.0, 3000.0)],
-            ..Wall::straight("W1", Vec2::ZERO, Vec2::ZERO, 200.0)
-        };
+        let w =
+            Wall { path: vec![Vec2::ZERO, Vec2::new(3000.0, 0.0), Vec2::new(3000.0, 3000.0)], ..Wall::straight("W1", Vec2::ZERO, Vec2::ZERO, 200.0) };
         let f = faces(&w);
         let outer = f.iter().find(|f| f.offset < 0.0).expect("an outer face");
         // The outer corner of a right angle mitres at (3100, -100).

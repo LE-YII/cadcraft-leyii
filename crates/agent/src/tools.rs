@@ -39,9 +39,7 @@ pub struct ToolCall {
 
 /// The tools and their schemas, as `{type: "function", function: {...}}`.
 pub fn definitions() -> Vec<Value> {
-    let f = |name: &str, description: &str, params: Value| {
-        json!({"type": "function", "function": {"name": name, "description": description, "parameters": params}})
-    };
+    let f = |name: &str, description: &str, params: Value| json!({"type": "function", "function": {"name": name, "description": description, "parameters": params}});
     vec![
         f(
             "plan_import",
@@ -87,8 +85,16 @@ pub fn definitions() -> Vec<Value> {
                 "p1": {"type": "array", "items": {"type": "number"}}, "p2": {"type": "array", "items": {"type": "number"}},
                 "distance": {"type": "number"}, "mmPerPixel": {"type": "number"}}}),
         ),
-        f("plan_save", "Write the plan as a .cfplan file.", json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]})),
-        f("plan_open", "Read a .cfplan file into the active drawing's plan.", json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]})),
+        f(
+            "plan_save",
+            "Write the plan as a .cfplan file.",
+            json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+        ),
+        f(
+            "plan_open",
+            "Read a .cfplan file into the active drawing's plan.",
+            json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+        ),
         f("plan_help", "The plan command language and the import→view→edit→build flow.", json!({"type": "object", "properties": {}})),
     ]
 }

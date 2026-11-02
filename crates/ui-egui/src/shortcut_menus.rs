@@ -154,7 +154,8 @@ pub fn choose(app: &mut CadApp, ctx: &egui::Context, id: &str) {
             app.session.echo(e);
         }
     } else if id == "cmdline:copy" {
-        ctx.copy_text(app.session.log.join("\n"));
+        let text: Vec<&str> = app.session.log.iter().map(|l| crate::engine_text::plain(l)).collect();
+        ctx.copy_text(text.join("\n"));
     } else if let Some(rest) = id.strip_prefix("drawing:") {
         let Some((op, index)) = rest.split_once(':') else { return };
         let Ok(index) = index.parse::<usize>() else { return };

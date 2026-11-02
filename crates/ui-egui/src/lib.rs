@@ -42,6 +42,7 @@ pub mod xrefs;
 
 pub mod dyngrips;
 pub mod dyninput;
+pub mod engine_text;
 pub mod gpu;
 pub mod grip_dyn;
 pub mod i18n;

@@ -546,7 +546,10 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         // A transient message occupies the same bounded readout slot as coordinates.
         // Ellipsis and a tooltip keep either value readable without covering layout tabs.
         let message = app.status.as_ref().filter(|(_, at)| crate::now_ms() - at < 5000.0).map(|(message, _)| message);
-        let readout = message.cloned().or(coord);
+        // An error that came from a command reads in the interface language here, as it does on
+        // the command line; the log itself keeps the engine's words.
+        let shown = message.map(|m| crate::engine_text::shown(m));
+        let readout = shown.as_ref().map(|m| m.to_string()).or(coord);
         if let Some(text) = readout {
             let left = x + 8.0;
             let width = (coord_right - left).max(0.0);

@@ -398,7 +398,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 return Some(r);
             }
             if app.services.no_file_system {
-                let hint = "INSERT IMAGE: there is no file system here; pass the image bytes as `data`";
+                let hint = crate::tl!("INSERT IMAGE: there is no file system here; pass the image bytes as `data`");
                 app.session.echo(hint.to_string());
                 app.set_status(hint);
             }
@@ -411,7 +411,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let picked = if has_picture { None } else { app.services.pick_image.as_ref().and_then(|f| f()) };
             if !has_picture && picked.is_none() {
                 if app.services.no_file_system {
-                    let hint = "TRACE IMAGE: there is no file system here; pass the image bytes as `data` to plan.import";
+                    let hint = crate::tl!("TRACE IMAGE: there is no file system here; pass the image bytes as `data` to plan.import");
                     app.session.echo(hint.to_string());
                     app.set_status(hint);
                 }
