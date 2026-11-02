@@ -162,6 +162,45 @@ fn an_unknown_id_is_refused_with_the_line_that_holds_it() {
 }
 
 #[test]
+fn inserting_a_picture_only_inserts_it() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-iat-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("plan.png");
+    std::fs::write(&path, plan_png()).expect("write the picture");
+    let p = path.to_string_lossy().to_string();
+    let v = s.execute("imageattach", &json!({ "path": p, "width": 6000.0 })).expect("imageattach");
+    assert_eq!(v["pixels"], json!([400, 300]));
+    let h = v["handle"].as_str().expect("a handle").to_string();
+
+    // The picture is in the drawing, and nothing was recognised or drawn: tracing is the next
+    // step, not part of inserting.
+    let d = s.doc().expect("a drawing");
+    let store = d.space(&Space::Model).expect("model space");
+    let entity = store.iter().find(|e| e.handle.hex().eq_ignore_ascii_case(&h)).expect("the image entity");
+    assert!(matches!(entity.kind, EntityKind::Image(_)));
+    assert_eq!(store.iter().count(), 1, "no walls were drawn");
+    let plan = s.state().expect("a document").plan.clone();
+    assert!(plan.plan.is_none(), "no plan was made");
+    assert_eq!(plan.last_image.as_deref(), Some(p.as_str()));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn tracing_uses_the_picture_that_was_inserted() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-trace-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("plan.png");
+    std::fs::write(&path, plan_png()).expect("write the picture");
+    s.execute("imageattach", &json!({ "path": path.to_string_lossy(), "width": 10000.0 })).expect("imageattach");
+    // No path: the trace uses the picture just inserted.
+    let v = s.execute("plan.import", &json!({ "mmPerPixel": 25.0 })).expect("plan.import");
+    assert!(v["plan"]["counts"]["walls"].as_u64().unwrap_or(0) >= 4, "{v}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn a_view_is_a_png_of_the_plan() {
     let mut s = session();
     s.execute("plan.new", &json!({})).expect("plan.new");

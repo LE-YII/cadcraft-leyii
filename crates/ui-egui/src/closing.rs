@@ -211,17 +211,20 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         ui.label(crate::tf!("Save changes to {name}?", name = title));
         ui.label(RichText::new(crate::tl!("Your changes will be lost if you don't save them.")).color(t.text_dim));
         ui.add_space(10.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Left to right, in the order the question is answered: Save, Don't Save, Cancel. The row
+        // is laid out left to right (not mirrored as a right-aligned row would be), so the buttons
+        // appear in that order.
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let size = vec2(84.0, 22.0);
             let save = ui.add(egui::Button::new(RichText::new(crate::tl!("Save")).color(t.text)).fill(t.accent).min_size(size));
             if save.clicked() {
                 choice = Some(Choice::Save);
             }
-            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
-                choice = Some(Choice::Cancel);
-            }
             if ui.add(egui::Button::new(crate::tl!("Don't Save")).min_size(size)).clicked() {
                 choice = Some(Choice::Discard);
+            }
+            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
+                choice = Some(Choice::Cancel);
             }
         });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {

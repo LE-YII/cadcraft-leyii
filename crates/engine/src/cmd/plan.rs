@@ -7,6 +7,11 @@
 //! The plan lives beside the drawing, not inside it. [`plan.build`] writes the entities; the
 //! parameters stay available, so the next [`plan.edit`] regenerates what it wrote and leaves the
 //! rest of the drawing alone.
+//!
+//! Inserting a picture and tracing it are two steps, as a user expects them to be: `IMAGEATTACH`
+//! only puts the picture in the drawing (an `IMAGE` entity, a reference to trace over), and
+//! `PLANIMPORT` reads one — the one picked, or the picture already in the drawing — into wall
+//! parameters. Neither does the other's job.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +41,8 @@ pub struct PlanState {
     pub built: Vec<cadcraft_doc::Handle>,
     /// The file the plan was last saved to or opened from.
     pub path: Option<String>,
+    /// The picture last inserted with IMAGEATTACH, so PLANIMPORT can trace it without a path.
+    pub last_image: Option<String>,
 }
 
 impl PlanState {
@@ -54,10 +61,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Draw", "Building Plan", "New Plan"])
             .params("{name?, mmPerPixel?, metric?: bool (default true)}")
             .noundo(),
-        CommandSpec::new("plan.import", "Import Floor Plan Image", run_import)
+        CommandSpec::new("imageattach", "Insert Image", run_image_attach)
+            .menu(&["Insert", "Insert Image..."])
+            .alias(&["iat", "image"])
+            .params("{path?, data? (base64 PNG/JPEG), at?: [x, y] (default: view centre or 0,0), width? (drawing units; default: the view's width), height?, locked?: bool}")
+            .noundo(),
+        CommandSpec::new("plan.import", "Trace Image into Walls", run_import)
             .menu(&["Draw", "Building Plan", "Import Image..."])
             .alias(&["planimage"])
-            .params("{path?, data? (base64 PNG/JPEG), mmPerPixel?, wallMin?, wallMax?, maxWallLen?, minWallLen?, name?} → {report, plan}")
+            .params("{path?, data? (base64 PNG/JPEG), mmPerPixel?, wallMin?, wallMax?, maxWallLen?, name?, foreground?: dark|light|auto (default auto), solidWalls?: bool (default true), minRunFraction? (default 0.03)} → {report, plan}")
             .noundo(),
         CommandSpec::new("plan.inspect", "Inspect Plan", run_inspect)
             .params("{detail?: bool (default true), objects?: walls|axes|openings|spaces|labels} → {revision, counts, axes, walls, spaces, labels}")
@@ -112,20 +124,93 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "plan": plan_summary(&plan), "command": CMD }))
 }
 
+/// IMAGEATTACH: put a raster picture in the drawing as an `IMAGE` entity, so it can be traced
+/// over. It reads nothing and recognises nothing: the picture is a reference, exactly as a
+/// scanned drawing in AutoCAD is.
+fn run_image_attach(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "imageattach";
+    let bytes = read_underlay(CMD, p)?;
+    let (w, h) = cadcraft_plan::import::image_size(&bytes).map_err(|e| bad(CMD, e))?;
+    let path = str_param(p, "path").map(str::to_string).unwrap_or_default();
+    let at = super::point_param(p, "at").unwrap_or_else(|| {
+        // Centre of the current view, so a picture lands where the user is looking.
+        s.state().map(|st| st.view().center).unwrap_or_default()
+    });
+    let view_width = s.state().map(|st| st.view().height * 1.4).unwrap_or(1000.0);
+    let width = p.get("width").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(view_width);
+    let height = p
+        .get("height")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(width * f64::from(h) / f64::from(w).max(1.0));
+    let name = std::path::Path::new(&path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Image")
+        .to_string();
+    let img = cadcraft_doc::Image {
+        insert: at.to3(0.0),
+        // One pixel's vectors, so the picture spans `width` × `height` in drawing units.
+        u: cadcraft_geom::Vec3::new(width / f64::from(w), 0.0, 0.0),
+        v: cadcraft_geom::Vec3::new(0.0, height / f64::from(h), 0.0),
+        size: cadcraft_geom::Vec2::new(f64::from(w), f64::from(h)),
+        path: path.clone(),
+        name,
+        ..cadcraft_doc::Image::default()
+    };
+    let common = Common { layer: str_param(p, "layer").unwrap_or("0").to_string(), ..s.current_common() };
+    let space = s.space();
+    let d = s.doc_mut().map_err(|e| bad(CMD, e.to_string()))?;
+    let handle = d.add(&space, common, cadcraft_doc::EntityKind::Image(img)).map_err(|e| bad(CMD, e.to_string()))?;
+    // The picture is something to trace, not part of the plan: remember it so PLANIMPORT can
+    // trace the one that was just placed without the user naming the file again.
+    let st = state(s, CMD)?;
+    st.last_image = Some(path.clone());
+    Ok(json!({
+        "handle": handle.hex(),
+        "path": path,
+        "pixels": [w, h],
+        "width": width,
+        "height": height,
+        "at": [at.x, at.y],
+        "hint": "trace it with PLANIMPORT (no path needed: it uses the picture just inserted)",
+    }))
+}
+
 fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "plan.import";
-    let bytes = read_underlay(CMD, p)?;
+    // No path and no data: trace the picture IMAGEATTACH just put in the drawing. That is the
+    // two-step flow the menu offers (Insert Image, then Trace Image).
+    let mut borrowed = p.clone();
+    if str_param(p, "path").is_none() && str_param(p, "data").is_none() {
+        if let Some(path) = state(s, CMD)?.last_image.clone().filter(|p| !p.is_empty()) {
+            if let Some(o) = borrowed.as_object_mut() {
+                o.insert("path".into(), json!(path));
+            }
+        }
+    }
+    let bytes = read_underlay(CMD, &borrowed)?;
+    let foreground = match str_param(p, "foreground").map(str::to_ascii_lowercase).as_deref() {
+        Some("dark") => Some(cadcraft_plan::import::Foreground::Dark),
+        Some("light") => Some(cadcraft_plan::import::Foreground::Light),
+        Some("auto") | None => None,
+        Some(other) => return Err(bad(CMD, format!("`foreground` must be dark, light or auto, not `{other}`"))),
+    };
     let opts = ImportOptions {
         mm_per_pixel: p.get("mmPerPixel").and_then(Value::as_f64).filter(|m| m.is_finite() && *m > 0.0),
         wall_min: f64_or(p, "wallMin", 80.0),
         wall_max: f64_or(p, "wallMax", 400.0),
         max_wall_len: f64_or(p, "maxWallLen", 0.0),
+        foreground,
+        solid_walls: bool_or(p, "solidWalls", true),
+        min_run_fraction: f64_or(p, "minRunFraction", 0.03).clamp(0.0, 0.5),
     };
     let (mut plan, report) = cadcraft_plan::import(&bytes, &opts).map_err(|e| bad(CMD, e))?;
     if let Some(n) = str_param(p, "name") {
         plan.name = n.to_string();
     }
-    if let Some(path) = str_param(p, "path") {
+    if let Some(path) = str_param(&borrowed, "path") {
         plan.underlay = path.to_string();
     }
     let auto = bool_or(p, "autoSpaces", true);
@@ -148,6 +233,11 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
             "axes": report.axes,
             "walls": report.walls,
             "skipped": report.skipped,
+            "foreground": match report.foreground {
+                cadcraft_plan::import::Foreground::Dark => "dark",
+                cadcraft_plan::import::Foreground::Light => "light",
+            },
+            "minRun": report.min_run,
         },
         "spaces": spaces,
         "hint": if report.guessed_scale {

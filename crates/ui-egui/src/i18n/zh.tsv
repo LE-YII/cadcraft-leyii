@@ -1546,3 +1546,6 @@
 	This build updates with its own source tree; the release page is:	此版本随本仓库源码更新；发布页地址：
 	Floor plan images (PNG, JPG)	平面图图片（PNG、JPG）
 	Import Floor Plan Image...	导入平面图图片...
+	Insert Image...	插入图片...
+	Trace Image into Walls	由图片生成墙体
+	Insert Image	插入图片
