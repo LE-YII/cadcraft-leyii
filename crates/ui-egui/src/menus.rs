@@ -29,7 +29,6 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
     // Two steps, named for what they do: the first only places the picture, the second reads it.
     ("ui.imageattach", "Insert Image...", &["Insert", "Insert Image..."], None),
-    ("ui.plantrace", "Trace Image into Walls", &["Insert", "Trace Image into Walls"], None),
     ("plan.build", "Build Walls and Openings", &["Insert", "Build Walls and Openings"], None),
     ("ui.saveas", "Save As...", &[], None),
     ("ui.sample", "Open Sample Drawing", &["Help", "Open Sample Drawing"], None),
@@ -387,8 +386,8 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             }
             Ok(Value::Null)
         }
-        // Insert ▸ Insert Image…: place a raster picture in the drawing and nothing else. It is a
-        // reference to trace over, so it reads nothing; the user decides when to trace it.
+        // Insert ▸ Insert Image…: place a raster picture in the drawing, as a reference to draw
+        // over. It reads nothing and recognises nothing.
         "ui.imageattach" => {
             if let Some(p) = app.services.pick_image.as_ref().and_then(|f| f()) {
                 let r = app.run("imageattach", json!({ "path": p }));
@@ -403,27 +402,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 app.set_status(hint);
             }
             Ok(Value::Null)
-        }
-        // Insert ▸ Trace Image into Walls: read the picture already in the drawing (or pick one)
-        // into walls, axes and rooms, then draw them.
-        "ui.plantrace" => {
-            let has_picture = app.session.state().is_ok_and(|s| s.plan.last_image.is_some());
-            let picked = if has_picture { None } else { app.services.pick_image.as_ref().and_then(|f| f()) };
-            if !has_picture && picked.is_none() {
-                if app.services.no_file_system {
-                    let hint = crate::tl!("TRACE IMAGE: there is no file system here; pass the image bytes as `data` to plan.import");
-                    app.session.echo(hint.to_string());
-                    app.set_status(hint);
-                }
-                return Some(Ok(Value::Null));
-            }
-            let params = picked.map(|p| json!({ "path": p })).unwrap_or_else(|| json!({}));
-            let r = app.run("plan.import", params);
-            if r.is_ok() {
-                let _ = app.run("plan.build", json!({}));
-                let _ = app.run("zoom", json!({ "mode": "extents" }));
-            }
-            return Some(r);
         }
         // RECOVER from the menu or typed: pick the file. Without a picker the engine asks for the
         // file name on the command line.

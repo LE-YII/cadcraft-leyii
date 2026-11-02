@@ -85,38 +85,6 @@ pub(crate) enum Command {
     Sample(SampleArgs),
 }
 
-/// Read a floor plan image into the parametric building layer, and save what it became.
-#[derive(Args)]
-pub(crate) struct PlanImportArgs {
-    /// The PNG or JPEG floor plan
-    #[arg(value_name = "IMAGE")]
-    pub(crate) image: PathBuf,
-    /// Millimetres per pixel of the image; without it the scale is guessed and reported
-    #[arg(long, value_name = "MM")]
-    pub(crate) mm_per_pixel: Option<f64>,
-    /// Thinnest wall to recognise (mm)
-    #[arg(long, default_value_t = 80.0, value_name = "MM")]
-    pub(crate) wall_min: f64,
-    /// Thickest wall to recognise (mm)
-    #[arg(long, default_value_t = 400.0, value_name = "MM")]
-    pub(crate) wall_max: f64,
-    /// Do not look for rooms
-    #[arg(long)]
-    pub(crate) no_spaces: bool,
-    /// Save the plan here (.cfplan)
-    #[arg(long, short, value_name = "PLAN")]
-    pub(crate) plan: Option<PathBuf>,
-    /// Also save an annotated picture here (PNG)
-    #[arg(long, value_name = "PNG")]
-    pub(crate) view: Option<PathBuf>,
-    /// Also build the drawing and save it here (DXF or DWG)
-    #[arg(long, short, value_name = "DRAWING")]
-    pub(crate) drawing: Option<PathBuf>,
-    /// One line of JSON instead of pretty-printed
-    #[arg(long)]
-    pub(crate) compact: bool,
-}
-
 /// Write the annotated picture of a saved plan.
 #[derive(Args)]
 pub(crate) struct PlanViewArgs {
@@ -203,7 +171,6 @@ pub(crate) struct PlanArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum PlanCommand {
-    Import(PlanImportArgs),
     View(PlanViewArgs),
     Inspect(PlanInspectArgs),
     Edit(PlanEditArgs),
@@ -217,12 +184,6 @@ pub(crate) struct AgentArgs {
     /// What to do, in words
     #[arg(long, short, value_name = "TEXT")]
     pub(crate) task: Option<String>,
-    /// A floor plan image to trace (the task is then the standard tracing flow)
-    #[arg(long, value_name = "IMAGE")]
-    pub(crate) image: Option<PathBuf>,
-    /// Millimetres per pixel of the image
-    #[arg(long, value_name = "MM")]
-    pub(crate) mm_per_pixel: Option<f64>,
     /// The chat-completions URL (CADCRAFT_AGENT_ENDPOINT)
     #[arg(long, env = "CADCRAFT_AGENT_ENDPOINT", default_value = "https://api.openai.com/v1/chat/completions")]
     pub(crate) endpoint: String,
@@ -238,9 +199,6 @@ pub(crate) struct AgentArgs {
     /// Print each tool call
     #[arg(long)]
     pub(crate) verbose: bool,
-    /// Only the deterministic part: import, detect rooms and build, with no model
-    #[arg(long)]
-    pub(crate) draft_only: bool,
     /// Save the plan here
     #[arg(long, value_name = "PLAN")]
     pub(crate) plan: Option<PathBuf>,

@@ -44,7 +44,7 @@ fn the_plan_tools_are_listed_and_work() {
     call(&mut s, 1, "initialize", json!({"protocolVersion": "2025-06-18"}));
     let tools = call(&mut s, 2, "tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().map(|a| a.iter().filter_map(|t| t["name"].as_str()).collect()).unwrap_or_default();
-    for expected in ["plan_import", "plan_view", "plan_inspect", "plan_edit", "plan_spaces", "plan_build", "plan_help"] {
+    for expected in ["plan_view", "plan_inspect", "plan_edit", "plan_spaces", "plan_build", "plan_help"] {
         assert!(names.contains(&expected), "{expected} is not offered: {names:?}");
     }
     tool(&mut s, "new_drawing", json!({"metric": true}));

@@ -5,11 +5,11 @@
 //! command line, MCP and the control channel use, through [`Toolset`]:
 //!
 //! ```text
-//! user: 把这张平面图整理成 CAD
-//!   → plan_import   (the picture becomes a draft plan)
+//! user: 布置一套住宅的墙体和门窗
+//!   → plan_new      (an empty plan to fill)
 //!   → plan_view     (the agent looks at the annotated picture)
-//!   → plan_edit     (object-level corrections, by id)
-//!   → plan_view     (look again, until it matches the underlay)
+//!   → plan_edit     (walls and openings, by id)
+//!   → plan_view     (look again, until it matches the task)
 //!   → plan_build    (the parameters become walls and openings)
 //! ```
 //!
@@ -19,8 +19,6 @@
 //!
 //! The provider is whatever the user configures (a local server, a gateway, a hosted API): the
 //! protocol is the one every OpenAI-compatible server speaks.
-
-use std::collections::BTreeMap;
 
 use cadcraft_engine::Session;
 use serde_json::{Value, json};
@@ -103,7 +101,7 @@ pub fn system_prompt() -> String {
          spaces (S1…) and labels (T1…). You never move raw lines: you change parameters by id.\n\
          \n\
          Work in this order:\n\
-         1. `plan_import` with the image to get a draft. `plan_inspect` shows every id and its parameters.\n\
+         1. `plan_new` for an empty plan (or `plan_open` for a saved one). `plan_inspect` shows every id and its parameters.\n\
          2. `plan_view` to see the plan drawn with ids and a metre grid. Compare it with the picture you were given.\n\
          3. `plan_edit` to correct it. One command per line, never coordinates for an existing object:\n\
          {help}\n\
@@ -249,22 +247,6 @@ pub fn arguments_object<'a>(name: &str, args: &'a Value) -> std::result::Result<
     }
 }
 
-/// The command-line flow the CLI runs: import, look, correct, build.
-///
-/// This is the fallback when no model endpoint is configured: the deterministic part is still
-/// useful (a draft plan and its picture), and it says what it did not do.
-pub fn draft_only(session: &mut Session, image: &str, mm_per_pixel: Option<f64>) -> std::result::Result<BTreeMap<String, Value>, String> {
-    let mut out = BTreeMap::new();
-    let mut params = json!({ "path": image, "autoSpaces": true });
-    if let Some(m) = mm_per_pixel {
-        params["mmPerPixel"] = json!(m);
-    }
-    out.insert("import".into(), session.execute("plan.import", &params).map_err(|e| e.to_string())?);
-    out.insert("spaces".into(), session.execute("plan.spaces", &json!({})).map_err(|e| e.to_string())?);
-    out.insert("build".into(), session.execute("plan.build", &json!({})).map_err(|e| e.to_string())?);
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,7 +254,7 @@ mod tests {
     #[test]
     fn the_system_prompt_carries_the_edit_language() {
         let p = system_prompt();
-        assert!(p.contains("plan_import") && p.contains("plan_build"));
+        assert!(p.contains("plan_new") && p.contains("plan_build"));
         assert!(p.contains("offset"), "the edit language is in the prompt");
         assert!(p.contains("5931"), "the rounding rule is in the prompt");
     }

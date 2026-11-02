@@ -31,7 +31,7 @@ CADCraft 0.13.0 是以二维制图为主的 Rust CAD。workspace 使用 Rust 202
 | L2 | `render` | 图形展开、DisplayList、填充、标注、线型、CPU 光栅化、图纸空间 |
 | L2 | `constraints` | 参数表达式、约束推断、求解、自由度与冲突分析 |
 | L3 | `io` | Drawing 与 DXF 映射、DWG 桥接、SVG/SVGZ 导入、PDF/SVG/PNG 导出、出图 |
-| L3 | `plan` | 参数化建筑平面：轴线/墙/门窗/空间，图片识别初稿、墙体求解、高层编辑语言、`.cfplan` |
+| L3 | `plan` | 参数化建筑平面：轴线/墙/门窗/空间、墙体求解、高层编辑语言、`.cfplan` |
 | L4 | `engine` | 会话、命令、交互机器、捕捉/追踪、选择/夹点、撤销、AutoLISP |
 | L5 | `ui-egui` | 可替换前端：画布、面板、菜单、对话框、主题、国际化、控制分发 |
 | L5 | `mcp` | JSON-RPC/stdio MCP、无头后端或运行中桌面的控制桥接 |

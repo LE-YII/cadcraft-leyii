@@ -31,7 +31,6 @@ fn the_example_writes_the_files_the_packages_install() {
         "sample",
         "agent",
         "plan",
-        "plan-import",
         "plan-view",
         "plan-inspect",
         "plan-edit",

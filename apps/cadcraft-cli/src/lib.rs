@@ -112,7 +112,6 @@ where
         Command::Perf(a) => perf(a.target.as_ref(), &mut io),
         Command::Sample(a) => sample(a, &mut io),
         Command::Plan(a) => match &a.command {
-            args::PlanCommand::Import(x) => plan::import(x, &mut io),
             args::PlanCommand::View(x) => plan::view(x, &mut io),
             args::PlanCommand::Inspect(x) => plan::inspect(x, &mut io),
             args::PlanCommand::Edit(x) => plan::edit(x, &mut io),
@@ -123,9 +122,7 @@ where
     };
     let mut code = 0;
     if let Err(e) = result {
-        // The reason a desktop may word itself rides after a marker; a terminal shows the sentence.
-        let shown = cadcraft_engine::strip_detail(&e.to_string()).to_string();
-        io.errln(format_args!("error: {shown}"));
+        io.errln(format_args!("error: {e}"));
         code = 1;
     }
     io.finish();

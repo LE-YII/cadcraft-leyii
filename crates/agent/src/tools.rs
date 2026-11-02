@@ -42,14 +42,6 @@ pub fn definitions() -> Vec<Value> {
     let f = |name: &str, description: &str, params: Value| json!({"type": "function", "function": {"name": name, "description": description, "parameters": params}});
     vec![
         f(
-            "plan_import",
-            "Read a PNG or JPEG floor plan into the parametric building layer: walls, axes and rooms. Pass `path` or base64 `data`.",
-            json!({"type": "object", "properties": {
-                "path": {"type": "string"}, "data": {"type": "string"},
-                "mmPerPixel": {"type": "number"}, "wallMin": {"type": "number"}, "wallMax": {"type": "number"},
-                "name": {"type": "string"}, "autoSpaces": {"type": "boolean"}}}),
-        ),
-        f(
             "plan_inspect",
             "Every plan object with its id and parameters: axes, walls (thickness, path, openings), spaces and labels.",
             json!({"type": "object", "properties": {"detail": {"type": "boolean"}, "objects": {"type": "array", "items": {"type": "string"}}}}),
@@ -107,7 +99,6 @@ pub fn names() -> Vec<String> {
 /// Which engine command a tool maps to.
 fn command_of(name: &str) -> Option<&'static str> {
     Some(match name {
-        "plan_import" => "plan.import",
         "plan_inspect" => "plan.inspect",
         "plan_view" => "plan.view",
         "plan_edit" => "plan.edit",
@@ -176,7 +167,7 @@ mod tests {
     #[test]
     fn definitions_are_function_tools_with_schemas() {
         let defs = definitions();
-        assert!(defs.len() >= 10);
+        assert!(defs.len() >= 9, "the plan tools: {}", defs.len());
         for d in defs {
             assert_eq!(d["type"], "function");
             assert!(d["function"]["name"].as_str().is_some());

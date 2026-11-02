@@ -1,7 +1,6 @@
 //! `cadcraft-cli plan`: drive the parametric building layer without a window.
 //!
 //! ```text
-//! cadcraft-cli plan import floor.png --mm-per-pixel 25 -o plan.cfplan --view draft.png
 //! cadcraft-cli plan edit plan.cfplan -c "W1 thickness 240" -c "S1 name 客厅" -o plan.cfplan
 //! cadcraft-cli plan build plan.cfplan -o plan.dxf
 //! ```
@@ -15,7 +14,7 @@ use std::path::Path;
 use cadcraft_engine::Session;
 use serde_json::{Value, json};
 
-use crate::args::{PlanBuildArgs, PlanEditArgs, PlanImportArgs, PlanInspectArgs, PlanSpacesArgs, PlanViewArgs};
+use crate::args::{PlanBuildArgs, PlanEditArgs, PlanInspectArgs, PlanSpacesArgs, PlanViewArgs};
 use crate::error::{CliError, Result};
 use crate::output::Streams;
 use crate::unicode;
@@ -39,37 +38,6 @@ fn save_plan(s: &mut Session, path: &Path) -> Result {
 
 fn save_drawing(s: &mut Session, path: &Path) -> Result {
     s.execute("saveas", &json!({ "path": unicode(path)? }))?;
-    Ok(())
-}
-
-/// `plan import IMAGE`
-pub(crate) fn import(a: &PlanImportArgs, io: &mut Streams) -> Result {
-    let mut s = session();
-    let mut params = json!({ "path": unicode(&a.image)?, "autoSpaces": !a.no_spaces });
-    if let Some(m) = a.mm_per_pixel {
-        params["mmPerPixel"] = json!(m);
-    }
-    if a.wall_min != 80.0 {
-        params["wallMin"] = json!(a.wall_min);
-    }
-    if a.wall_max != 400.0 {
-        params["wallMax"] = json!(a.wall_max);
-    }
-    let imported = s.execute("plan.import", &params)?;
-    if !a.no_spaces {
-        s.execute("plan.spaces", &json!({}))?;
-    }
-    if let Some(out) = &a.plan {
-        save_plan(&mut s, out)?;
-    }
-    if let Some(view) = &a.view {
-        s.execute("plan.view", &json!({ "path": unicode(view)?, "image": false }))?;
-    }
-    if let Some(drawing) = &a.drawing {
-        s.execute("plan.build", &json!({}))?;
-        save_drawing(&mut s, drawing)?;
-    }
-    io.json(&imported, a.compact);
     Ok(())
 }
 
@@ -139,7 +107,10 @@ pub(crate) fn build(a: &PlanBuildArgs, io: &mut Streams) -> Result {
     Ok(())
 }
 
-/// `agent`: the built-in agent over a plan (or, without a model, the draft alone).
+/// What the agent is asked when no task is given: the standard plan workflow, from an empty plan.
+const DEFAULT_TASK: &str = "在这个图形里用 plan_new 建一个参数平面，按建筑常识布置轴线、墙体和门窗（住宅：客厅 4000×5000，卧室 3600×4200，厨房 2400×3000，卫生间 1800×2400，门 900，窗 1500），然后用 plan_view 看效果、plan_edit 精调、S1 name 之类命名房间，最后 plan_build 出图。";
+
+/// `agent`: the built-in agent over a plan.
 pub(crate) fn agent(a: &crate::args::AgentArgs, io: &mut Streams) -> Result {
     let cfg = cadcraft_agent::AgentConfig {
         endpoint: a.endpoint.clone(),
@@ -150,35 +121,8 @@ pub(crate) fn agent(a: &crate::args::AgentArgs, io: &mut Streams) -> Result {
         verbose: a.verbose,
         ..Default::default()
     };
+    let task = a.task.clone().unwrap_or_else(|| DEFAULT_TASK.to_string());
     let mut s = session();
-    if a.draft_only {
-        let Some(image) = &a.image else {
-            return Err(CliError::Usage("`agent --draft-only` needs an image".into()));
-        };
-        let out = cadcraft_agent::draft_only(&mut s, unicode(image)?, a.mm_per_pixel).map_err(CliError::EngineText)?;
-        if let Some(plan) = &a.plan {
-            save_plan(&mut s, plan)?;
-        }
-        if let Some(view) = &a.view {
-            s.execute("plan.view", &json!({ "path": unicode(view)?, "image": false }))?;
-        }
-        if let Some(drawing) = &a.drawing {
-            save_drawing(&mut s, drawing)?;
-        }
-        io.json(&json!(out), a.compact);
-        return Ok(());
-    }
-    let task = if let Some(image) = &a.image {
-        format!(
-            "这张建筑平面图在 `{}`。先用 plan_import 读入（比例尺 {}），再看图、精调、命名房间、最后 plan_build 出图。",
-            unicode(image)?,
-            a.mm_per_pixel.map_or("未知，按图估算".to_string(), |m| format!("{m} mm/px"))
-        )
-    } else if let Some(task) = &a.task {
-        task.clone()
-    } else {
-        return Err(CliError::Usage("`agent` needs --task or --image".into()));
-    };
     let mut tools = cadcraft_agent::tools::Direct::new(&mut s);
     let run = cadcraft_agent::run(&cfg, &mut tools, &task).map_err(|e| CliError::EngineText(e.to_string()))?;
     if let Some(plan) = &a.plan {

@@ -1,32 +1,26 @@
 //! PLAN: the parametric architectural layer.
 //!
-//! These commands are how an agent (or a script) works on a building plan: import a raster
-//! underlay into a first draft, look at an annotated picture of it, edit it by object id, detect
-//! the rooms, and build the result into ordinary drawing entities.
+//! These commands are how an agent (or a script) works on a building plan: create one, look at an
+//! annotated picture of it, edit it by object id, detect the rooms, and build the result into
+//! ordinary drawing entities.
 //!
 //! The plan lives beside the drawing, not inside it. [`plan.build`] writes the entities; the
 //! parameters stay available, so the next [`plan.edit`] regenerates what it wrote and leaves the
 //! rest of the drawing alone.
 //!
-//! Inserting a picture and tracing it are two steps, as a user expects them to be: `IMAGEATTACH`
-//! only puts the picture in the drawing (an `IMAGE` entity, a reference to trace over), and
-//! `PLANIMPORT` reads one — the one picked, or the picture already in the drawing — into wall
-//! parameters. Neither does the other's job.
+//! `IMAGEATTACH` puts a picture in the drawing as an `IMAGE` entity, a reference to trace over by
+//! hand. Nothing reads it.
 
 use std::collections::BTreeMap;
 
 use cadcraft_doc::{Common, Drawing, Space};
 use cadcraft_plan::build::LAYERS;
 use cadcraft_plan::view::ViewOptions;
-use cadcraft_plan::{BuildOptions, EditOutcome, ImportOptions, SCHEMA, SpaceOptions};
+use cadcraft_plan::{BuildOptions, EditOutcome, SCHEMA, SpaceOptions};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad, bool_or, f64_or, str_param};
 use crate::{Result, Session};
-
-/// Separates an error's English sentence from a machine-readable reason a front end may state in
-/// its own words (see `plan.import`). Defined with the other error shapes.
-pub use crate::error::ERROR_DETAIL;
 
 /// The largest underlay file read (64 MiB): a plan scan, not a photo library.
 const MAX_UNDERLAY_BYTES: usize = 64 << 20;
@@ -45,16 +39,14 @@ pub struct PlanState {
     pub built: Vec<cadcraft_doc::Handle>,
     /// The file the plan was last saved to or opened from.
     pub path: Option<String>,
-    /// The picture last inserted with IMAGEATTACH, so PLANIMPORT can trace it without a path.
-    pub last_image: Option<String>,
 }
 
 impl PlanState {
     pub fn get(&self) -> std::result::Result<&cadcraft_plan::Plan, String> {
-        self.plan.as_ref().ok_or_else(|| "no plan in this drawing: use plan.new or plan.import first".to_string())
+        self.plan.as_ref().ok_or_else(|| "no plan in this drawing: use plan.new or plan.open first".to_string())
     }
     pub fn get_mut(&mut self) -> std::result::Result<&mut cadcraft_plan::Plan, String> {
-        self.plan.as_mut().ok_or_else(|| "no plan in this drawing: use plan.new or plan.import first".to_string())
+        self.plan.as_mut().ok_or_else(|| "no plan in this drawing: use plan.new or plan.open first".to_string())
     }
 }
 
@@ -69,11 +61,6 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Insert", "Insert Image..."])
             .alias(&["iat", "image"])
             .params("{path?, data? (base64 PNG/JPEG), at?: [x, y] (default: view centre or 0,0), width? (drawing units; default: the view's width), height?, locked?: bool}")
-            .noundo(),
-        CommandSpec::new("plan.import", "Trace Image into Walls", run_import)
-            .menu(&["Draw", "Building Plan", "Import Image..."])
-            .alias(&["planimage"])
-            .params("{path?, data? (base64 PNG/JPEG), mmPerPixel?, wallMin?, wallMax?, maxWallLen?, name?, foreground?: dark|light|auto (default auto), solidWalls?: bool (default true), minRunFraction? (default 0.03)} → {report, plan}")
             .noundo(),
         CommandSpec::new("plan.inspect", "Inspect Plan", run_inspect)
             .params("{detail?: bool (default true), objects?: walls|axes|openings|spaces|labels} → {revision, counts, axes, walls, spaces, labels}")
@@ -96,7 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("plan.calibrate", "Calibrate Plan Scale", run_calibrate)
             .params("{p1, p2, distance (mm) | mmPerPixel} → {mmPerPixel, scaled}")
             .noundo(),
-        CommandSpec::new("plan.help", "Plan Command Help", run_help).params("{} → {edit, import}").noundo(),
+        CommandSpec::new("plan.help", "Plan Command Help", run_help).params("{} → {edit, verbs, flow}").noundo(),
     ]
 }
 
@@ -134,7 +121,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_image_attach(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "imageattach";
     let bytes = read_underlay(CMD, p)?;
-    let (w, h) = cadcraft_plan::import::image_size(&bytes).map_err(|e| bad(CMD, e))?;
+    let (w, h) = image_size(&bytes).map_err(|e| bad(CMD, e))?;
     let path = str_param(p, "path").map(str::to_string).unwrap_or_default();
     let at = super::point_param(p, "at").unwrap_or_else(|| {
         // Centre of the current view, so a picture lands where the user is looking.
@@ -159,10 +146,6 @@ fn run_image_attach(s: &mut Session, p: &Value) -> Result<Value> {
     let space = s.space();
     let d = s.doc_mut().map_err(|e| bad(CMD, e.to_string()))?;
     let handle = d.add(&space, common, cadcraft_doc::EntityKind::Image(img)).map_err(|e| bad(CMD, e.to_string()))?;
-    // The picture is something to trace, not part of the plan: remember it so PLANIMPORT can
-    // trace the one that was just placed without the user naming the file again.
-    let st = state(s, CMD)?;
-    st.last_image = Some(path.clone());
     Ok(json!({
         "handle": handle.hex(),
         "path": path,
@@ -170,112 +153,7 @@ fn run_image_attach(s: &mut Session, p: &Value) -> Result<Value> {
         "width": width,
         "height": height,
         "at": [at.x, at.y],
-        "hint": "trace it with PLANIMPORT (no path needed: it uses the picture just inserted)",
-    }))
-}
-
-fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "plan.import";
-    // No path and no data: trace the picture IMAGEATTACH just put in the drawing. That is the
-    // two-step flow the menu offers (Insert Image, then Trace Image).
-    let mut borrowed = p.clone();
-    if str_param(p, "path").is_none()
-        && str_param(p, "data").is_none()
-        && let Some(path) = state(s, CMD)?.last_image.clone().filter(|p| !p.is_empty())
-        && let Some(o) = borrowed.as_object_mut()
-    {
-        o.insert("path".into(), json!(path));
-    }
-    let bytes = read_underlay(CMD, &borrowed)?;
-    let foreground = match str_param(p, "foreground").map(str::to_ascii_lowercase).as_deref() {
-        Some("dark") => Some(cadcraft_plan::import::Foreground::Dark),
-        Some("light") => Some(cadcraft_plan::import::Foreground::Light),
-        Some("auto") | None => None,
-        Some(other) => return Err(bad(CMD, format!("`foreground` must be dark, light or auto, not `{other}`"))),
-    };
-    let opts = ImportOptions {
-        mm_per_pixel: p.get("mmPerPixel").and_then(Value::as_f64).filter(|m| m.is_finite() && *m > 0.0),
-        wall_min: f64_or(p, "wallMin", 80.0),
-        wall_max: f64_or(p, "wallMax", 400.0),
-        max_wall_len: f64_or(p, "maxWallLen", 0.0),
-        foreground,
-        solid_walls: bool_or(p, "solidWalls", true),
-        min_run_fraction: f64_or(p, "minRunFraction", 0.03).clamp(0.0, 0.5),
-    };
-    let (mut plan, report) = match cadcraft_plan::import_detailed(&bytes, &opts) {
-        Ok(v) => v,
-        Err(failure) => {
-            // The English sentence is what a script or an agent reads; a machine-readable reason
-            // rides along after a marker so the desktop can say the same thing in its language.
-            let mut e = bad(CMD, failure.to_string());
-            if let crate::EngineError::BadParams { msg, .. } = &mut e {
-                let detail = match &failure {
-                    cadcraft_plan::import::ImportFailure::NoWalls(n) => json!({
-                        "kind": "noWalls",
-                        "foreground": match n.foreground {
-                            cadcraft_plan::import::Foreground::Dark => "dark",
-                            cadcraft_plan::import::Foreground::Light => "light",
-                        },
-                        "minRun": n.min_run,
-                        "strokes": n.strokes,
-                        "tooThick": n.too_thick,
-                        "tooShort": n.too_short,
-                        "unpaired": n.unpaired,
-                    }),
-                    cadcraft_plan::import::ImportFailure::BadSize { pixels: (w, h), too_big } => {
-                        json!({
-                            "kind": "badSize",
-                            "width": w,
-                            "height": h,
-                            "tooBig": too_big,
-                            "limit": cadcraft_plan::import::MAX_PIXELS,
-                        })
-                    }
-                    cadcraft_plan::import::ImportFailure::Unreadable(_) => json!({ "kind": "unreadable" }),
-                };
-                msg.push_str(&format!("{}{}", ERROR_DETAIL, detail));
-            }
-            return Err(e);
-        }
-    };
-    if let Some(n) = str_param(p, "name") {
-        plan.name = n.to_string();
-    }
-    if let Some(path) = str_param(&borrowed, "path") {
-        plan.underlay = path.to_string();
-    }
-    let auto = bool_or(p, "autoSpaces", true);
-    let mut spaces = 0usize;
-    if auto {
-        spaces = cadcraft_plan::detect_spaces(&mut plan, &SpaceOptions::default()).len();
-    }
-    let st = state(s, CMD)?;
-    st.plan = Some(plan.clone());
-    st.built.clear();
-    Ok(json!({
-        "plan": plan_summary(&plan),
-        "report": {
-            "pixels": [report.pixels.0, report.pixels.1],
-            "work": [report.work.0, report.work.1],
-            "mmPerPixel": report.mm_per_pixel,
-            "guessedScale": report.guessed_scale,
-            "strokes": report.strokes,
-            "paired": report.paired,
-            "axes": report.axes,
-            "walls": report.walls,
-            "skipped": report.skipped,
-            "foreground": match report.foreground {
-                cadcraft_plan::import::Foreground::Dark => "dark",
-                cadcraft_plan::import::Foreground::Light => "light",
-            },
-            "minRun": report.min_run,
-        },
-        "spaces": spaces,
-        "hint": if report.guessed_scale {
-            "the scale was guessed: call plan.calibrate with a known distance, then rebuild"
-        } else {
-            "check the draft with plan.view, correct it with plan.edit, then plan.build"
-        },
+        "hint": "a reference to trace over: draw the walls on top of it",
     }))
 }
 
@@ -565,7 +443,7 @@ fn run_help(_s: &mut Session, _p: &Value) -> Result<Value> {
         "verbs": ["offset", "move", "copy", "array", "thickness", "justify", "split", "join", "trim", "reverse", "delete"],
         "ids": {"axis": "A1", "wall": "W1", "opening": "O1", "space": "S1", "label": "T1"},
         "chinese": "移动 偏移 延申 修剪 删除 合并 打断 复制 阵列 对齐 墙厚 命名",
-        "flow": ["plan.import", "plan.view", "plan.edit", "plan.view", "plan.spaces", "plan.build"],
+        "flow": ["plan.new", "plan.view", "plan.edit", "plan.view", "plan.spaces", "plan.build"],
     }))
 }
 
@@ -666,6 +544,59 @@ fn side_name(s: cadcraft_plan::Side) -> &'static str {
 
 fn round3(v: f64) -> f64 {
     if v.is_finite() { (v * 1000.0).round() / 1000.0 } else { 0.0 }
+}
+
+/// The pixel size of a PNG or JPEG, read from its header: a picture is placed by its aspect, so
+/// the header alone is enough and the pixels are never decoded.
+fn image_size(bytes: &[u8]) -> std::result::Result<(u32, u32), String> {
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.starts_with(PNG) {
+        // IHDR is the first chunk: length, type, then width and height as big-endian u32.
+        let head = bytes.get(8..26).ok_or("the PNG header is cut short")?;
+        if &head[4..8] != b"IHDR" {
+            return Err("the PNG has no IHDR chunk".into());
+        }
+        let w = u32::from_be_bytes([head[8], head[9], head[10], head[11]]);
+        let h = u32::from_be_bytes([head[12], head[13], head[14], head[15]]);
+        return checked_size(w, h);
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        // Walk the JPEG markers to a start-of-frame, which carries the height and width.
+        let mut i = 2usize;
+        while i + 4 <= bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            let marker = bytes[i + 1];
+            // Standalone markers carry no length.
+            if matches!(marker, 0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7) {
+                i += 2;
+                continue;
+            }
+            let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+            if len < 2 {
+                return Err("the JPEG header is malformed".into());
+            }
+            // All the start-of-frame markers: baseline, extended, progressive and lossless.
+            if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                let frame = bytes.get(i + 4..i + 9).ok_or("the JPEG frame header is cut short")?;
+                let h = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
+                let w = u32::from(u16::from_be_bytes([frame[3], frame[4]]));
+                return checked_size(w, h);
+            }
+            i += 2 + len;
+        }
+        return Err("the JPEG has no frame header".into());
+    }
+    Err("this is not a PNG or JPEG: only those can be attached".into())
+}
+
+fn checked_size(w: u32, h: u32) -> std::result::Result<(u32, u32), String> {
+    if w == 0 || h == 0 {
+        return Err("the image has no pixels".into());
+    }
+    Ok((w, h))
 }
 
 /// The underlay bytes: `path`, or `data` (base64 PNG/JPEG).

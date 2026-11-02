@@ -31,5 +31,3 @@ libc = "0.2"
 [dev-dependencies]
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
-# A raster floor plan written for the parametric-plan tests.
-image = { workspace = true }

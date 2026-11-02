@@ -1,4 +1,4 @@
-//! The parametric building layer end to end: import a picture, correct it by id, draw it, and
+//! The parametric building layer end to end: record walls and openings by id, draw them, and
 //! check that what the drawing shows is what the parameters say.
 //!
 //! These run the public command path (`Session::execute`), so they cover the same route an agent
@@ -12,66 +12,6 @@ fn session() -> Session {
     let mut s = Session::new();
     s.new_drawing(false);
     s
-}
-
-/// A 400×300 white plan with a walled room: two lines 12 px apart on each side, and a partition
-/// with a doorway.
-fn plan_png() -> Vec<u8> {
-    let (w, h) = (400u32, 300u32);
-    let mut img = image::GrayImage::from_pixel(w, h, image::Luma([255u8]));
-    let mut put = |x: u32, y: u32| {
-        if x < w && y < h {
-            img.put_pixel(x, y, image::Luma([0u8]));
-        }
-    };
-    for x in 50..=350 {
-        for y in [60u32, 72, 228, 240] {
-            put(x, y);
-        }
-    }
-    for y in 60..=240 {
-        for x in [50u32, 62, 338, 350] {
-            put(x, y);
-        }
-    }
-    // A partition with a 60 px doorway in it.
-    for y in [72u32, 228] {
-        for x in 195..=215 {
-            put(x, y);
-        }
-    }
-    for y in 72..=228 {
-        for x in [200u32, 212] {
-            if !(100..=160).contains(&y) {
-                put(x, y);
-            }
-        }
-    }
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageLuma8(img).write_to(&mut out, image::ImageFormat::Png).expect("encode");
-    out.into_inner()
-}
-
-#[test]
-fn an_image_becomes_a_plan_and_a_plan_becomes_entities() {
-    let mut s = session();
-    let data = cadcraft_engine::cmd::file::base64_encode(&plan_png());
-    let imported = s.execute("plan.import", &json!({"data": data, "mmPerPixel": 25.0})).expect("plan.import");
-    let walls = imported["plan"]["counts"]["walls"].as_u64().unwrap_or(0);
-    assert!(walls >= 4, "the walls were found: {imported}");
-    assert!(imported["report"]["guessedScale"] == json!(false));
-
-    let built = s.execute("plan.build", &json!({})).expect("plan.build");
-    let count = built["count"].as_u64().unwrap_or(0);
-    assert!(count > 0);
-
-    // Everything the build wrote is on one of the plan's layers, in model space.
-    let d = s.doc().expect("a drawing");
-    let store = d.space(&Space::Model).expect("model space");
-    let layers: std::collections::BTreeSet<String> =
-        store.iter().filter(|e| e.common.layer.starts_with("A-")).map(|e| e.common.layer.clone()).collect();
-    assert!(layers.contains("A-WALL"), "{layers:?}");
-    assert!(layers.contains("A-AXIS"), "{layers:?}");
 }
 
 #[test]
@@ -160,16 +100,27 @@ fn an_unknown_id_is_refused_with_the_line_that_holds_it() {
     assert!(v["rejected"][0]["reason"].as_str().is_some_and(|r| r.contains("W9")));
 }
 
+/// Inserting a picture only inserts it: no plan is made and nothing is drawn.
+/// A 4×3 white PNG, written byte for byte so the attach test needs no image encoder.
+fn tiny_png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+        0x03, 0x08, 0x02, 0x00, 0x00, 0x00, 0x3b, 0x96, 0x39, 0x91, 0x00, 0x00, 0x00, 0x0e, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0x8f,
+        0x04, 0x18, 0x70, 0x72, 0x00, 0xbb, 0x87, 0x23, 0xdd, 0x93, 0xf9, 0xe4, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82,
+    ]
+}
+
 #[test]
 fn inserting_a_picture_only_inserts_it() {
     let mut s = session();
     let dir = std::env::temp_dir().join(format!("cadcraft-iat-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("plan.png");
-    std::fs::write(&path, plan_png()).expect("write the picture");
+    std::fs::write(&path, tiny_png()).expect("write the picture");
     let p = path.to_string_lossy().to_string();
     let v = s.execute("imageattach", &json!({ "path": p, "width": 6000.0 })).expect("imageattach");
-    assert_eq!(v["pixels"], json!([400, 300]));
+    assert_eq!(v["pixels"], json!([4, 3]));
     let h = v["handle"].as_str().expect("a handle").to_string();
 
     // The picture is in the drawing, and nothing was recognised or drawn: tracing is the next
@@ -181,21 +132,19 @@ fn inserting_a_picture_only_inserts_it() {
     assert_eq!(store.iter().count(), 1, "no walls were drawn");
     let plan = s.state().expect("a document").plan.clone();
     assert!(plan.plan.is_none(), "no plan was made");
-    assert_eq!(plan.last_image.as_deref(), Some(p.as_str()));
     let _ = std::fs::remove_file(&path);
 }
 
+/// Only a PNG or JPEG can be attached: the size comes from the header, so the bytes are named.
 #[test]
-fn tracing_uses_the_picture_that_was_inserted() {
+fn only_a_png_or_jpeg_can_be_attached() {
     let mut s = session();
-    let dir = std::env::temp_dir().join(format!("cadcraft-trace-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("cadcraft-iat-bad-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("plan.png");
-    std::fs::write(&path, plan_png()).expect("write the picture");
-    s.execute("imageattach", &json!({ "path": path.to_string_lossy(), "width": 10000.0 })).expect("imageattach");
-    // No path: the trace uses the picture just inserted.
-    let v = s.execute("plan.import", &json!({ "mmPerPixel": 25.0 })).expect("plan.import");
-    assert!(v["plan"]["counts"]["walls"].as_u64().unwrap_or(0) >= 4, "{v}");
+    let path = dir.join("notes.txt");
+    std::fs::write(&path, b"not a picture").expect("write the file");
+    let e = s.execute("imageattach", &json!({ "path": path.to_string_lossy() })).expect_err("a text file is not a picture");
+    assert!(e.to_string().contains("PNG"), "{e}");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -225,48 +174,4 @@ fn room_detection_labels_the_space_and_a_name_sticks() {
     s.execute("plan.edit", &json!({"commands": format!("{id} name 客厅")})).expect("name");
     let again = s.execute("plan.spaces", &json!({})).expect("spaces again");
     assert_eq!(again["spaces"][0]["name"], "客厅", "the name survives a re-detect");
-}
-
-/// The reason a desktop may word itself rides after a marker in the error text, so a script that
-/// prints the error does not show it: `strip_detail` is what the CLI, MCP and the control channel
-/// use. The sentence before it keeps naming the settings to change.
-#[test]
-fn a_failed_import_explains_why_and_marks_the_reason_for_a_front_end() {
-    let mut s = session();
-    // A blank picture has no ink at all, so nothing can be recognised.
-    let w = 120u32;
-    let img = image::GrayImage::from_pixel(w, 120, image::Luma([255u8]));
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageLuma8(img).write_to(&mut out, image::ImageFormat::Png).expect("encode");
-    let data = cadcraft_engine::cmd::file::base64_encode(out.get_ref());
-    let e = s.execute("plan.import", &json!({"data": data})).expect_err("no walls in a blank picture");
-    let text = e.to_string();
-    let body = cadcraft_engine::strip_detail(&text);
-    assert!(body.starts_with("invalid parameters for `plan.import`: no walls were recognised in this picture"), "{text}");
-    let detail = text.split_once(cadcraft_engine::cmd::plan::ERROR_DETAIL).map(|(_, d)| d).expect("a marker and a reason");
-    let v: serde_json::Value = serde_json::from_str(detail).expect("the reason is JSON");
-    assert_eq!(v["kind"], json!("noWalls"));
-    assert!(v["minRun"].as_u64().is_some_and(|n| n > 0), "{v}");
-    assert!(!body.contains(cadcraft_engine::cmd::plan::ERROR_DETAIL), "the sentence alone is clean");
-}
-
-/// A picture that cannot be decoded says so, and the reason is marked the same way.
-#[test]
-fn an_unreadable_picture_says_so() {
-    let mut s = session();
-    let data = cadcraft_engine::cmd::file::base64_encode(b"not an image");
-    let e = s.execute("plan.import", &json!({"data": data})).expect_err("garbage is not a picture");
-    let text = e.to_string();
-    let body = cadcraft_engine::strip_detail(&text);
-    assert!(body.contains("cannot read the image"), "{text}");
-    let detail = text.split_once(cadcraft_engine::cmd::plan::ERROR_DETAIL).map(|(_, d)| d).expect("a reason");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(detail).expect("JSON")["kind"], json!("unreadable"));
-}
-
-/// The engine's own text, when a command fails for a reason no front end knows, has no marker.
-#[test]
-fn an_ordinary_failure_carries_no_marker() {
-    let mut s = session();
-    let e = s.execute("line", &json!({"points": [[0, 0]]})).expect_err("one point is not a line");
-    assert!(!e.to_string().contains(cadcraft_engine::cmd::plan::ERROR_DETAIL), "{e}");
 }

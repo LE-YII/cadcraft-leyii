@@ -1,4 +1,4 @@
-# 参数化建筑平面：图片 → 参数 → 建筑图
+# 参数化建筑平面：参数 → 建筑图
 
 > 状态：实现中。本文描述 CADCraft 的「语义建筑层」（parametric building layer），
 > 与既有 DXF/DWG 实体模型并存：墙、门窗、轴线、空间是参数对象，绘图文件里是
@@ -6,21 +6,21 @@
 
 ## 为什么分两层
 
-光栅图片里只有像素，没有“墙”。直接把像素拟合成线段，只能得到双线，软件依旧不知道
-那是墙。因此流程拆成两段：
+平面图里只有线条，没有“墙”。把线条拟合成双线，软件依旧不知道那是墙。因此流程
+拆成两段：
 
 ```text
-PNG/JPG ──① 识别──▶ BuildingPlan（轴线/墙/门窗/空间，带 ID 与参数）
-                              │
-                              └──② 求解──▶ 普通 CAD 实体（LINE/ARC/TEXT/…）
+BuildingPlan（轴线/墙/门窗/空间，带 ID 与参数）
+        │
+        └──求解──▶ 普通 CAD 实体（LINE/ARC/TEXT/…）
 ```
 
-- **①图片转参数**：本地几何识别给出初稿（正交墙线、配对墙厚、轴线、比例尺），
-  难判断的部分（异形、遮挡、房间用途）交给 agent：agent 看带网格和编号的截图，
-  用 `plan.edit` 高层指令修正参数。
-- **②参数转绘图**：墙体求解器把轴线 + 厚度 + 对齐方式展开成两侧墙面，门窗按
-  沿墙距离切掉墙面线段并补门扇/窗线；轴线单独成层。门窗覆盖处的墙线自动消失，
-  不需要手工修剪。
+- **参数**：轴线、墙体、门窗、空间都是有 ID 的对象，改动只落在参数上。人可以
+  在命令行按 ID 改，也可以交给 agent：agent 看带网格和编号的截图，用
+  `plan.edit` 高层指令修正参数。
+- **求解**：墙体求解器把轴线 + 厚度 + 对齐方式展开成两侧墙面，门窗按沿墙距离
+  切掉墙面线段并补门扇/窗线；轴线单独成层。门窗覆盖处的墙线自动消失，不需要
+  手工修剪。
 
 参数与生成实体分离，带来三个能力：改参数即可重画（改墙厚、移门）；空间可以被
 agent 按 ID 读取；保存为私有 `.cfplan`（JSON）不依赖 DXF 里的代理对象。
@@ -91,19 +91,22 @@ W9 reset                  # 恢复默认
 解析器（`edit.rs`）把每条指令翻译成对 `BuildingPlan` 的确定性修改，返回
 `{applied, rejected}`；拒绝项带原因和对象 ID，agent 可以据此重试。
 
-## 识别（图片转参数初稿）
+## 从一个空平面开始
 
-`raster.rs` 的本地管线，不依赖外部服务：
+图片自动识别已移除：光栅图上的线条与“墙”之间差得太多，误判比手工输入更费时间。
+现在平面从空开始，由命令或 agent 按尺寸写入：
 
-1. 解码 PNG/JPEG，灰度化，按长边缩放到 ≤ 2400 px，Otsu 阈值二值化。
-2. 行/列扫描提取长暗线段（默认 ≥ 40 px），合并相邻行/列的同向线段。
-3. 近似平行且间距在墙厚范围（默认 80–400 mm，按比例尺换算）的线段配对，得到
-   墙中心线与厚度。
-4. 共线中心线合并成轴线；交叉处打断，生成轴线网。
-5. 正交化：与水平/垂直夹角 ≤ 3° 的线吸附到正交；其余保留并在报告中列出。
+```text
+plan.new
+W1 add 0,0 6000,0 200          # 墙：起点、终点、厚度（mm）
+O1 add W1 door 3000 900        # 在 W1 上离起点 3000 处开 900 宽的门
+O1 add W1 window 1200 1500     # 同一面墙上的窗
+plan.spaces                    # 找房间
+S1 name 客厅
+plan.build                     # 生成实体
+```
 
-输出 `ImportReport`（识别到的墙数、轴线数、被丢弃的斜线数、建议比例尺）。图片
-里的文字、家具、填充不参与识别，避免误判。
+插入的图片（`IMAGEATTACH`）仍可作为描图参照放在图里，但程序不读它。
 
 ## 与 Agent 的接口
 
@@ -112,7 +115,6 @@ W9 reset                  # 恢复默认
 | 命令 | 作用 |
 |---|---|
 | `plan.new` | 新建空参数平面 |
-| `plan.import {path, mmPerPixel?, minWallLen?}` | 图片识别初稿，返回统计与初稿 |
 | `plan.inspect {detail?}` | 读全部参数对象（ID、几何、参数、空间） |
 | `plan.view {width?, grid?, labels?}` | 生成带网格/编号的 PNG 截图，供 agent 看 |
 | `plan.edit {commands}` | 执行高层编辑指令 |
@@ -129,7 +131,7 @@ MCP 工具同名转发；`plan.view` 直接返回图像内容块。agent 的循�
 
 | 层 | crate | 内容 |
 |---|---|---|
-| L2 | `cadcraft-plan` | 模型、墙体求解、识别、空间、DSL、私有格式、标注视图 |
+| L2 | `cadcraft-plan` | 模型、墙体求解、空间、DSL、私有格式、标注视图 |
 | L4 | `cadcraft-engine` | `cmd/plan.rs` 命令，参数平面随文档保存 |
 | L5 | `cadcraft-mcp` | 工具定义与转发 |
 | L5 | `cadcraft-agent` | OpenAI 兼容端点的工具调用循环，宿主可复用 |
@@ -146,9 +148,6 @@ MCP 工具同名转发；`plan.view` 直接返回图像内容块。agent 的循�
 ## CLI 用法
 
 ```bash
-# 图片 → 参数（比例尺 25 mm/px），同时导出初稿截图与 DXF
-cadcraft-cli plan import floor.png --mm-per-pixel 25     --plan plan.cfplan --view draft.png --drawing plan.dxf
-
 # 按对象 ID 精调（可重复 -c，或用 --script 读文件）
 cadcraft-cli plan edit plan.cfplan     -c "O1 add W1 window 2400 1500"     -c "O2 add W3 door 900 900"     -c "S1 name 客厅"     --output plan.cfplan
 
@@ -164,18 +163,13 @@ cadcraft-cli plan build plan.cfplan -o plan.dxf
 set CADCRAFT_AGENT_ENDPOINT=https://your-gateway/v1/chat/completions
 set CADCRAFT_AGENT_MODEL=your-model
 set CADCRAFT_AGENT_KEY=...
-cadcraft-cli agent --image floor.png --mm-per-pixel 25     --plan plan.cfplan --view final.png --drawing plan.dxf --verbose
-
-# 无模型时跑确定性部分（识别 + 房间 + 出图）
-cadcraft-cli agent --image floor.png --draft-only --drawing plan.dxf
+cadcraft-cli agent --task "布置一套 90 平米住宅的墙体和门窗"     --plan plan.cfplan --view final.png --drawing plan.dxf --verbose
 ```
 
 ## 实现要点（与本文前面描述的对应）
 
 - 墙体端部连接：`plan/src/network.rs` 把每段墙端延伸到相邻墙中心线的交点，
-  这样从图上识别出的“十字相交”墙在出图时是干净的墙角，房间也能闭合。
-- 识别断口：`plan/src/import.rs` 在行/列游程上桥接 ≤4 px 的断点（扫描噪点），
-  真正的大门洞（≥1 m）不会被桥接。
+  这样“十字相交”的墙在出图时是干净的墙角，房间也能闭合。
 - 墙体求解：`plan/src/build.rs` 用相邻偏移线求交做斜接，门窗按弧长切段，
   门画门扇 + 开启弧，窗画窗台线 + 中梃。
 - 空间标注：`plan/src/view.rs` 在房间内用“离墙最远点”网格搜索放置文字，
@@ -185,8 +179,7 @@ cadcraft-cli agent --image floor.png --draft-only --drawing plan.dxf
 
 ## 边界
 
-- 本地识别只处理正交墙；斜墙、弧墙由 agent 用 DSL 添加。
-- 不识别图框、标注、家具、填充图案。
-- 空间识别依赖墙体闭合；缺口大于膨胀半径时需要 agent 补墙。
+- 斜墙、弧墙用 DSL 直接写路径点。
+- 空间识别依赖墙体闭合；缺口大于膨胀半径时需要补墙。
 - 参数与实体是两份数据，`plan.build` 是单向的（参数 → 实体）；实体上的手工修改
   不回写参数。
