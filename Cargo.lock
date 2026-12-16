@@ -965,6 +965,7 @@ dependencies = [
  "craft-behavior",
  "craft-control",
  "craft-host",
+ "craft-i18n",
  "craft-image-codecs",
  "craft-keymap",
  "craft-theme",
@@ -2037,7 +2038,6 @@ dependencies = [
 [[package]]
 name = "craft-ui-panels"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
 dependencies = [
  "craft-behavior",
  "craft-host",

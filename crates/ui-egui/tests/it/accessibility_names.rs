@@ -123,3 +123,76 @@ fn accesskit_root_carries_the_interface_language() {
     assert_eq!(h.state().language(), "de");
     assert_eq!(h.root().accesskit_node().data().language(), Some("de"), "the root node carries the shown language");
 }
+
+#[test]
+fn plot_style_editor_windows_selection_and_batch_save() {
+    use cadcraft_engine::cmd::plotstyle_folder::{PlotStyleStore, set_plot_style_store};
+    set_plot_style_store(PlotStyleStore::memory());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("stylesmanager", json!({"action":"new","name":"multi.ctb"})).unwrap();
+    app.run("pagesetup", json!({"layout":"Model","plotStyleTable":"multi.ctb"})).unwrap();
+    app.ui.dialog = Some("stylesmanager".into());
+    let mut h = harness(app);
+    h.run_steps(5);
+    h.get_by_label("Color 2").click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::A);
+    h.run();
+    assert!(h.query_by_label("255 selected").is_some());
+    h.key_press(egui::Key::Home);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
+    h.run();
+    assert!(h.query_by_label("2 selected").is_some());
+    for (n, m, total) in [
+        (2, egui::Modifiers::NONE, 1),
+        (7, egui::Modifiers::SHIFT, 6),
+        (4, egui::Modifiers::CTRL, 5),
+        (8, egui::Modifiers::CTRL | egui::Modifiers::SHIFT, 7),
+    ] {
+        h.get_by_label(&format!("Color {n}")).click_modifiers(m);
+        h.run();
+        assert!(h.query_by_label(&format!("{total} selected")).is_some(), "row {n}");
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Lineweight").click();
+    h.run();
+    h.get_by_label("0.400 mm").click_accesskit();
+    h.run();
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Lineweight").value().as_deref(), Some("0.400 mm"));
+    h.get_by_label("Save and close").click();
+    h.run();
+    assert!(h.state().ui.dialog.is_none(), "{:?}", h.state().ui.dialog);
+    let table = cadcraft_doc::plot_style_table(h.state().session.doc().unwrap(), "multi.ctb").unwrap();
+    for (i, s) in table.styles.iter().enumerate() {
+        assert_eq!(
+            s.lineweight,
+            (1..8).contains(&i).then_some(40),
+            "row {i} selected {:?}",
+            table.styles.iter().enumerate().filter(|(_, a)| a.lineweight.is_some()).map(|(i, _)| i).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn plot_area_keeps_window_and_footer_still() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("plot".into());
+    let mut h = harness(app);
+    h.run_steps(6);
+    let geometry = |h: &Harness<'_, CadApp>| {
+        [
+            h.get_by_role_and_label(Role::Window, "Plot").rect(),
+            h.get_by_role_and_label(Role::Button, "OK").rect(),
+            h.get_by_role_and_label(Role::ComboBox, "Plot area").rect(),
+        ]
+    };
+    let before = geometry(&h);
+    for choice in ["Window", "Extents"] {
+        h.get_by_role_and_label(Role::ComboBox, "Plot area").click();
+        h.run();
+        h.query_all_by_role_and_label(Role::Button, choice).find(|n| n.rect().top() > 100.).unwrap().click();
+        h.run_steps(6);
+        assert_eq!(h.query_by_label("First corner").is_some(), choice == "Window");
+        assert_eq!(before, geometry(&h));
+    }
+}

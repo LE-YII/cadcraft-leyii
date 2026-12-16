@@ -53,6 +53,13 @@ fn command_line_menu() {
     assert!(find(&g, "Recent Commands/LINE").is_some());
     assert!(find(&g, "Dynamic Input").is_some() && find(&g, "Command History").is_some());
     assert!(find(&g, "Copy History").is_some_and(|(_, e)| e));
+    app.cmd.buffer = "CI".into();
+    choose(&mut app, &g, "Dock Command Line at Bottom");
+    assert!(app.ui.command_line_docked);
+    let docked = sm::command_line_entries(&app);
+    choose(&mut app, &docked, "Float Command Line");
+    assert!(!app.ui.command_line_docked);
+    assert_eq!(app.cmd.buffer, "CI");
     choose(&mut app, &g, "Lines of Command History/5");
     assert_eq!(app.ui.history_lines, 5);
     choose(&mut app, &g, "Recent Commands/LINE");

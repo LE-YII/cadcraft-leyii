@@ -1,5 +1,9 @@
-//! The floating command line: history, the active prompt with clickable keywords, typed input
+//! The floating or docked command line: history, the active prompt with clickable keywords, typed input
 //! (keyboard focus stays on the drawing — typing anywhere goes here) and AutoComplete.
+
+mod placement;
+pub use placement::show;
+pub(crate) use placement::{reserve, show_docked};
 
 use std::collections::HashSet;
 
@@ -27,6 +31,7 @@ pub struct CmdLine {
     pub expanded: bool,
     /// Dragging the history's top edge: (pointer y, line count) when the drag started.
     resize_from: Option<(f32, usize)>,
+    placement: placement::Placement,
     /// The Dynamic Input options menu at the cursor (Down Arrow at a prompt with keywords).
     pub options: Option<crate::dyninput::OptionsMenu>,
     /// The text whose second Dynamic Input value Tab locked; the lock holds while it is unchanged.
@@ -657,34 +662,47 @@ pub fn submit(app: &mut CadApp) {
 }
 
 fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
+    if let Some(panel) = placement::dock(app) {
+        return ((panel.height() - placement::BAR - 8.) / LINE_H).round().clamp(0., MAX_LINES as f32) as usize;
+    }
     let available = ((bar.top() - canvas.top() - 8.0).max(0.0) / LINE_H) as usize;
     app.ui.history_lines.min(MAX_LINES).min(available)
 }
 
-/// Draw the floating command bar and its history over the bottom-centre of `canvas`; the bar is 48 % of the canvas width, clamped to 360–760 points and never wider than the canvas minus 8 points.
-pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+/// The two placements share the prompt, keyword hit targets, input, IME and history.
+fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
     let t = Tokens::get();
-    let w = (canvas.width() * 0.48).clamp(360.0, 760.0).min((canvas.width() - 8.0).max(0.0));
-    let h = 24.0;
-    let bar = Rect::from_min_size(pos2(canvas.center().x - w / 2.0, canvas.bottom() - h - 10.0), vec2(w, h));
+    let h = bar.height();
+    let docked = placement::dock(app).is_some();
     let p = ui.painter_at(canvas);
-    history(app, ui, canvas, bar);
-    // History lines above the bar (the expanded window replaces them).
-    let n = if app.cmd.expanded { 0 } else { visible_lines(app, canvas, bar) };
-    let lines: Vec<String> = app.session.log.iter().rev().take(n).rev().cloned().collect();
-    if !lines.is_empty() {
-        let lh = 16.0;
-        let hr = Rect::from_min_size(pos2(bar.left(), bar.top() - lh * lines.len() as f32 - 4.0), vec2(w, lh * lines.len() as f32 + 2.0));
-        p.rect_filled(hr, 3.0, t.cmd_history);
-        for (i, l) in lines.iter().enumerate() {
-            p.text(pos2(hr.left() + 8.0, hr.top() + 1.0 + lh * i as f32), egui::Align2::LEFT_TOP, l, crate::theme::small(), t.text_dim);
+    let z = history(app, ui, canvas, bar);
+    if let Some(hr) = z.lines {
+        let count = visible_lines(app, canvas, bar).min(app.session.log.len());
+        let bg = if docked { t.panel } else { t.cmd_history };
+        p.rect_filled(hr, if docked { 0. } else { 3. }, bg);
+        let log = p.with_clip_rect(hr.intersect(p.clip_rect()));
+        let top = hr.bottom() - LINE_H * count as f32 - 1.;
+        for (i, l) in app.session.log.iter().rev().take(count).rev().enumerate() {
+            log.text(
+                pos2(hr.left() + 8., top + LINE_H * i as f32),
+                egui::Align2::LEFT_TOP,
+                history_text(l),
+                crate::theme::small(),
+                if docked { t.text } else { t.text_dim },
+            );
         }
     }
-    p.rect_filled(bar, 3.0, t.cmd_bg);
-    p.rect_stroke(bar, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
-    // Prompt glyph.
-    p.text(pos2(bar.left() + 8.0, bar.center().y), egui::Align2::LEFT_CENTER, ">_", crate::theme::mono(), t.text_dim);
-    let mut x = bar.left() + 30.0;
+    let radius = if docked { 0. } else { 3. };
+    p.rect_filled(bar, radius, t.cmd_bg);
+    p.rect_stroke(bar, radius, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
+    placement::controls(app, ui, bar);
+    let pad = if docked { 8. } else { 18. };
+    p.text(pos2(bar.left() + pad, bar.center().y), egui::Align2::LEFT_CENTER, ">_", crate::theme::mono(), t.text_dim);
+    let mut x = bar.left() + pad + 22.;
+    let overlay = p.clone();
+    let mut text_area = bar;
+    text_area.max.x = z.chevron.left();
+    let p = p.with_clip_rect(text_area.intersect(p.clip_rect()));
     let prompt = app.session.current_prompt();
     let font = crate::theme::body();
     match &prompt {
@@ -715,7 +733,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
                 for (i, k) in kws.iter().enumerate() {
                     let g = p.layout_no_wrap(k.clone(), font.clone(), t.cmd_keyword);
                     let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(g.size().x, h - 6.0));
-                    let resp = ui.interact(r, ui.scope_id().with(("kw", i)), Sense::click());
+                    let resp = ui.interact(r.intersect(text_area), ui.scope_id().with(("kw", i)), Sense::click());
                     if resp.hovered() {
                         p.rect_filled(r, 2.0, t.cmd_keyword_hover);
                     }
@@ -784,6 +802,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     // Where the IME's composition window follows: the whole command line and the caret in it.
     let caret = Rect::from_min_size(pos2(caret_x + 1.0, bar.top() + 5.0), vec2(1.0, h - 10.0));
     app.cmd.ime_rect = Some((bar, caret));
+    let p = overlay;
     // History chevron.
     crate::icons::paint(
         &p,
@@ -797,10 +816,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
         if !sug.is_empty() {
             let rh = 20.0;
             let lr = Rect::from_min_size(
-                pos2(
-                    bar.left() + 24.0,
-                    bar.top() - 6.0 - rh * sug.len() as f32 - (if lines.is_empty() { 0.0 } else { 16.0 * lines.len() as f32 + 6.0 }),
-                ),
+                pos2(bar.left() + 24.0, z.lines.map_or(bar.top(), |r| r.top() - 2.) - 6.0 - rh * sug.len() as f32),
                 vec2((bar.width() - 24.0).max(0.0), rh * sug.len() as f32),
             );
             p.rect_filled(lr, 3.0, t.list_bg);
@@ -844,7 +860,14 @@ struct Zones {
 }
 
 fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
-    let n = if app.cmd.expanded { 0 } else { visible_lines(app, canvas, bar).min(app.session.log.len()) };
+    let count = visible_lines(app, canvas, bar);
+    let n = if app.cmd.expanded {
+        0
+    } else if placement::dock(app).is_some() {
+        count
+    } else {
+        count.min(app.session.log.len())
+    };
     let lines =
         (n > 0).then(|| Rect::from_min_size(pos2(bar.left(), bar.top() - LINE_H * n as f32 - 4.0), vec2(bar.width(), LINE_H * n as f32 + 2.0)));
     let window = app.cmd.expanded.then(|| {
@@ -854,8 +877,14 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
         Rect::from_min_size(pos2(bar.left(), bar.top() - h - 4.0), vec2(bar.width(), h + 2.0))
     });
     let top = window.or(lines).map_or(bar.top(), |r| r.top());
-    let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
-    let mut all = bar.union(grip);
+    let grip = match placement::dock(app) {
+        Some(panel) => Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + 7.)),
+        None => Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0)),
+    };
+    let mut all = bar.union(grip).union(window.unwrap_or(Rect::NOTHING));
+    if let Some(panel) = placement::dock(app) {
+        all = all.union(panel);
+    }
     if !app.session.prompting() {
         let k = suggestions_in(&app.session, &app.cmd.buffer).len();
         if k > 0 {
@@ -870,7 +899,7 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
 /// off the drawing (the keywords and AutoComplete rows sit on top of it). Clicking the history
 /// lines or the chevron opens/closes the history window (`ui.toggle.history`, also F2); dragging
 /// the top edge sets how many lines show (`ui.cmdline.lines`).
-fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
+fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) -> Zones {
     let z = zones(app, canvas, bar);
     let resp = ui.interact(z.all, ui.scope_id().with("cmdline"), Sense::click_and_drag());
     let at = resp.hover_pos().or(resp.interact_pointer_pos());
@@ -881,16 +910,24 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
     } else if at.is_some_and(on_toggle) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if resp.drag_started()
+    let mut origin = None;
+    if resp.drag_started_by(egui::PointerButton::Primary)
         && let Some(o) = ui.input(|i| i.pointer.press_origin())
-        && on_grip(o)
     {
-        app.cmd.resize_from = Some((o.y, visible_lines(app, canvas, bar)));
+        if on_grip(o) {
+            app.cmd.resize_from = Some((o.y, visible_lines(app, canvas, bar)));
+        } else if (bar.contains(o) && !z.chevron.contains(o)) || z.lines.is_some_and(|r| r.contains(o)) {
+            origin = Some(o);
+        }
+    }
+    if app.cmd.resize_from.is_none() {
+        placement::move_bar(app, ui, bar, &resp, origin);
     }
     if let Some((y0, n0)) = app.cmd.resize_from {
         if let (true, Some(p)) = (resp.dragged(), resp.interact_pointer_pos()) {
             let n = (n0 as f32 + (y0 - p.y) / LINE_H).round().clamp(0.0, MAX_LINES as f32) as usize;
             if n != app.ui.history_lines {
+                ui.ctx().request_repaint();
                 let _ = app.run("ui.cmdline.lines", serde_json::json!({ "lines": n }));
             }
         } else {
@@ -901,8 +938,21 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
         let _ = app.run("ui.toggle.history", serde_json::json!({}));
     }
     crate::shortcut_menus::attach(app, &resp, crate::shortcut_menus::command_line_entries);
-    if let Some(r) = zones(app, canvas, bar).window {
+    let current = zones(app, canvas, bar);
+    if let Some(r) = current.window {
         history_window(app, ui, r);
+    }
+    current
+}
+
+/// Keep command names, filenames and the original log (including Copy History) intact.
+fn history_text(line: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(command) = line.strip_prefix("Command: ") {
+        return crate::i18n::format("Command: {command}", &[("command", command.into())]).into();
+    }
+    match line {
+        "*Cancel*" => crate::tl!("*Cancel*").into(),
+        _ => line.into(),
     }
 }
 
@@ -923,7 +973,7 @@ fn history_window(app: &CadApp, ui: &mut egui::Ui, r: Rect) {
             for l in log.get(rows).into_iter().flatten() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE_H), Sense::hover());
                 let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
-                p.text(pos2(row.left(), row.center().y), egui::Align2::LEFT_CENTER, l, crate::theme::small(), t.text_dim);
+                p.text(pos2(row.left(), row.center().y), egui::Align2::LEFT_CENTER, history_text(l), crate::theme::small(), t.text_dim);
             }
         },
     );

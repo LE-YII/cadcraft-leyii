@@ -114,3 +114,42 @@ fn print_opens_the_plot_dialog_but_json_plot_never_does() {
     assert!(app.ui.dialog.is_none());
     assert_eq!(picks.get(), 0);
 }
+
+#[test]
+fn chinese_plot_controls_use_localized_labels() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut app, _) = app();
+    app.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
+    menus::activate(&mut app, "plot");
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    for text in [
+        "打印",
+        "模型",
+        "无",
+        "纵向",
+        "横向",
+        "范围",
+        "布满图纸",
+        "居中打印",
+        "X 偏移 (mm)",
+        "Y 偏移 (mm)",
+        "打印比例",
+        "打印对象线宽",
+        "打印透明度",
+        "编辑...",
+    ] {
+        assert!(
+            h.query_all_by_label(text).next().is_some()
+                || h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some(text)),
+            "missing {text}: {h:?}"
+        );
+    }
+}

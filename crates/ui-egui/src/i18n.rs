@@ -464,6 +464,24 @@ fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
     })
 }
 
+/// Share ordinary labels with craft-ui. Its catalog format differs for messages and plurals.
+pub(crate) fn framework_chinese() -> std::sync::Arc<craft_i18n::I18n> {
+    static CACHE: OnceLock<std::sync::Arc<craft_i18n::I18n>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut rows = String::new();
+            for (&(context, source), &translation) in catalog("zh").expect("embedded Chinese catalog") {
+                if context.is_empty() && !source.contains(['\n', '\t']) && !translation.contains(['\n', '\t']) {
+                    rows.push_str(&format!("\t{}\t{}\n", source.replace('\\', "\\\\"), translation.replace('\\', "\\\\")));
+                }
+            }
+            let (translations, problems) = craft_i18n::I18n::from_owned([("zh".into(), String::new(), rows)], &["zh"]);
+            debug_assert!(problems.is_empty(), "{problems:?}");
+            std::sync::Arc::new(translations)
+        })
+        .clone()
+}
+
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {
     catalog(language).and_then(|c| c.get(&("", source))).copied().unwrap_or(source)
 }

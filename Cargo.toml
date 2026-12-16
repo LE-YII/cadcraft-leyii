@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 # Patched third-party crates under [patch.crates-io], not ours to lint or test.
-exclude = ["vendor/wgpu-hal"]
+exclude = ["vendor/wgpu-hal", "vendor/craft-ui-panels"]
 # default-members
 
 [workspace.package]
@@ -87,6 +87,7 @@ quick-xml = "0.42"
 craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-host = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+craft-i18n = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-keymap = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-theme = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 craft-window = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", features = ["ui"] }
@@ -136,6 +137,10 @@ opt-level = 3
 lto = "thin"
 codegen-units = 16
 debug = 0
+
+# Localized floating-window commands (see vendor/craft-ui-panels/CADCRAFT.md).
+[patch."https://github.com/storytold/craft-libs"]
+craft-ui-panels = { path = "vendor/craft-ui-panels" }
 
 # PDF backends for craft-pdf: pinned to the same reviewed craft-libs revision as craft-pdf itself
 # (Cargo ignores dependency-local patches).

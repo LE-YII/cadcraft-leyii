@@ -69,7 +69,7 @@ impl CadApp {
     /// wait (the caller then cancels the window close).
     pub fn request_quit(&mut self) -> bool {
         if self.file_providers.busy() {
-            self.set_status("Finish or cancel the pending file provider operation before quitting");
+            self.set_status(crate::i18n::tr(self.language(), "Finish or cancel the pending file provider operation before quitting"));
             return true;
         }
         if self.quit_confirmed || !self.session.docs.iter().any(|d| d.is_dirty()) {
@@ -94,7 +94,7 @@ impl CadApp {
         let Some(uid) = self.closing.as_ref().and_then(|c| c.asking) else { return };
         // Its Save dialog is open (macOS): Save again or Don't Save would race it.
         if choice != Choice::Cancel && self.pending_pick.as_ref().is_some_and(|p| p.for_close) {
-            self.set_status("Answer the Save dialog first.");
+            self.set_status(crate::i18n::tr(self.language(), "Answer the Save dialog first."));
             return;
         }
         let i = match (choice, self.doc_index(uid)) {
@@ -176,7 +176,7 @@ impl CadApp {
 
     fn begin_close(&mut self, uids: Vec<u64>) {
         if self.file_providers.busy() {
-            self.set_status("Finish or cancel the pending file provider operation before closing");
+            self.set_status(crate::i18n::tr(self.language(), "Finish or cancel the pending file provider operation before closing"));
             return;
         }
         if self.closing.is_some() {

@@ -169,6 +169,11 @@ Format
     Drawing Limits
     Rename...
 Tools
+    Toolbars
+        AutoCAD
+            Layers
+            Styles
+            Properties
     Spelling
     Draw Order
         Bring to Front

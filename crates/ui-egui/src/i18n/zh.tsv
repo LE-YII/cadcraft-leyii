@@ -118,6 +118,13 @@
 	Color Index	颜色索引
 	Color...	颜色...
 	Command History	命令行历史
+	Dock Command Line at Bottom	将命令行停靠到底部
+	Float Command Line	浮动命令行
+	Command: {command}	命令：{command}
+	*Cancel*	*取消*
+	Move Command Line	移动命令行
+	Close Command Line	关闭命令行
+	Command Line Options	命令行选项
 	Command Line	命令行
 	Command Line History Lines	命令行历史行数
 	Command Reference	命令参考
@@ -555,7 +562,7 @@
 	Keep an editable copy of this table in the drawing	在此图形中保留此表的编辑副本
 	Layout {name}: {table}	布局 {name}: {table}
 	Grayscale	灰度
-	Screening	网目调
+	Screening	淡显
 	Use object linetype	使用对象线型
 	Use object lineweight	使用对象线宽
 	Remove	移除
@@ -1627,3 +1634,487 @@ menu	View	视图
 	Show common tools	显示常用工具
 	Command unavailable	此命令尚不可用
 	{category} options	{category}设置
+	Float	浮动
+	Dock Panel	停靠面板
+	Move Panel To…	将面板移至…
+	Move Panel To	将面板移至
+	Move Group To…	将标签组移至…
+	Move Group Up	上移标签组
+	Move Group Down	下移标签组
+	Restore Frame	还原框架
+	Show in two columns	分两列显示
+	Show in one column	单列显示
+	Panel Menu	面板菜单
+	Close {name}	关闭{name}
+	Choose a workspace	选择工作空间
+	Workspace	工作空间
+	Pane options	窗格选项
+	Undock Panel	浮动面板
+	Undock Panel Group	浮动标签组
+	Close Panel Group	关闭标签组
+	Menu bar	菜单栏
+	Search menus	搜索菜单
+	No matching commands	没有匹配的命令
+	Commands	命令
+	Paper units	图纸单位
+	What one paper-space unit is on this layout	此布局中一个图纸空间单位对应的实际长度
+	Center the plotted model bounds on the printable area	将模型打印范围置于可打印区域中央
+	Model-space offset placement is not supported by SVG	SVG 不支持模型空间打印偏移
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	相对于可打印区域左下角的距离，取值范围为 −100000 至 100000 毫米
+	Offsets must be within ±100000 mm	偏移量必须在 ±100000 毫米以内
+	Plot scale	打印比例
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	按对象透明度打印（可通过 PLOTTRANSPARENCYOVERRIDE 替代此设置）
+	New...	新建...
+	Create a plot style table and use it here	新建打印样式表并在此使用
+	Edit...	编辑...
+	Edit this plot style table in the Plot Style Manager	在打印样式管理器中编辑此打印样式表
+	Number of copies	打印份数
+	Remember this plot style table for Model	将此打印样式表保存到模型空间
+	Looking for the system printers	正在查找系统打印机
+	Looking for the printer {device}...	正在查找打印机 {device}...
+	<style overrides>	<样式替代>
+	A dimension style with this name already exists.	此标注样式名已存在。
+	A segment is too small for the tile capture precision.	线段过小，无法按当前精度捕获单元。
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	自定义快捷键优先于系统快捷键，更改立即生效并自动保存。
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	本机启用 ArtCraft Launcher › 设置 › AI 智能体后，AI 应用可连接已打开的 CADCraft 窗口。启用前以无窗口模式运行。
+	AI apps work with the desktop app; the web version has no connection for them.	AI 应用可连接桌面版，网页版暂不支持。
+	Above	上方
+	Above text	文字上方
+	Add line family	添加线族
+	Aliases are saved in your CADCraft profile and survive restarts.	别名保存在 CADCraft 用户配置中，重启后仍有效。
+	All properties of {style}	{style} 的全部特性
+	All styles	所有样式
+	Alt enabled	启用换算单位
+	Alt format	换算单位格式
+	Alt precision	换算单位精度
+	Alt prefix	换算单位前缀
+	Alt prefix and suffix	换算单位前后缀
+	Alt round	换算单位舍入
+	Alt scale factor	换算单位比例因子
+	Alt suffix	换算单位后缀
+	Alt zero suppression	换算单位消零
+	Alternate Units	换算单位
+	Angle between	夹角
+	Angle format	角度格式
+	Angle precision	角度精度
+	Angular zero suppression	角度消零
+	Annotative	注释性
+	Arc length symbol	弧长符号
+	Architectural stacked	建筑堆叠
+	Architectural tick	建筑标记
+	Arrow 1	箭头 1
+	Arrow 2	箭头 2
+	Arrowheads	箭头样式
+	Arrows	箭头
+	At Ext Line 1	尺寸界线 1 处
+	At Ext Line 2	尺寸界线 2 处
+	At least	最小值
+	Back to CADCraft's shortcut	恢复 CADCraft 默认快捷键
+	Backwards	反向
+	Baseline spacing	基线间距
+	Before text	文字前
+	Below	下方
+	Best fit	最佳效果
+	Both	两者
+	Bottom	底部
+	Bottom center	底部居中
+	Box blank	空心方框
+	Box filled	实心方框
+	Capture square tile from drawing	从图形中捕获正方形单元
+	Center mark size	圆心标记大小
+	Check for updates when CADCraft starts	启动 CADCraft 时检查更新
+	Check the pattern name, spacing and dash values.	请检查图案名称、间距和虚线参数。
+	Closed blank	空心闭合
+	Closed filled	实心闭合
+	Column spacing	列间距
+	Columns	列数
+	Comma	逗号
+	Command Mode	命令模式
+	Compare	比较
+	Compare Dimension Styles	比较标注样式
+	Compare...	比较...
+	Constant	常量
+	Create New Dimension Style	创建新标注样式
+	Create a custom hatch pattern	创建自定义填充图案
+	Current dimension style: {style}	当前标注样式为 {style}
+	Dash	短划线
+	Dashed	虚线
+	Dashes	线段序列
+	Datum triangle	空心基准三角形
+	Datum triangle filled	实心基准三角形
+	Decimal degrees	十进制度数
+	Decimal separator	小数分隔符
+	Default Mode	默认模式
+	Default template	默认样板
+	Degrees Minutes Seconds	度分秒
+	Diagonal stacking	斜向堆叠
+	Dim line color	尺寸线颜色
+	Dim line ext	尺寸线超出量
+	Dim line forced	强制绘制尺寸线
+	Dim line linetype	尺寸线线型
+	Dim line lineweight	尺寸线线宽
+	Dim prefix	标注前缀
+	Dim roundoff	标注舍入
+	Dim scale linear	线性比例因子
+	Dim suffix	标注后缀
+	Dim units	标注单位
+	Dimension Style Manager	标注样式管理器
+	Discard Changes	放弃更改
+	Dot	实心点
+	Dot blank	空心点
+	Dot small	小圆点
+	ENTER	回车
+	Edit Mode	编辑模式
+	Edit Reference	编辑参照
+	Exactly	固定值
+	Ext line 1 linetype	尺寸界线 1 线型
+	Ext line 2 linetype	尺寸界线 2 线型
+	Ext line color	尺寸界线颜色
+	Ext line ext	尺寸界线超出量
+	Ext line fixed	固定尺寸界线
+	Ext line length	尺寸界线长度
+	Ext line lineweight	尺寸界线线宽
+	Ext line offset	尺寸界线偏移
+	Fill angle	填充角度
+	Fit	调整
+	Fraction format	分数格式
+	Fractional stacked	分数堆叠
+	Gradians	百分度
+	Hide dim line 1	隐藏尺寸线 1
+	Hide dim line 2	隐藏尺寸线 2
+	Hide ext line 1	隐藏尺寸界线 1
+	Hide ext line 2	隐藏尺寸界线 2
+	Horizontal stacking	水平堆叠
+	Import and replace	导入并替换
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	此处没有文件对话框，请将文件内容传给 ALIASEDIT 的 text 参数。
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	导入将替换现有的 {n} 个别名及尚未应用的更改。
+	Import…	导入…
+	Integral	积分符号
+	Invalid captured PAT definition	捕获的 PAT 定义无效
+	Items	项目数
+	JIS	日本工业标准 (JIS)
+	Jog angle	折弯角度
+	Justification	对正方式
+	Keep dim line with text	保留文字间的尺寸线
+	Keep my aliases	保留我的别名
+	Keyboard Shortcuts	键盘快捷键
+	Leader arrow	引线箭头
+	Leading	前导
+	Leave the default template empty to start from a blank drawing.	默认样板留空时从空白图形开始。
+	Level spacing	层间距
+	Levels	层数
+	Line space distance	行距
+	Line space factor	行距因子
+	Line space style	行距样式
+	Lines	线
+	Lines & Arrows	线和箭头
+	Longer click duration:	长按时长：
+	Lower tolerance	下偏差
+	Measurement	测量值
+	Middle	中间
+	Middle center	正中
+	Middle left	中左
+	Middle right	中右
+	Misc	其他
+	Missing captured PAT definition	缺少捕获的 PAT 定义
+	Modify Dimension Style: {style}	修改标注样式 {style}
+	Modify...	修改...
+	Move text, add leader	移动文字并添加引线
+	Move text, no leader	移动文字，不加引线
+	Multiline: edit it with Edit Attributes	多行属性请用“编辑属性”修改
+	Needs Ctrl, Alt or a function key	需要 Ctrl、Alt 或功能键
+	New Dimension Style: {style}	新建标注样式 {style}
+	New and the first drawing at startup use these units.	新建图形及启动时的首张图形使用这些单位。
+	No complete line segments in the selected tile.	所选单元中没有完整线段。
+	No objects selected and no command running:	未选择对象且无命令运行时：
+	Not stacked	不堆叠
+	Objects selected and no command running:	已选择对象且无命令运行时：
+	Obliquing	倾斜角
+	Open 30	开口 30°
+	Open arrow	开口箭头
+	Origin indicator	原点标记
+	Origin indicator 2	原点标记 2
+	Outside	外部
+	Over Ext Line 1	尺寸界线 1 上方
+	Over Ext Line 2	尺寸界线 2 上方
+	Override Current Style: {style}	替代当前样式 {style}
+	Override...	替代...
+	Overrides the dimension style. Right-click to use the style's value.	此值替代标注样式，右键可恢复样式值。
+	Pattern name	图案名称
+	Period	句点
+	Pick center	拾取中心
+	Pick two opposite corners for the tile	拾取单元的两个对角点
+	Pick two opposite corners to define the repeating tile	拾取两个对角点以定义重复单元
+	Prefix and suffix	前缀和后缀
+	Press the keys	请按下组合键
+	Preview of: {style}	预览 {style}
+	Preview of: {style} (overrides)	预览 {style}（含替代值）
+	Primary Units	主单位
+	Remove from Working Set	从工作集移除
+	Rename	重命名
+	Repeat last command	重复上一命令
+	Replaces the shortcut of {commands}	将替换 {commands} 的快捷键
+	Right angle	直角
+	Right-Click Customization	自定义右键
+	Right-Click Customization...	自定义右键...
+	Rotate items	旋转项目
+	Row elevation	行标高
+	Row spacing	行间距
+	Rows	行数
+	Run ALIASEDIT with the file's contents using its text parameter.	将文件内容传给 ALIASEDIT 的 text 参数。
+	Save Changes	保存更改
+	Save pattern	保存图案
+	Save to current style	保存到当前样式
+	Saving writes {file}	将写入 {file}
+	Select objects first	请先选择对象
+	Selected Objects Effect	选中对象效果
+	Selection Preview Effect	选择预览效果
+	Selection color	选择颜色
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	文字样式“{style}”设置了固定高度。将样式高度设为 0 即可使用标注文字高度。
+	Shortcut Menu	快捷菜单
+	Shortcut Menu: always enabled	快捷菜单始终启用
+	Shortcut Menu: enabled when command options are present	有命令选项时启用快捷菜单
+	Small	小
+	Some of these dimensions take their text height from a fixed-height text style.	部分标注使用了固定高度文字样式。
+	Space	空格
+	Spacing	间距
+	Start with	基础样式
+	Style	样式
+	Styles in use	使用中的样式
+	Suppress arrows	隐藏箭头
+	Symbols and Arrows	符号和箭头
+	Text alignment X	文字对齐点 X
+	Text alignment Y	文字对齐点 Y
+	Text and arrows	文字和箭头
+	Text inside	文字置于内部
+	Text inside align	内部文字对齐
+	Text movement	文字移动
+	Text offset	文字偏移
+	Text outside align	外部文字对齐
+	Text pos hor	文字水平位置
+	Text pos vert	文字垂直位置
+	Text position X	文字位置 X
+	Text position Y	文字位置 Y
+	Text rotation	文字旋转
+	Text vertical position	文字垂直位置
+	The attributes changed: the value was not applied.	属性已更改，未应用该值。
+	Thicken	加厚
+	Tick size	标记大小
+	Tolerance height	公差高度
+	Tolerance pos vert	公差垂直位置
+	Tolerance precision	公差精度
+	Tolerance zero suppression	公差消零
+	Tolerances	公差
+	Top	顶部
+	Top center	顶部居中
+	Trailing	后续
+	Turn on time-sensitive right-click	启用按时间区分的右键单击
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	关闭后不再主动提示更新，仍可通过“帮助 ▸ 检查更新…”手动检查。
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	关闭后，命令运行时的右键操作由“自定义右键”中的命令模式决定。
+	Unnamed	未命名
+	Upper tolerance	上偏差
+	Upside down	颠倒
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	用空格分隔各段，正数画线，负数留空，零表示点。
+	Use the style's value	使用样式值
+	Variable	变量
+	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	命令运行时，短按相当于回车，长按打开快捷菜单。
+	While a command runs:	命令运行时：
+	Windows desktop	Windows 桌面版
+	With	与
+	With no command running, a quick click repeats the last command or runs what was typed.	未运行命令时，短按会重复上一命令或执行已输入的内容。
+	Zero suppression	消零
+	milliseconds	毫秒
+	{count} differences	{count} 处差异
+	{n} in the working set	工作集中有 {n} 项
+	{n} more warnings; see the command line.	另有 {n} 条警告，请查看命令行。
+	{property}: that value can't be used here.	{property} 无法使用该值。
+	ATTEDIT: another command is still active.	ATTEDIT：另一条命令仍在运行。
+	The attributes changed while this dialog was open. Review them and apply again.	此对话框打开期间属性已更改，请核对后重新应用。
+	Attribute Editor	属性编辑器
+	invisible	不可见
+	Edit Attributes	编辑属性
+	Block name:	块名：
+	Tag: {tag}	标记：{tag}
+	Values typed at the command line work too	也可在命令行输入值
+	Save your work and restart CADCraft. Recovery copies are offered at the next start if needed.	请保存工作并重新启动 CADCraft。下次启动时可按需恢复副本。
+	Import PDF	导入 PDF
+	Page number	页码
+	Scale factor	比例因子
+	Password	密码
+	Import text as TEXT	将文字导入为 TEXT 对象
+	Import filled shapes as solid hatches	将填充形状导入为实体填充
+	Use the PDF's line widths	使用 PDF 线宽
+	Import failed: {error}	导入失败：{error}
+	Import Page	导入页面
+	The drawing this window was opened for is closed; nothing was imported.	此窗口对应的图形已关闭，未导入任何内容。
+	Type something to find	输入查找内容
+	Open cancelled: {file}	已取消打开 {file}
+	Open cancelled: {file} and {count} more	已取消打开 {file} 及其他 {count} 个文件
+	Sent {target} to {device} (job {job})	已将 {target} 发送到 {device}（任务 {job}）
+	Save As and Export will write DXF and DWG files as version {version}	另存为和导出将以 {version} 版本写入 DXF 和 DWG 文件
+	Reading the file	正在读取文件
+	Converting the DWG	正在转换 DWG
+	Reading the DXF	正在读取 DXF
+	Reading objects	正在读取对象
+	Putting the drawing together	正在组装图形
+	New plot style table	新建打印样式表
+	Color-dependent (.ctb): a style for each color	颜色相关（.ctb）：每种颜色对应一种样式
+	Named (.stb): styles that layers and objects name	命名样式（.stb）：图层和对象按名称引用样式
+	Start from	基于
+	No table: object properties	不使用样式表，沿用对象特性
+	Save in	保存位置
+	Plot styles folder: every drawing can use it	打印样式文件夹，所有图形均可使用
+	This drawing only	仅用于当前图形
+	Create	创建
+	Rename {name}	重命名 {name}
+	New name	新名称
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	仅重命名文件，图形中保存的样式表副本保留原名称。
+	This drawing's layouts that use the table follow the new name.	当前图形中引用此表的布局将改用新名称。
+	Delete {name}?	删除 {name}？
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	将从打印样式文件夹中删除此文件，无法撤销。图形中已有的副本仍可用于打印。
+	The table is removed from this drawing. Undo brings it back.	将从当前图形中移除此表，可撤销。
+	Plot Style Table Editor	打印样式表编辑器
+	drawing	图形
+	folder	文件夹
+	Delete...	删除...
+	Table view	表视图
+	Form view	表格视图
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	保存在打印样式文件夹中。布局选用后会将副本存入图形，文件的后续更改不会影响该副本。
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	打印时使用当前图形中的副本。打印样式文件夹中的同名文件单独列出。
+	Kept in this drawing only.	仅保存在当前图形中。
+	Model: {table}	模型：{table}
+	Use for Model	应用到模型
+	Plot styles folder:	打印样式文件夹：
+	Open folder	打开文件夹
+	There is no plot styles folder here: tables are kept in the drawing.	没有可用的打印样式文件夹，样式表将保存在图形中。
+	Skipped: {why}	已跳过：{why}
+	Add style	添加样式
+	Delete style	删除样式
+	Save and close	保存并关闭
+	The table changed outside the editor. Reopen it before saving.	样式表已在其他位置更改，请重新打开后再编辑。
+	Can't open the plot styles folder: {why}	无法打开打印样式文件夹：{why}
+	Save cancelled: {path} was not changed.	已取消保存，未更改 {path}。
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	已取消保存，图形已不再保存到 {path}。请重新保存以检查当前文件。
+	{name} changed on disk	磁盘上的 {name} 已更改
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	文件打开后已被其他程序或用户保存，覆盖将替换这些更改。
+	{name} could not be checked	无法检查 {name}
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	无法读取文件以确认他人是否保存过该文件（{reason}）。覆盖可能会替换他人的更改。
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	选择“另存为”可将图形写入新文件，并保留磁盘上的原文件。
+	Overwrite	覆盖
+	{count} more types	另有 {count} 种类型
+	Saving {name} will remove content	保存 {name} 将丢失部分内容
+	This format can't keep these objects yet: {objects}.	当前格式尚不支持以下对象：{objects}。
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	请另存为 DXF 2007 或更高版本以保留这些对象。
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	请另存为 DXF 2013 或更高版本以保留这些对象。
+	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	请另存为 DXF 2010 或更低版本以保留这些对象。
+	DXF keeps them. Use Save As to keep them in the drawing.	请另存为 DXF 以保留这些对象。
+	The current file is kept as {name} until the next save.	当前文件将作为 {name} 保留至下次保存。
+	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	当前文件可能不完整，将替换当前文件并保留原有的 {name}。
+	Backup copies are off, so the current file will be replaced.	备份已关闭，将替换当前文件。
+	Save Anyway	仍然保存
+	Source	来源
+	(select)	（选择）
+	Objects	对象
+	Base point	基点
+	Pick point	拾取点
+	No objects selected	未选择对象
+	Destination	目标
+	File name and path	文件名和路径
+	Write Block was opened on another drawing; open it again.	写块窗口对应另一张图形，请重新打开。
+	A file path is required.	请输入文件路径。
+	Select a block.	请选择块。
+	Invalid base X coordinate.	基点 X 坐标无效。
+	Invalid base Y coordinate.	基点 Y 坐标无效。
+	{objects} written to "{path}".	已将 {objects} 写入“{path}”。
+	Style / Color / Screening / Grayscale / Lineweight — double-click to edit	样式 / 颜色 / 淡显 / 灰度 / 线宽　双击编辑
+	Plot styles	打印样式
+	{n} selected	已选 {n} 项
+	Varies	多种值
+	Select a plot style	请选择打印样式
+	Use object color	使用对象颜色
+	Black	黑色
+	Custom color	自定义颜色
+	Line end	端点
+	Use object end style	使用对象端点样式
+	Butt	平头
+	Square	方形
+	Round	圆形
+	Diamond	菱形
+	Line join	连接
+	Use object join style	使用对象连接样式
+	Miter	尖角
+	Bevel	斜角
+	Fill	填充
+	Use object fill style	使用对象填充样式
+	Checkerboard	棋盘格
+	Crosshatch	交叉线
+	Diamonds	菱形图案
+	Horizontal bars	水平条纹
+	Slant left	左斜线
+	Slant right	右斜线
+	Square dots	方点
+	Vertical bars	垂直条纹
+	PDF files (PDF)	PDF 文件 (PDF)
+	Alias files (PGP)	别名文件 (PGP)
+	Graphics: the drawing area draws on the CPU, because the GPU refused it: {error}	图形显示：GPU 不可用，绘图区改用 CPU 渲染。{error}
+	Graphics: drawing with {renderer}, because {why}	图形显示：使用 {renderer} 渲染，原因是 {why}
+	Graphics error	图形显示错误
+	Autosave failed	自动保存失败
+	CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.	CADCraft 无法写入恢复副本，若程序现在停止运行，最近的更改将丢失。
+	Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.	请保存工作。自动保存将在 SAVETIME 指定的间隔后重试，保存目录见“选项”。
+	Finish or cancel the pending file provider operation before quitting	退出前请先完成或取消待处理的文件操作
+	Answer the Save dialog first.	请先处理保存对话框。
+	Finish or cancel the pending file provider operation before closing	关闭前请先完成或取消待处理的文件操作
+	Internal error	内部错误
+	Part of CADCraft failed, and the app kept running.	CADCraft 的部分功能发生错误，程序仍在运行。
+	Save your work and restart CADCraft.	请保存工作并重新启动 CADCraft。
+	CADCraft has to close	CADCraft 必须关闭
+	Part of CADCraft keeps failing, so it can't continue.	部分功能持续发生错误，程序无法继续运行。
+	Drawing Recovery offers them at the next start.	下次启动时可在“图形恢复”中找到这些副本。
+	Close CADCraft	关闭 CADCraft
+	No recent files from this provider	此文件服务中没有最近使用的文件
+	Recent files on this device	此设备上最近使用的文件
+	Choose where to save the DXF drawing	选择 DXF 图形保存位置
+	Drawing saved with file provider	已通过文件服务保存图形
+	File provider save failed; drawing remains unsaved	文件服务保存失败，图形尚未保存
+	The file dialog could not be shown.	无法显示文件对话框。
+	Linetype Manager	线型管理器
+	From File...	从文件加载...
+	Current	当前
+	Point Style	点样式
+	Set Size Relative to Screen	相对于屏幕设置大小
+	Set Size in Absolute Units	按绝对单位设置大小
+	Infer geometric constraints	推断几何约束
+	Show constraint bars	显示约束栏
+	Show dynamic constraints	显示动态约束
+	studio	示例样式
+	/path/to/output.dxf	/路径/图形.dxf
+	Block Attribute Manager	块属性管理器
+	Move Up	上移
+	Move Down	下移
+	Invisible	不可见
+	Apply changes to existing references	将更改应用到现有参照
+	Named Viewports	命名视口
+	CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.	CADCraft 每日构建版上次意外退出，已从可用的自动保存副本中恢复图形。
+	Object colours, linetypes and lineweights	使用对象的颜色、线型和线宽
+	Every colour prints black	所有颜色均打印为黑色
+	Every colour prints as the grey of its luminance	所有颜色均按亮度打印为灰度
+	Normal keeps object properties; Black, Screened 50% and Thick	普通样式保留对象特性，另有黑色、50% 淡显和加粗样式
+	Normal prints black; Screened 50% prints grey	普通样式打印为黑色，50% 淡显样式打印为灰色
+	Open Recent — file provider	最近打开的文件（文件服务）
+	Toolbars	工具栏
+	AutoCAD	AutoCAD
+	Layer toolbar	图层工具栏
+	Style toolbar	样式工具栏
+	Property toolbar	特性工具栏
+	Move quick toolbar	移动快捷工具栏
+	Move layer toolbar	移动图层工具栏
+	Move property toolbar	移动特性工具栏
+	Move style toolbar	移动样式工具栏
+	Above menu bar	停靠在菜单栏上方
+	Below menu bar	停靠在菜单栏与图纸标签之间
+	Dock left	停靠到左侧
+	Dock right	停靠到右侧
+	Dock bottom	停靠到底部
+	Float toolbar	浮动工具栏
+	Insert in this row	插入当前行或列

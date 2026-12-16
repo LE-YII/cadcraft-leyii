@@ -424,7 +424,7 @@ impl DockOperation {
 }
 
 fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
-    set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets)?;
+    set_visible(workspace, Panel::ToolSets, app.ui.show_toolsets && !app.ui.toolbars.has_toolsets())?;
     if !app.ui.show_palettes {
         set_visible(workspace, Panel::Layers, false)?;
         set_visible(workspace, Panel::Properties, false)?;
@@ -437,7 +437,15 @@ fn sync(workspace: &mut Workspace, app: &crate::CadApp) -> Result<(), String> {
 }
 
 fn publish_visibility(app: &mut crate::CadApp, workspace: &Workspace) {
-    app.ui.show_toolsets = workspace.layout().contains(&Panel::ToolSets);
+    if workspace.layout().contains(&Panel::ToolSets) {
+        app.ui.toolbars.remove_toolsets();
+        app.ui.show_toolsets = true;
+    } else if !app.ui.toolbars.has_toolsets() {
+        app.ui.show_toolsets = false;
+    }
+    if app.ui.show_toolsets {
+        app.ui.toolsets_collapsed = false;
+    }
     app.ui.show_palettes = workspace.layout().contains(&Panel::Layers) || workspace.layout().contains(&Panel::Properties);
 }
 
@@ -445,8 +453,19 @@ pub fn command(app: &mut crate::CadApp, reset: bool, params: &Value) -> Result<V
     let mut workspace = app.ui.docking.clone();
     if reset {
         workspace.replace(default_workspace());
+        app.ui.toolbars = Default::default();
+        app.ui.show_toolbar = true;
     } else {
         sync(&mut workspace, app)?;
+        if app.ui.toolbars.has_toolsets() && (params["panel"] == "toolSets" || params["target"] == "toolSets") {
+            if params["panel"] == "toolSets" && matches!(params["operation"].as_str(), Some("open" | "activate" | "close")) {
+                app.ui.show_toolsets = params["operation"] != "close";
+                app.ui.toolsets_collapsed = false;
+                app.ui.docking = workspace;
+                return Ok(json!({"docking":app.ui.docking}));
+            }
+            reveal_panel(&mut workspace, Panel::ToolSets)?;
+        }
         apply_command(&mut workspace, params)?;
         // An opened panel's floating window comes to the front, in its own OS window too.
         if matches!(params.get("operation").and_then(Value::as_str), Some("open" | "activate")) {
@@ -488,12 +507,13 @@ pub fn arrange_toolsets(app: &mut crate::CadApp, command: &str) -> Result<Value,
                 apply_action(&mut workspace, Action::resize_split(path, SplitSize::FixedFirst(height)))?;
             }
         }
-        "ui.toolsets.left" => {
-            let groups = dock_groups(workspace.layout(), DockEdge::Start);
+        "ui.toolsets.left" | "ui.toolsets.right" => {
+            let side = if command == "ui.toolsets.left" { DockEdge::Start } else { DockEdge::End };
+            let groups = dock_groups(workspace.layout(), side);
             let mut panels = groups.iter().flatten().flatten().copied();
             if !panels.clone().any(|p| p == panel) {
                 let action = panels.next().map_or_else(
-                    || Action::move_panel(panel, Target::new_dock(DockEdge::Start)),
+                    || Action::move_panel(panel, Target::new_dock(side)),
                     |p| Action::move_beside(panel, p, DockPlacement::group(false, None)),
                 );
                 apply_action(&mut workspace, action)?;
@@ -633,11 +653,9 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     // The specs leave the app while its panels borrow it, and come back with their revision.
     let specs = std::mem::take(&mut app.dock.specs);
     let raise = app.dock.raise.take();
-    // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a dock makes one, and
-    // neither the drawing nor the top and bottom edges take a drop. Floating title bars only move windows. Each
-    // closable tab has its close button.
+    // Keep the canvas protected, but let every palette use all four outer edges.
     let config =
-        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(false).tab_close_buttons(true);
+        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::ALL).title_bar_docks(true).tab_close_buttons(true);
     let (output, focused_windows) = {
         let mut panels = Panels { app: &mut *app, focused_windows: Vec::new() };
         let mut area = DockArea::new("Panels", Bind::given(shown), &specs, &mut panels, config);
@@ -648,6 +666,7 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
         (output, panels.focused_windows)
     };
     app.dock.specs = specs;
+    crate::toolbars::native_sources(app, ui.ctx(), &output.sources);
     // Keys typed in a floating panel's own OS window run the main window's shortcuts and command line; while one of that
     // window's widgets has the keyboard, only the keyboard zoom reads them. Files dropped on one open like files dropped
     // on the main window.

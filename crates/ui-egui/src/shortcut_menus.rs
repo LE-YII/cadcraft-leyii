@@ -66,6 +66,11 @@ pub fn command_line_entries(app: &CadApp) -> Vec<Vec<Entry>> {
     if !lines.is_empty() {
         groups.push(vec![Entry::Sub { label: "Lines of Command History".into(), children: lines }]);
     }
+    let placement = if app.ui.command_line_docked { "ui.cmdline.float" } else { "ui.cmdline.dock" };
+    if let Some(Entry::Item { label, .. }) = item(app, placement, None) {
+        // Placement is transparent to the command being typed.
+        push(&mut groups, run(&label, placement, json!({})).into_iter().collect());
+    }
     let mut edit = vec![action("Copy History", "cmdline:copy".into(), !app.session.log.is_empty())];
     edit.extend(item(app, "ui.cmdline.clear", None));
     groups.push(edit);

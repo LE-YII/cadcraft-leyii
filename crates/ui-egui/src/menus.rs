@@ -102,6 +102,9 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.animations.on", "On", &["View", "Accessibility", "Animation Effects", "On"], None),
     ("ui.animations.off", "Off", &["View", "Accessibility", "Animation Effects", "Off"], None),
     ("ui.animations", "Animation Effects", &[], None),
+    ("ui.toggle.layerbar", "Layer toolbar", &["Tools", "Toolbars", "AutoCAD", "Layers"], None),
+    ("ui.toggle.stylebar", "Style toolbar", &["Tools", "Toolbars", "AutoCAD", "Styles"], None),
+    ("ui.toggle.propertybar", "Property toolbar", &["Tools", "Toolbars", "AutoCAD", "Properties"], None),
     ("ui.toggle.toolbar", "Tool Bar", &["Window", "Tool Bar"], None),
     ("ui.toggle.filetabs", "File Tab", &["Window", "File Tab"], None),
     ("ui.toggle.statusbar", "Status Bar", &["Window", "Status Bar"], None),
@@ -138,6 +141,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.about", "About CADCraft", &["Help", "About CADCraft"], None),
     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
+    ("ui.cmdline.dock", "Dock Command Line at Bottom", &[], None),
+    ("ui.cmdline.float", "Float Command Line", &[], None),
     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
     ("ui.cmdline.clear", "Clear Command History", &[], None),
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
@@ -309,14 +314,24 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
     };
     let result = match id {
         "ui.toggle.toolsets" => {
-            if params.get("on").and_then(Value::as_bool) == Some(true) {
+            if !app.ui.toolbars.has_toolsets() && params.get("on").and_then(Value::as_bool) == Some(true) {
                 return Some(crate::docking::command(app, false, &json!({"operation":"open", "panel":"toolSets"})));
             }
             toggle(&mut app.ui.show_toolsets, params);
+            app.ui.toolsets_collapsed = false;
             Ok(Value::Null)
         }
         "ui.toggle.palettes" => {
             toggle(&mut app.ui.show_palettes, params);
+            Ok(Value::Null)
+        }
+        "ui.toggle.layerbar" | "ui.toggle.stylebar" | "ui.toggle.propertybar" => {
+            let slot = match id {
+                "ui.toggle.layerbar" => &mut app.ui.toolbars.layers,
+                "ui.toggle.stylebar" => &mut app.ui.toolbars.styles,
+                _ => &mut app.ui.toolbars.properties,
+            };
+            toggle(slot, params);
             Ok(Value::Null)
         }
         "ui.toggle.toolbar" => {
@@ -563,6 +578,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "ui.hidepalettes" => {
             app.ui.show_palettes = false;
             app.ui.show_toolsets = false;
+            app.ui.toolsets_collapsed = false;
             Ok(Value::Null)
         }
         "ui.resetpalettes" => {
@@ -587,6 +603,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "ui.start" => {
             app.ui.start_tab = true;
+            Ok(Value::Null)
+        }
+        "ui.cmdline.dock" | "ui.cmdline.float" => {
+            app.ui.command_line_docked = id == "ui.cmdline.dock";
+            app.ui.show_command_line = true;
             Ok(Value::Null)
         }
         // The expanded command history (AutoCAD's text window; TEXTSCR opens it).
@@ -828,8 +849,19 @@ pub(crate) fn shortcut_label(s: &str, mac: bool) -> String {
 }
 
 pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>) {
+    menu_entry(ui, e, clicked, None);
+}
+
+fn menu_entry(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>, bars: Option<&crate::toolbars::Layout>) {
     match e {
         Entry::Item { label, id, shortcut, enabled } => {
+            if let Some(mut on) = bars.and_then(|bars| bars.checked(id)) {
+                if ui.checkbox(&mut on, crate::i18n::t(label)).changed() {
+                    *clicked = Some(id.clone());
+                    ui.close();
+                }
+                return;
+            }
             let mut b = egui::Button::new(crate::i18n::t(label));
             if let Some(s) = shortcut {
                 b = b.shortcut_text(shortcut_label(s, ui.ctx().os().is_mac()));
@@ -842,7 +874,7 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
         Entry::Sub { label, children } => {
             ui.menu_button(crate::i18n::menu(label), |ui| {
                 for c in children {
-                    entry_ui(ui, c, clicked);
+                    menu_entry(ui, c, clicked, bars);
                 }
             });
         }
@@ -863,7 +895,8 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                 for ((menu, entries), title) in tree.iter().zip(&titles) {
                     egui::Popup::menu(title).show(|ui| {
                         if menu == "File" && app.file_providers.enabled() {
-                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
+                            let resource =
+                                ui.menu_button(crate::tl!("Open Recent — file provider"), |ui| app.file_providers.recent_ui(ui)).inner.flatten();
                             if let Some(resource) = resource
                                 && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
                             {
@@ -871,7 +904,7 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
                             }
                         }
                         for e in entries {
-                            entry_ui(ui, e, &mut clicked);
+                            menu_entry(ui, e, &mut clicked, Some(&app.ui.toolbars));
                         }
                     });
                 }
@@ -899,6 +932,10 @@ fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
 /// palette when it is open (typed XREF only opens it); other items clear pending command-line
 /// text and start their command interactively.
 pub fn activate(app: &mut CadApp, id: &str) {
+    if app.ui.toolbars.checked(id).is_some() {
+        let _ = app.run(id, json!({}));
+        return;
+    }
     if id == "ui.toggle.quickcalc" {
         run_transparent(app, id);
         return;

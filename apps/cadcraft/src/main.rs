@@ -748,7 +748,10 @@ fn main() -> eframe::Result {
             // it, so nothing after `run_native` can be relied on there.
             app.services.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, previous_unclean)));
             if previous_unclean {
-                app.set_status("CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.");
+                app.set_status(i18n::tr(
+                    app.language(),
+                    "CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.",
+                ));
             }
             // File dialogs are sheets on macOS: a modal loop inside the event handler crashes the
             // app when the dialog is resized (#1527).

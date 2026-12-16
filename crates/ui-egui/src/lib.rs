@@ -36,6 +36,7 @@ pub mod control;
 pub mod credits;
 pub mod dialogs;
 pub mod docking;
+pub mod toolbars;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
@@ -109,14 +110,20 @@ pub const RECENT_FILES: usize = 9;
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
     pub docking: docking::Workspace,
+    pub toolbars: toolbars::Layout,
 
     pub interface_language: i18n::Preference,
     pub show_toolsets: bool,
+    /// Only an explicit collapse leaves a strip; closing a panel frees the whole area.
+    pub toolsets_collapsed: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
     pub show_status_bar: bool,
     pub show_command_line: bool,
+    pub command_line_docked: bool,
+    /// Floating position as fractions of the travel available inside the drawing.
+    pub command_line_position: Option<[f32; 2]>,
     pub show_viewcube: bool,
     pub show_layer_list: bool,
     /// Keep the system cursor visible over the drawing area (a small crosshair at the centre of the
@@ -211,14 +218,18 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             docking: docking::default_workspace(),
+            toolbars: Default::default(),
 
             interface_language: i18n::Preference::default(),
             show_toolsets: true,
+            toolsets_collapsed: false,
             show_palettes: true,
             show_toolbar: true,
             show_file_tabs: true,
             show_status_bar: true,
             show_command_line: true,
+            command_line_docked: false,
+            command_line_position: None,
             show_viewcube: true,
             show_layer_list: false,
             system_cursor: false,
@@ -372,6 +383,7 @@ pub struct CadApp {
     restore_modifiers: Option<egui::Modifiers>,
     /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
     pub(crate) dock: docking::LiveDock,
+    pub(crate) bar_frame: toolbars::Frame,
     /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
     framework_host: std::sync::Arc<craft_host::Host>,
     /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
@@ -488,6 +500,7 @@ impl CadApp {
             fired_edits: Vec::new(),
             restore_modifiers: None,
             dock: docking::LiveDock::default(),
+            bar_frame: Default::default(),
             framework_host: framework::host(),
             framework_dialogs: craft_ui::dialog::DialogHost::default(),
             synthetic_injected: false,
@@ -630,7 +643,7 @@ impl CadApp {
             // thread could not start) or failed.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.pending_pick = None;
-                self.set_status("The file dialog could not be shown.");
+                self.set_status(crate::i18n::tr(self.language(), "The file dialog could not be shown."));
             }
             Ok(Some(path)) => {
                 if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
@@ -1379,7 +1392,7 @@ impl CadApp {
         }
     }
 
-    /// Draw one UI pass: title/toolbar, optional menu/status bar/file tabs, the standalone tool-set strip when a drawing is shown but Tool Sets is not docked, docking or the start page, and the floating overlays; record `frame_ms`. Runs on every pass, including one egui later discards.
+    /// Draw one UI pass: title/toolbar, optional menu/status bar/file tabs, the optional collapsed Tool Sets strip, docking or the start page, and the floating overlays; record `frame_ms`. Runs on every pass, including one egui later discards.
     fn draw(&mut self, ui: &mut egui::Ui) {
         let t0 = now_ms();
         if ui.ctx().current_pass_index() == 0 {
@@ -1389,18 +1402,22 @@ impl CadApp {
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
         self.follow_title_bar(ui.ctx());
-        chrome::title_and_toolbar(self, ui);
+        chrome::title(self, ui);
+        toolbars::begin(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }
         if self.ui.show_status_bar {
             chrome::status_bar(self, ui);
         }
+        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        cmdline::reserve(self, ui, has_doc);
+        toolbars::below_menu(self, ui);
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
-        if has_doc && !self.ui.show_toolsets {
+        toolbars::around_document(self, ui);
+        if has_doc && !self.ui.show_toolsets && self.ui.toolsets_collapsed {
             palettes::toolsets_strip(self, ui);
         }
         self.canvas.esc_used = false;
@@ -1412,6 +1429,8 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
+        cmdline::show_docked(self, ui);
+        toolbars::finish(self, ui);
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
         }

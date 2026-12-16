@@ -451,20 +451,27 @@ fn collapsed_tool_sets_leave_a_visible_control_that_expands_them() {
 }
 
 #[test]
-fn palettes_keep_side_columns_and_never_cover_the_canvas_or_bottom_edge() {
+fn palettes_dock_at_all_four_edges_and_float_over_the_center() {
     let mut h = harness(None, 1280.0, 1.0);
     let document = h.state().session.doc().unwrap().clone();
     let drawing = h.state().canvas.rect.expect("the drawing view is drawn");
-    // Neither the drawing nor the bottom edge takes a drop: the palette floats there.
-    for to in [drawing.center(), egui::pos2(drawing.center().x, drawing.bottom() - 4.0)] {
+    // The center floats, while the two horizontal edges split off a real row.
+    for to in [drawing.center(), drawing.center_top() + vec2(0., 4.), drawing.center_bottom() - vec2(0., 4.)] {
         h.state_mut().run("ui.dock.reset", json!({})).unwrap();
         h.run_steps(3);
         let from = tab(&h, "Layers").center();
         drag(&mut h, from, to);
         let layout = h.state().ui.docking.layout();
-        assert_eq!(frames(layout), [[Panel::Canvas]], "{to:?}: {:?}", layout.root);
         assert_eq!(dock_panels(layout, DockEdge::End), [[[Panel::Properties]]], "{to:?}");
-        assert!(layout.floating.iter().any(|window| window.contains(&Panel::Layers)), "{to:?}: {layout:?}");
+        if to == drawing.center() {
+            assert_eq!(frames(layout), [[Panel::Canvas]], "{to:?}: {:?}", layout.root);
+            assert!(layout.floating.iter().any(|window| window.contains(&Panel::Layers)), "{to:?}: {layout:?}");
+        } else {
+            assert!(layout.floating.is_empty());
+            assert!(frames(layout).contains(&vec![Panel::Layers]));
+            let canvas = h.state().canvas.rect.unwrap();
+            assert!(if to.y < drawing.center().y { canvas.top() > drawing.top() } else { canvas.bottom() < drawing.bottom() });
+        }
     }
     // The left window edge, where Tool Sets docks: the drop leaves the drawing the only frame and Tool Sets in its
     // column. Whether the palette becomes a new outer column there is the dock's own edge-drop rule.
@@ -588,4 +595,320 @@ fn floating_toolsets_reflow_when_the_window_is_resized() {
     if let Ok(directory) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
         h.render().unwrap().save(format!("{directory}/toolsets-floating-narrow.png")).unwrap();
     }
+}
+
+#[test]
+fn closing_floating_toolsets_frees_the_edge_and_remembers_the_window() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.get_by_label("Collapse Tool Sets").click();
+    h.run_steps(4);
+    h.get_by_label("Expand Tool Sets").click();
+    h.run_steps(4);
+    h.state_mut().run("ui.toolsets.float", json!({})).unwrap();
+    h.run_steps(5);
+    let left = h.state().canvas.rect.unwrap().left();
+    let rect = h.state().ui.docking.layout().floating[0].rect;
+    h.get_by_label("Close").click();
+    h.run_steps(5);
+    assert!(!h.state().ui.show_toolsets);
+    assert!(h.query_by_label("Expand Tool Sets").is_none());
+    assert_eq!(h.state().canvas.rect.unwrap().left(), left);
+    let saved = serde_json::to_value(&h.state().ui).unwrap();
+    let mut h = harness(Some(serde_json::from_value(saved).unwrap()), 1280.0, 1.0);
+    assert!(h.query_by_label("Expand Tool Sets").is_none());
+    assert!(!h.state().ui.docking.layout().contains(&Panel::ToolSets));
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Num3);
+    h.run_steps(5);
+    assert!(h.state().ui.show_toolsets);
+    assert_eq!(h.state().ui.docking.layout().floating[0].rect, rect);
+}
+
+fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+    for _ in 0..n {
+        let ctx = h.ctx.clone();
+        h.state_mut().before_input(&ctx);
+        h.run_steps(1);
+    }
+}
+
+fn context_menu(h: &mut Harness<'_, CadApp>, pos: egui::Pos2) {
+    h.event(Event::PointerMoved(pos));
+    steps(h, 2);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        steps(h, 3);
+    }
+}
+
+#[test]
+fn floating_window_menu_tracks_interface_language() {
+    use cadcraft_ui_egui::i18n::Preference;
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.toolsets.float", json!({})).unwrap();
+    for (lang, close, labels) in [
+        (Preference::Chinese, "关闭", ["浮动面板", "停靠面板", "关闭面板", "关闭标签组", "浮动标签组"]),
+        (Preference::English, "Close", ["Float", "Dock Panel", "Close", "Close Tab Group", "Float Tab Group"]),
+    ] {
+        h.state_mut().ui.interface_language = lang;
+        steps(&mut h, 5);
+        let before = h.ctx.cumulative_pass_nr();
+        steps(&mut h, 2);
+        assert_eq!(h.ctx.cumulative_pass_nr() - before, 2, "an idle floating window must not keep requesting extra passes");
+        let pos = h.get_by_label(close).rect().center() - vec2(100.0, 0.0);
+        context_menu(&mut h, pos);
+        let before = h.ctx.cumulative_pass_nr();
+        steps(&mut h, 2);
+        assert_eq!(h.ctx.cumulative_pass_nr() - before, 2, "an open menu must settle");
+        for text in labels {
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::MenuItem, text).is_some(), "missing {text}: {h:?}");
+        }
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 3);
+    }
+}
+
+#[test]
+fn iconic_menu_tracks_interface_language() {
+    use cadcraft_ui_egui::i18n::Preference;
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.dock", json!({"action":{"SetIconic":{"panel":"layers","iconic":true}}})).unwrap();
+    for (lang, label, labels) in [
+        (Preference::Chinese, "图层", ["关闭", "关闭标签组", "展开面板", "自动折叠图标面板"]),
+        (Preference::English, "Layers", ["Close", "Close Tab Group", "Expand Panels", "Auto-Collapse Iconic Panels"]),
+    ] {
+        h.state_mut().ui.interface_language = lang;
+        steps(&mut h, 5);
+        let drawing = h.state().canvas.rect.unwrap();
+        let pos = h.query_all_by_label(label).map(|node| node.rect()).find(|rect| rect.left() >= drawing.right() - 1.0).expect("panel icon").center();
+        context_menu(&mut h, pos);
+        for text in labels {
+            assert!(h.query_all_by_label(text).next().is_some(), "missing {text}: {h:?}");
+        }
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 3);
+    }
+}
+
+#[test]
+fn classic_bars_share_rows_reorder_float_redock_and_restore() {
+    let mut h = harness(None, 1480., 1.);
+    h.state_mut().ui.in_window_menu = true;
+    let doc = h.state().session.doc().unwrap().clone();
+    for id in ["ui.toggle.layerbar", "ui.toggle.stylebar", "ui.toggle.propertybar"] {
+        h.state_mut().run(id, json!({"on":true})).unwrap();
+    }
+    h.run_steps(4);
+    let layer = h.get_by_label("Move layer toolbar").rect().center();
+    let style = h.get_by_label("Move style toolbar").rect().center();
+    let props = h.get_by_label("Move property toolbar").rect().center();
+    assert!(layer.x < style.x && props.y > style.y && layer.y == style.y);
+    drag(&mut h, props, layer + vec2(22., 0.));
+    let props = h.get_by_label("Move property toolbar").rect().center();
+    assert!(props.x < h.get_by_label("Move layer toolbar").rect().center().x);
+    let to = h.state().canvas.rect.unwrap().center();
+    drag(&mut h, props, to);
+    let floating = h.get_by_label("Move property toolbar").rect().center();
+    assert!(floating.distance(to) < 5., "{floating:?} {to:?}");
+    drag(&mut h, floating, egui::pos2(1476., 360.));
+    assert!(h.get_by_label("Move property toolbar").rect().left() > 1200.);
+    let from = h.get_by_label("Move style toolbar").rect().center();
+    drag(&mut h, from, egui::pos2(700., 724.));
+    assert!(h.get_by_label("Move style toolbar").rect().top() > 650.);
+    let from = h.get_by_label("Move Tool Sets").rect().center();
+    let to = h.get_by_label("Move layer toolbar").rect().center() + vec2(420., 0.);
+    drag(&mut h, from, to);
+    let grip = h.get_by_label("Move Tool Sets").rect();
+    assert!(grip.left() > 180. && grip.top() < h.state().canvas.rect.unwrap().top(), "{grip:?}");
+    assert!(!h.state().ui.docking.layout().contains(&Panel::ToolSets));
+    if let Ok(dir) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(format!("{dir}/custom-bars.png")).unwrap();
+    }
+    let expected = serde_json::to_value(&h.state().ui.toolbars).unwrap();
+    h.state_mut().run("ui.toggle.toolsets", json!({"on":false})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Move Tool Sets").is_none());
+    let ui = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    let mut h = harness(Some(ui), 1480., 1.);
+    h.state_mut().run("ui.toggle.toolsets", json!({"on":true})).unwrap();
+    h.run_steps(4);
+    assert_eq!(serde_json::to_value(&h.state().ui.toolbars).unwrap(), expected);
+    assert!(h.get_by_label("Move Tool Sets").rect().left() > 180.);
+    assert_eq!(h.state().session.doc().unwrap(), &doc);
+    h.state_mut().run("ui.dock.reset", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("Move layer toolbar").is_none());
+    assert_eq!(dock_panels(h.state().ui.docking.layout(), DockEdge::Start), [[[Panel::ToolSets]]]);
+}
+
+#[test]
+fn toolset_tab_can_be_dragged_between_menu_and_drawing_tabs() {
+    let mut h = harness(None, 1450., 1.);
+    h.state_mut().ui.in_window_menu = true;
+    h.run_steps(4);
+    let previous = h.state().canvas.rect.unwrap().top();
+    let from = tab(&h, "Tool Sets").center();
+    drag(&mut h, from, egui::pos2(580., previous - 26.));
+    let grip = h.get_by_label("Move Tool Sets").rect();
+    assert!(grip.top() < previous - 18., "{grip:?} {previous} {:?}", h.state().ui.toolbars);
+    assert!(h.state().ui.docking.layout().floating.is_empty());
+    let from = h.get_by_label("Move quick toolbar").rect().center();
+    drag(&mut h, from, egui::pos2(720., grip.top() + 1.));
+    let quick = h.get_by_label("Move quick toolbar").rect();
+    assert!(quick.top() > 60. && quick.bottom() <= h.get_by_label("Move Tool Sets").rect().top());
+}
+
+#[test]
+fn layer_toolbar_changes_defaults_or_the_selected_entity() {
+    let mut h = harness(None, 1280., 1.);
+    h.state_mut().run("ui.toggle.palettes", json!({"on":false})).unwrap();
+    h.state_mut().run("ui.toggle.layerbar", json!({"on":true})).unwrap();
+    for layer in ["WALL", "WINDOWS"] {
+        h.state_mut().run("layer.new", json!({"name":layer})).unwrap();
+    }
+    h.run_steps(3);
+    let choose = |h: &mut Harness<'_, CadApp>, layer: &str| {
+        let pos = h.get_by_label("Move layer toolbar").rect().center() + vec2(125., 0.);
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.get_by_label(layer).click();
+        h.run_steps(3);
+    };
+    choose(&mut h, "WALL");
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", ""), "WALL");
+    let circle = h.state_mut().run("circle", json!({"center":[100,70],"radius":8})).unwrap();
+    h.state_mut().run("select", json!({"handles":[circle["handle"]]})).unwrap();
+    h.run_steps(3);
+    let id = h.state().session.selection()[0];
+    choose(&mut h, "WINDOWS");
+    let d = h.state().session.doc().unwrap();
+    assert_eq!(d.header.str("CLAYER", ""), "WALL");
+    assert_eq!(d.entity(id).unwrap().common.layer, "WINDOWS");
+}
+
+#[test]
+fn classic_tools_menu_and_layer_switches_are_independent() {
+    use egui::accesskit::Role;
+    let mut h = harness(None, 1480., 1.);
+    h.state_mut().ui.in_window_menu = true;
+    h.state_mut().ui.show_palettes = false;
+    h.state_mut().run("layer.new", json!({"name":"WALL"})).unwrap();
+    h.run_steps(4);
+    for (label, grip) in [("Layers", "Move layer toolbar"), ("Styles", "Move style toolbar"), ("Properties", "Move property toolbar")] {
+        h.get_by_role_and_label(Role::Button, "Tools").click();
+        h.run_steps(4);
+        for item in ["Toolbars", "AutoCAD"] {
+            h.get_by_role_and_label(Role::Button, item).hover();
+            h.run_steps(4);
+        }
+        for name in ["Layers", "Styles", "Properties"] {
+            h.get_by_role_and_label(Role::CheckBox, name);
+        }
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(4);
+        assert!(h.query_by_label(grip).is_some());
+    }
+    if let Ok(dir) = std::env::var("CRAFT_TOOLSETS_REVIEW_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(format!("{dir}/classic-rows.png")).unwrap();
+    }
+    h.get_by_role_and_label(Role::ComboBox, "0").click();
+    h.run_steps(4);
+    for name in ["On/Off, WALL", "Freeze/Thaw, WALL", "Lock/Unlock, WALL"] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    }
+    let d = h.state().session.doc().unwrap();
+    let wall = d.layer("WALL").unwrap();
+    assert!(!wall.on && wall.frozen && wall.locked);
+    assert_eq!(d.header.str("CLAYER", ""), "0");
+    h.get_by_label("Color, WALL").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Index Color").is_some());
+}
+
+#[test]
+fn compact_style_and_property_controls_apply_the_chosen_values() {
+    let mut h = harness(None, 1280., 1.);
+    h.state_mut().ui.show_palettes = false;
+    h.state_mut().run("style", json!({"name":"Notes","height":2.5})).unwrap();
+    h.state_mut().run("style.current", json!({"name":"Standard"})).unwrap();
+    for cmd in ["ui.toggle.stylebar", "ui.toggle.propertybar"] {
+        h.state_mut().run(cmd, json!({"on":true})).unwrap();
+    }
+    h.run_steps(4);
+    for (grip, offset, label) in [("Move style toolbar", 85., "Notes"), ("Move property toolbar", 460., "0.25 mm")] {
+        let pos = h.get_by_label(grip).rect().center() + vec2(offset, 0.);
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(6);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+    let header = &h.state().session.doc().unwrap().header;
+    assert_eq!(header.str("TEXTSTYLE", ""), "Notes");
+    assert_eq!(header.i64("CELWEIGHT", -1), 25);
+}
+
+#[test]
+fn command_line_snaps_resizes_reopens_and_floats_without_drawing() {
+    let mut h = harness(None, 1360., 1.);
+    let doc = h.state().session.doc().unwrap().clone();
+    let canvas = h.state().canvas.rect.unwrap();
+    let grip = h.get_by_label("Move Command Line").rect().center();
+    drag(&mut h, grip, egui::pos2(grip.x, canvas.bottom() + 8.));
+    assert!(h.state().ui.command_line_docked);
+    let docked = h.state().canvas.rect.unwrap();
+    let input = h.state().cmd.ime_rect.unwrap().0;
+    assert!(input.width() > 1300. && input.top() > docked.bottom(), "{input:?} {docked:?}");
+    assert!((input.bottom() - canvas.bottom()).abs() <= 2.);
+    if let Ok(dir) = std::env::var("CRAFT_CMDLINE_REVIEW_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.state_mut().ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
+        for line in ["Command: CUTCLIP", "*Cancel*", "Command: PASTECLIP"] {
+            h.state_mut().session.echo(line.to_owned());
+        }
+        steps(&mut h, 4);
+        h.render().unwrap().save(format!("{dir}/command-docked.png")).unwrap();
+        h.state_mut().ui.interface_language = cadcraft_ui_egui::i18n::Preference::English;
+        steps(&mut h, 4);
+    }
+    let top = docked.center_bottom() + vec2(0., 1.);
+    drag(&mut h, top, top - vec2(0., 32.));
+    assert_eq!(h.state().ui.history_lines, 5);
+    assert!(h.state().canvas.rect.unwrap().bottom() < docked.bottom() - 30.);
+    h.get_by_label("Close Command Line").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.show_command_line);
+    assert_eq!(h.state().canvas.rect.unwrap(), canvas);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Num9);
+    h.run_steps(4);
+    assert!(h.state().ui.show_command_line && h.state().ui.command_line_docked);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    assert!(h.state().cmd.expanded);
+    h.key_press(egui::Key::F2);
+    h.run_steps(3);
+    let grip = h.get_by_label("Move Command Line").rect().center();
+    drag(&mut h, grip, canvas.center());
+    assert!(!h.state().ui.command_line_docked);
+    assert_eq!(h.state().canvas.rect.unwrap(), canvas);
+    let bar = h.state().cmd.ime_rect.unwrap().0;
+    assert!((bar.center().y - canvas.center().y).abs() < 3.);
+    let saved = serde_json::to_value(&h.state().ui).unwrap();
+    let restored = harness(Some(serde_json::from_value(saved).unwrap()), 1360., 1.);
+    assert_eq!(restored.state().cmd.ime_rect.unwrap().0, bar);
+    drag(&mut h, bar.center(), canvas.center_bottom() - vec2(0., 3.));
+    assert!(h.state().ui.command_line_docked);
+    assert!(h.state().session.pending_window.is_none());
+    assert_eq!(h.state().session.doc().unwrap(), &doc);
 }

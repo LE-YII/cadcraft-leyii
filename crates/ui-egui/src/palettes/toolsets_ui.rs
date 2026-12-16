@@ -82,27 +82,7 @@ pub(super) fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         // Old workspaces may still select Modeling. This surface is intentionally 2D-only.
         app.ui.toolset_tab = "Drafting".into();
         let rect = ui.max_rect();
-        let grip = Rect::from_min_size(rect.min + vec2(1.0, 5.0), vec2(8.0, GROUP_HEIGHT - 8.0));
-        let drag = ui.interact(grip, ui.scope_id().with("toolsets-drag"), Sense::drag());
-        for row in 0..4 {
-            for column in 0..2 {
-                ui.painter().circle_filled(grip.left_top() + vec2(2.0 + column as f32 * 3.0, 9.0 + row as f32 * 5.0), 0.8, t.text_dim);
-            }
-        }
-        icons::describe_control(ui, &drag, "Move Tool Sets", None, false);
-        if drag.drag_stopped()
-            && let Some(pos) = drag.interact_pointer_pos()
-        {
-            let bounds = ui.ctx().content_rect();
-            clicked = Some(if pos.y < bounds.top() + 120.0 {
-                "ui.toolsets.top"
-            } else if pos.x < bounds.left() + 100.0 {
-                "ui.toolsets.left"
-            } else {
-                "ui.toolsets.float"
-            });
-        }
-        drag.on_hover_text(crate::tl!("Move Tool Sets"));
+        crate::toolbars::grip(app, ui, crate::toolbars::Bar::ToolSets, rect);
         let controls = Rect::from_min_size(pos2(rect.right() - 42.0, rect.top() + 2.0), vec2(42.0, 20.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
             ui.horizontal(|ui| {
@@ -122,6 +102,7 @@ pub(super) fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
                 if icons::button(ui, Icon::ChevronLeft, 20.0, "Collapse Tool Sets", false).clicked() {
                     app.ui.show_toolsets = false;
+                    app.ui.toolsets_collapsed = true;
                 }
             });
         });

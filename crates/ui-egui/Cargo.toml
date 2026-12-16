@@ -13,6 +13,7 @@ workspace = true
 craft-ui = { workspace = true }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
+craft-i18n = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-theme = { workspace = true }
 cadcraft-geom = { workspace = true }

@@ -147,6 +147,7 @@ fn command_availability(app: &CadApp, id: &str) -> Result<(), String> {
     }
 }
 
+pub(crate) mod classic;
 mod toolsets_ui;
 
 /// Responsive Tool Sets categories with common commands and complete dropdowns.
@@ -284,6 +285,118 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
+enum LayerEdit {
+    Select(String),
+    Set(Value),
+}
+
+fn sorted_layers(d: &cadcraft_doc::Drawing) -> Vec<(String, bool, bool, bool, Color)> {
+    let mut layers: Vec<_> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
+    layers.sort_by_cached_key(|l| crate::layers::natural_lower(&l.0));
+    layers
+}
+
+// The palette switches the current layer. The toolbar can instead move a selection.
+fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) -> Option<LayerEdit> {
+    let t = Tokens::get();
+    let mut edit = None;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 3.0, t.control);
+    if let Some(layer) = d.layer(cur).filter(|_| w >= 112.) {
+        let (on, frozen, locked, color) = (layer.on, layer.frozen, layer.locked, layer.color);
+        let mut x = rect.left() + 6.0;
+        for icon in [
+            if on { Icon::Bulb } else { Icon::BulbOff },
+            if frozen { Icon::Snowflake } else { Icon::Sun },
+            if locked { Icon::Lock } else { Icon::Unlock },
+        ] {
+            icons::paint(p, Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(16.0, 16.0)), icon, false);
+            x += 18.0;
+        }
+        swatch(p, Rect::from_min_size(pos2(x + 2.0, rect.top() + 7.0), vec2(10.0, 10.0)), color);
+    }
+    let x = rect.left() + if w >= 112. && cur != VARIES { 80. } else { 5. };
+    let name = if cur == VARIES { crate::i18n::t(cur) } else { cur };
+    p.with_clip_rect(rect.shrink2(vec2(0., 1.)).intersect(Rect::from_min_max(rect.min, pos2(rect.right() - 19., rect.bottom())))).text(
+        pos2(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        crate::theme::body(),
+        t.text,
+    );
+    icons::paint(p, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+    // The combo shows the current layer's name, so that is its name for screen readers too.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
+    crate::control::record_widget(ui, &resp, "Layer", "combobox", None);
+    resp.clone().on_hover_text(name);
+    let color_id = resp.id.with("layer-color");
+    let mut open_color = None;
+    let combo_focused = resp.has_focus();
+    egui::Popup::from_toggle_button_response(&resp).width(w.max(210.)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let layers = sorted_layers(d);
+        // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
+        egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+            let mut rows = Vec::with_capacity(layers.len());
+            for (name, on, frozen, locked, color) in &layers {
+                ui.horizontal(|ui| {
+                    let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
+                    if on_off.clicked() {
+                        edit = Some(LayerEdit::Set(json!({"name":name,"on":!*on})));
+                    }
+                    let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
+                    if freeze.clicked() {
+                        edit = Some(LayerEdit::Set(json!({"name":name,"frozen":!*frozen})));
+                    }
+                    let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
+                    if lock.clicked() {
+                        edit = Some(LayerEdit::Set(json!({"name":name,"locked":!*locked})));
+                    }
+                    let (sr, sw) = ui.allocate_exact_size(vec2(16., 16.), Sense::click());
+                    swatch(ui.painter(), sr.shrink(1.), *color);
+                    sw.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {name}", crate::tl!("Color"))));
+                    if sw.clicked() {
+                        open_color = Some(name.clone());
+                    }
+                    sw.on_hover_text(crate::tl!("Color"));
+                    let label = ui.selectable_label(name.eq_ignore_ascii_case(cur), name);
+                    if label.clicked() {
+                        edit = Some(LayerEdit::Select(name.clone()));
+                    }
+                    let focused = [&on_off, &freeze, &lock, &label].iter().any(|r| r.has_focus());
+                    rows.push((label, focused));
+                });
+            }
+            arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(cur)));
+        });
+    });
+    // The drop-down and its color editor share one popup slot. Transfer the
+    // active layer by name so that the editor outlives the closing list.
+    if matches!(edit, Some(LayerEdit::Select(_))) {
+        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+    }
+    if let Some(name) = open_color {
+        ui.data_mut(|data| data.insert_temp(color_id, name));
+        egui::Popup::open_id(ui.ctx(), color_id);
+    }
+    egui::Popup::from_response(&resp).id(color_id).open_memory(None).width(300.).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+        |ui| {
+            if let Some(name) = ui.data(|data| data.get_temp::<String>(color_id))
+                && let Some(layer) = d.layer(&name)
+            {
+                ui.label(&name);
+                if let Some(c) = crate::layers::color_palette(ui, color_id.with(&name), layer.color, false) {
+                    edit = Some(LayerEdit::Set(json!({"name":name,"color":c.name()})));
+                    ui.close();
+                }
+            } else {
+                ui.close();
+            }
+        },
+    );
+    edit
+}
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -319,69 +432,14 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // Current layer combo.
     let Ok(d) = app.session.doc() else { return };
     let cur = d.header.str("CLAYER", "0");
-    // By name, as the Layer Properties Manager lists them, not in the order they were made (#2858).
-    let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
-    layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
-    let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        let w = ui.available_width() - 10.0;
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-        let p = ui.painter();
-        p.rect_filled(rect, 3.0, t.control);
-        if let Some((name, on, frozen, locked, color)) = &cur_info {
-            let mut x = rect.left() + 6.0;
-            for icon in [
-                if *on { Icon::Bulb } else { Icon::BulbOff },
-                if *locked { Icon::Lock } else { Icon::Unlock },
-                if *frozen { Icon::Snowflake } else { Icon::Sun },
-            ] {
-                icons::paint(p, Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(16.0, 16.0)), icon, false);
-                x += 18.0;
-            }
-            swatch(p, Rect::from_min_size(pos2(x + 2.0, rect.top() + 7.0), vec2(10.0, 10.0)), *color);
-            p.text(pos2(x + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, name, crate::theme::body(), t.text);
-        }
-        icons::paint(p, Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
-        // The combo shows the current layer's name, so that is its name for screen readers too.
-        if let Some((name, ..)) = &cur_info {
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
-        }
-        let combo_focused = resp.has_focus();
-        egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
-            egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                let mut rows = Vec::with_capacity(layers.len());
-                for (name, on, frozen, locked, color) in &layers {
-                    ui.horizontal(|ui| {
-                        let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
-                        if on_off.clicked() {
-                            toggle = Some((name.clone(), "on", !*on));
-                        }
-                        let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
-                        if freeze.clicked() {
-                            toggle = Some((name.clone(), "frozen", !*frozen));
-                        }
-                        let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
-                        if lock.clicked() {
-                            toggle = Some((name.clone(), "locked", !*locked));
-                        }
-                        let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        swatch(ui.painter(), sr, *color);
-                        let label = ui.selectable_label(name.eq_ignore_ascii_case(&cur), name);
-                        if label.clicked() {
-                            set_current = Some(name.clone());
-                        }
-                        let focused = [&on_off, &freeze, &lock, &label].iter().any(|r| r.has_focus());
-                        rows.push((label, focused));
-                    });
-                }
-                arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)));
-            });
-        });
-    });
+    let edit = ui
+        .horizontal(|ui| {
+            ui.add_space(8.);
+            layer_combo(ui, d, &cur, ui.available_width() - 10.)
+        })
+        .inner;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
@@ -415,7 +473,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     if app.ui.show_layer_list {
         ui.add_space(2.0);
-        for (name, on, frozen, locked, color) in &layers {
+        for (name, on, frozen, locked, color) in &sorted_layers(d) {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
@@ -436,6 +494,13 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 crate::shortcut_menus::attach(app, &r, |app| crate::shortcut_menus::layer_entries(app, name));
             });
         }
+    }
+    match edit {
+        Some(LayerEdit::Select(n)) => set_current = Some(n),
+        Some(LayerEdit::Set(params)) => {
+            let _ = app.run("layer.set", params);
+        }
+        None => (),
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
@@ -800,9 +865,9 @@ fn selection_memo(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Hand
     };
     let Ok(st) = app.session.state() else { return fresh() };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (st.uid, st.revision, extra, sel).hash(&mut hasher);
+    (st.uid, st.revision, &extra, sel).hash(&mut hasher);
     let key = hasher.finish();
-    let id = egui::Id::unique("properties-selection-memo");
+    let id = egui::Id::unique(("properties-selection-memo", std::any::type_name_of_val(&extra)));
     if let Some(memo) = ui.data(|d| d.get_temp::<SelectionMemo>(id))
         && memo.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).key == key
     {

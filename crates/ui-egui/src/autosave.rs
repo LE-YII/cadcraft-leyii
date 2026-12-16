@@ -291,7 +291,7 @@ pub fn gpu_notice(app: &mut CadApp, ctx: &egui::Context) {
     let Some(n) = &app.gpu_notice else { return };
     let t = Tokens::get();
     let mut dismiss = false;
-    egui::Window::new("Graphics error")
+    egui::Window::new(crate::tl!("Graphics error"))
         .id(egui::Id::unique("cc_gpu_notice"))
         .collapsible(false)
         .resizable(false)
@@ -333,22 +333,24 @@ pub fn failure_notice(app: &mut CadApp, ctx: &egui::Context) {
     let Some(n) = app.autosave_notice.as_ref().filter(|n| !n.dismissed) else { return };
     let t = Tokens::get();
     let mut dismiss = false;
-    egui::Window::new("Autosave failed")
+    egui::Window::new(crate::tl!("Autosave failed"))
         .id(egui::Id::unique("cc_autosave_notice"))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
         .show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label("CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.");
-            ui.label(RichText::new("Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.").strong());
+            ui.label(crate::tl!("CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now."));
+            ui.label(
+                RichText::new(crate::tl!("Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.")).strong(),
+            );
             ui.add_space(4.0);
             ui.collapsing("Details", |ui| {
                 ui.label(RichText::new(&n.message).color(t.text_dim).monospace());
             });
             // A row just as tall as the button (a plain right-to-left layout takes the rest).
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Dismiss").clicked() {
+                if ui.button(crate::tl!("Dismiss")).clicked() {
                     dismiss = true;
                 }
             });

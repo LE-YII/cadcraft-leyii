@@ -244,7 +244,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.add_space(4.0);
                 ui.label(crate::tl!("File name and path"));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut app.wblock.path).desired_width(330.0).hint_text("/path/to/output.dxf"));
+                    ui.add(egui::TextEdit::singleline(&mut app.wblock.path).desired_width(330.0).hint_text(crate::tl!("/path/to/output.dxf")));
                     if ui.button("…").clicked() {
                         pick_file =
                             Some(if app.wblock.path.trim().is_empty() { "untitled.dxf".to_string() } else { app.wblock.path.trim().to_string() });

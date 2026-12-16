@@ -15,5 +15,11 @@
 <body>
   <canvas id="cadcraft_canvas"></canvas>
   <div id="cadcraft_loading">Loading CADCraft&hellip;</div>
+  <script>
+    if (/^zh(?:-|$)/i.test(navigator.language)) {
+      document.documentElement.lang = 'zh-CN';
+      document.getElementById('cadcraft_loading').textContent = '正在加载 CADCraft…';
+    }
+  </script>
 </body>
 </html>

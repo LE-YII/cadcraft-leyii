@@ -51,7 +51,7 @@ fn fmt_num(v: f64) -> String {
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<(&'static str, Value)> {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
-        egui::Window::new("Block Attribute Manager").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new(crate::tl!("Block Attribute Manager")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label(crate::tl!("Open a drawing first."));
         });
         return None;
@@ -96,7 +96,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         }
         Some(("battman", p))
     };
-    egui::Window::new("Block Attribute Manager").open(open).default_width(460.0).resizable(false).show(ctx, |ui| {
+    egui::Window::new(crate::tl!("Block Attribute Manager")).open(open).default_width(460.0).resizable(false).show(ctx, |ui| {
         if blocks.is_empty() {
             ui.label(crate::tl!("This drawing has no blocks with attributes."));
             return;
@@ -139,13 +139,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 }
                 let picked = sel.clone().unwrap_or_default();
                 let i = rows.iter().position(|r| r.tag == picked);
-                if ui.add_enabled(i.is_some_and(|i| i > 0), egui::Button::new("Move Up")).clicked() {
+                if ui.add_enabled(i.is_some_and(|i| i > 0), egui::Button::new(crate::tl!("Move Up"))).clicked() {
                     action = act(json!({ "name": block, "action": "up", "tag": picked }), apply);
                 }
-                if ui.add_enabled(i.is_some_and(|i| i + 1 < rows.len()), egui::Button::new("Move Down")).clicked() {
+                if ui.add_enabled(i.is_some_and(|i| i + 1 < rows.len()), egui::Button::new(crate::tl!("Move Down"))).clicked() {
                     action = act(json!({ "name": block, "action": "down", "tag": picked }), apply);
                 }
-                if ui.add_enabled(i.is_some(), egui::Button::new("Remove")).clicked() {
+                if ui.add_enabled(i.is_some(), egui::Button::new(crate::tl!("Remove"))).clicked() {
                     action = act(json!({ "name": block, "action": "remove", "tag": picked }), apply);
                 }
             });
@@ -174,10 +174,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 ui.label(crate::tl!("Mode"));
                 ui.horizontal(|ui| {
                     let (mut inv, mut con) = (r.invisible, r.constant);
-                    if ui.checkbox(&mut inv, "Invisible").changed() {
+                    if ui.checkbox(&mut inv, crate::tl!("Invisible")).changed() {
                         action = act(edit("invisible", json!(inv)), apply);
                     }
-                    if ui.checkbox(&mut con, "Constant").changed() {
+                    if ui.checkbox(&mut con, crate::tl!("Constant")).changed() {
                         action = act(edit("constant", json!(con)), apply);
                     }
                 });
@@ -200,7 +200,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             });
         }
         ui.separator();
-        ui.checkbox(&mut apply, "Apply changes to existing references");
+        ui.checkbox(&mut apply, crate::tl!("Apply changes to existing references"));
     });
     set_temp(ctx, "battman_block", block);
     if let Some(s) = sel {

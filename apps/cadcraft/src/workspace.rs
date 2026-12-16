@@ -39,13 +39,18 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
     }
     Ok(json!({
         "docking": ui.docking,
+        "toolbars": ui.toolbars,
+        "toolbarVersion": 2,
         "dockingVersion": cadcraft_ui_egui::docking::LAYOUT_VERSION,
         "showToolsets": ui.show_toolsets,
+        "toolsetsCollapsed": ui.toolsets_collapsed,
         "showPalettes": ui.show_palettes,
         "showToolbar": ui.show_toolbar,
         "showFileTabs": ui.show_file_tabs,
         "showStatusBar": ui.show_status_bar,
         "showCommandLine": ui.show_command_line,
+        "commandLineDocked": ui.command_line_docked,
+        "commandLinePosition": ui.command_line_position,
         "showViewcube": ui.show_viewcube,
         "showLayerList": ui.show_layer_list,
         "toolsetTab": ui.toolset_tab,
@@ -85,7 +90,11 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
         None => (None, None),
     };
     let current = version.and_then(|version| version.as_u64()).is_some_and(|version| version >= u64::from(cadcraft_ui_egui::docking::LAYOUT_VERSION));
+    let old_toolbars = fields.get("toolbarVersion").is_none();
     let mut ui: UiState = serde_json::from_value(fields).map_err(|error| format!("{}: invalid workspace: {error}", path.display()))?;
+    if old_toolbars {
+        ui.toolbars.upgrade_factory_row();
+    }
     if let Some(docking) = docking.filter(|_| current)
         && let Ok(docking) = serde_json::from_value::<cadcraft_ui_egui::docking::Workspace>(docking)
         && cadcraft_ui_egui::docking::validate(&docking).is_ok()
@@ -219,8 +228,11 @@ mod tests {
         let (mut first, restored, error) = Workspace::at(Some(path.clone()));
         assert!(restored.is_none() && error.is_none());
         let mut ui = UiState::default();
+        ui.toolbars = serde_json::from_value(json!({"styles":true,"layers":true})).unwrap();
         ui.show_palettes = false;
         ui.show_command_line = false;
+        ui.command_line_docked = true;
+        ui.command_line_position = Some([0.32, 0.8]);
         ui.toolset_tab = "Modeling".into();
         ui.collapsed_groups = vec!["Solid".into()];
         ui.history_lines = 5;
@@ -238,6 +250,8 @@ mod tests {
         let restored = restored.unwrap();
         assert_eq!(snapshot(&restored).unwrap(), snapshot(&ui).unwrap());
         assert!(restored.dialog.is_none() && !restored.start_tab);
+        assert!(restored.command_line_docked);
+        assert_eq!(restored.command_line_position, Some([0.32, 0.8]));
         let mut transient_only = ui.clone();
         transient_only.dialog = None;
         transient_only.start_tab = false;
@@ -259,6 +273,7 @@ mod tests {
         ui.docking = app.ui.docking;
         ui.docking.set_visible(Panel::ToolSets, false, None, false, permissions).unwrap();
         ui.show_toolsets = false;
+        ui.toolsets_collapsed = true;
         store.save_if_changed(&ui, Instant::now()).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["workspace"]["dockingVersion"], json!(LAYOUT_VERSION));
@@ -266,7 +281,7 @@ mod tests {
         assert!(error.is_none());
         let mut reloaded = reloaded.unwrap();
         assert_eq!(serde_json::to_value(&reloaded.docking).unwrap(), serde_json::to_value(&ui.docking).unwrap());
-        assert!(!reloaded.show_toolsets);
+        assert!(!reloaded.show_toolsets && reloaded.toolsets_collapsed);
         reveal_panel(&mut reloaded.docking, Panel::ToolSets).unwrap();
         let tools = reloaded.docking.layout().location(&Panel::ToolSets).unwrap();
         assert_eq!(serde_json::to_value(&tools.group).unwrap()["column"]["side"], json!("Start"), "{tools:?}");
@@ -319,7 +334,7 @@ mod tests {
         let ui = restored.unwrap();
         assert_eq!(ui.toolset_tab, "Modeling");
         assert_eq!(ui.history_lines, 4);
-        assert!(!ui.show_toolsets && ui.show_palettes && !ui.show_toolbar);
+        assert!(!ui.show_toolsets && !ui.toolsets_collapsed && ui.show_palettes && !ui.show_toolbar);
         assert_eq!(ui.docking.layout(), default_workspace().layout());
         assert!(ui.docking.hidden().is_empty(), "{:?}", ui.docking.hidden());
         fs::remove_dir_all(directory).unwrap();

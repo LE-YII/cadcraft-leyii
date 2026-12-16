@@ -51,8 +51,8 @@ const INTEGRATED_TITLE_BAR: f32 = 38.0;
 const MORE_WIDTH: f32 = 30.0;
 
 /// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
-/// desktop leaves the frame to the app) and the Tool Bar.
-pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
+/// desktop leaves the frame to the app).
+pub fn title(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mac = ui.ctx().os().is_mac();
     // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
@@ -63,107 +63,123 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         (true, false) if fullscreen => 0.0,
         (true, false) => INTEGRATED_TITLE_BAR,
     };
-    let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
-    egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+    if title_h == 0.0 {
+        return;
+    }
+    egui::Panel::top("cc_title_toolbar").exact_size(title_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
-        if title_h > 0.0 {
-            // The window's title bar: its free area moves the window and follows the system's double-click setting.
-            let title = match app.session.state() {
-                Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
-                _ => format!("CADCraft      {}", crate::tl!("Start")),
-            };
-            let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
-                let bar = craft_ui::shell::TitleBar::new().show_titled(ui, craft_ui::shell::Title::new(title), |_, _| {}, |_, _| {});
-                if bar.close_requested {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-        }
-        if tb_h > 0.0 {
-            let row = Rect::from_min_size(pos2(r.left(), r.top() + title_h), vec2(r.width(), tb_h));
-            let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
-            let size = 26.0;
-            let mut clicked = None;
-            let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
-            let available = (row.right() - 12.0 - x).max(0.0);
-            let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
-            let fit = craft_behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
-            if !fit.overflow.is_empty() && available < MORE_WIDTH {
-                // Very small windows still expose the complete command row by scrolling.
-                ui.scope_builder(egui::UiBuilder::new().max_rect(row.shrink2(vec2(4.0, 0.0))), |ui| {
-                    egui::ScrollArea::horizontal().id_salt("toolbar_small").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for group in TOOLBAR {
-                                for (icon, cmd, tip, _) in *group {
-                                    if icons::button(ui, *icon, size, tip, false).clicked() {
-                                        clicked = Some(*cmd);
-                                    }
-                                }
-                                ui.add_space(18.0);
-                            }
-                        });
-                    });
-                });
-                if let Some(command) = clicked {
-                    app.start(command);
-                }
-                return;
+        // The window's title bar: its free area moves the window and follows the system's double-click setting.
+        let title = match app.session.state() {
+            Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
+            _ => format!("CADCraft      {}", crate::tl!("Start")),
+        };
+        let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+            let bar = craft_ui::shell::TitleBar::new().show_titled(ui, craft_ui::shell::Title::new(title), |_, _| {}, |_, _| {});
+            if bar.close_requested {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            for index in &fit.shown {
-                let Some(group) = TOOLBAR.get(*index) else { continue };
-                for (icon, cmd, label, shortcut) in group.iter() {
-                    let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(size, size));
-                    let resp = ui.interact(br, ui.scope_id().with(("tb", *cmd)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
-                    }
-                    icons::paint(ui.painter(), br.shrink(4.0), *icon, false);
-                    let tip = match shortcut {
-                        Some(sc) => format!("{} ({})", crate::i18n::t(label), crate::menus::shortcut_label(sc, mac)),
-                        None => crate::i18n::t(label).to_string(),
-                    };
-                    icons::describe_control(ui, &resp, &tip, None, false);
-                    if resp.on_hover_text(tip).clicked() {
-                        clicked = Some(*cmd);
-                    }
-                    x += size + 6.0;
-                }
-                x += 18.0;
-            }
-            if !fit.overflow.is_empty() {
-                let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(MORE_WIDTH, size));
-                let response = ui.interact(br, ui.scope_id().with("toolbar_more"), Sense::click());
-                if response.hovered() {
-                    ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
-                }
-                for offset in [-5.0, 0.0, 5.0] {
-                    ui.painter().circle_filled(br.center() + vec2(offset, 0.0), 1.5, t.text);
-                }
-                icons::describe_control(ui, &response, "More toolbar commands", None, false);
-                egui::Popup::menu(&response).show(|ui| {
-                    for (position, index) in fit.overflow.iter().enumerate() {
-                        let Some(group) = TOOLBAR.get(*index) else { continue };
-                        if position > 0 {
-                            ui.separator();
-                        }
-                        for (_, command, label, _) in *group {
-                            let response = ui.button(crate::i18n::t(label));
-                            crate::control::record_widget(ui, &response, label, "button", None);
-                            if response.clicked() {
-                                clicked = Some(*command);
-                                ui.close();
-                            }
-                        }
-                    }
-                });
-                response.on_hover_text(crate::tl!("More toolbar commands"));
-            }
-            if let Some(c) = clicked {
-                app.start(c);
-            }
-        }
+        });
     });
+}
+
+pub(crate) fn quick_tools(app: &mut CadApp, ui: &mut egui::Ui, row: Rect, vertical: bool) {
+    let t = Tokens::get();
+    let mac = ui.ctx().os().is_mac();
+    if vertical {
+        egui::ScrollArea::vertical().id_salt("vertical_quick").show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for group in TOOLBAR {
+                for (icon, cmd, tip, _) in *group {
+                    if icons::button(ui, *icon, 26.0, tip, false).clicked() {
+                        app.start(cmd);
+                    }
+                }
+                ui.add_space(5.0);
+            }
+        });
+        return;
+    }
+    let mut x = row.left();
+    let size = 26.0;
+    let mut clicked = None;
+    let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
+    let available = (row.right() - 12.0 - x).max(0.0);
+    let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
+    let fit = craft_behavior::fit::fit_items(&items, available, 24.0, 24.0, MORE_WIDTH);
+    if !fit.overflow.is_empty() && available < MORE_WIDTH {
+        // Very small windows still expose the complete command row by scrolling.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(row.shrink2(vec2(4.0, 0.0))), |ui| {
+            egui::ScrollArea::horizontal().id_salt("toolbar_small").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for group in TOOLBAR {
+                        for (icon, cmd, tip, _) in *group {
+                            if icons::button(ui, *icon, size, tip, false).clicked() {
+                                clicked = Some(*cmd);
+                            }
+                        }
+                        ui.add_space(18.0);
+                    }
+                });
+            });
+        });
+        if let Some(command) = clicked {
+            app.start(command);
+        }
+        return;
+    }
+    for index in &fit.shown {
+        let Some(group) = TOOLBAR.get(*index) else { continue };
+        for (icon, cmd, label, shortcut) in group.iter() {
+            let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(size, size));
+            let resp = ui.interact(br, ui.scope_id().with(("tb", *cmd)), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
+            }
+            icons::paint(ui.painter(), br.shrink(4.0), *icon, false);
+            let tip = match shortcut {
+                Some(sc) => format!("{} ({})", crate::i18n::t(label), crate::menus::shortcut_label(sc, mac)),
+                None => crate::i18n::t(label).to_string(),
+            };
+            icons::describe_control(ui, &resp, &tip, None, false);
+            if resp.on_hover_text(tip).clicked() {
+                clicked = Some(*cmd);
+            }
+            x += size + 6.0;
+        }
+        x += 18.0;
+    }
+    if !fit.overflow.is_empty() {
+        let br = Rect::from_min_size(pos2(x, row.center().y - size / 2.0), vec2(MORE_WIDTH, size));
+        let response = ui.interact(br, ui.scope_id().with("toolbar_more"), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.6));
+        }
+        for offset in [-5.0, 0.0, 5.0] {
+            ui.painter().circle_filled(br.center() + vec2(offset, 0.0), 1.5, t.text);
+        }
+        icons::describe_control(ui, &response, "More toolbar commands", None, false);
+        egui::Popup::menu(&response).show(|ui| {
+            for (position, index) in fit.overflow.iter().enumerate() {
+                let Some(group) = TOOLBAR.get(*index) else { continue };
+                if position > 0 {
+                    ui.separator();
+                }
+                for (_, command, label, _) in *group {
+                    let response = ui.button(crate::i18n::t(label));
+                    crate::control::record_widget(ui, &response, label, "button", None);
+                    if response.clicked() {
+                        clicked = Some(*command);
+                        ui.close();
+                    }
+                }
+            }
+        });
+        response.on_hover_text(crate::tl!("More toolbar commands"));
+    }
+    if let Some(c) = clicked {
+        app.start(c);
+    }
 }
 
 /// File tabs: switcher, "+", Start, open drawings.
