@@ -32,20 +32,22 @@ fn uc_and_ucsman_open_the_settings_but_json_calls_do_not() {
 fn checkbox_changes_the_icon_immediately_and_tracks_other_visibility_controls() {
     let mut app = CadApp::new(Session::default(), Services::default());
     app.start("ucsman");
-    let document = app.session.doc().unwrap().clone();
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut document = app.session.doc().unwrap().clone();
+    document.header.set_i64("UCSICON", app.session.ucsicon_bits() & !1);
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(5);
     assert!(h.get_by_role_and_label(Role::Window, "UCS Settings").rect().height() < 200.0, "a single setting needs a compact dialog");
     assert_eq!(h.get_by_label("Show UCS Icon").accesskit_node().toggled(), Some(Toggled::True));
     h.get_by_label("Show UCS Icon").click();
     h.run_steps(3);
-    assert!(!h.state().ui.show_ucs_icon);
+    assert!(h.state().session.ucsicon_bits() & 1 == 0);
     h.state_mut().run("ui.toggle.ucsicon", json!({"on":true})).unwrap();
     h.run_steps(3);
     assert_eq!(h.get_by_label("Show UCS Icon").accesskit_node().toggled(), Some(Toggled::True));
@@ -54,12 +56,12 @@ fn checkbox_changes_the_icon_immediately_and_tracks_other_visibility_controls() 
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_none());
-    assert!(!h.state().ui.show_ucs_icon, "closing keeps the chosen visibility");
+    assert!(h.state().session.ucsicon_bits() & 1 == 0, "closing keeps the chosen visibility");
     h.state_mut().cmdline("UC");
     h.run_steps(3);
     assert_eq!(h.get_by_label("Show UCS Icon").accesskit_node().toggled(), Some(Toggled::False));
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_none());
-    assert_eq!(h.state().session.doc().unwrap(), &document, "this setting must not modify the drawing");
+    assert_eq!(h.state().session.doc().unwrap(), &document, "only UCSICON visibility should change");
 }

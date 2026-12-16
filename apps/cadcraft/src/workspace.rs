@@ -47,7 +47,6 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "showStatusBar": ui.show_status_bar,
         "showCommandLine": ui.show_command_line,
         "showViewcube": ui.show_viewcube,
-        "showUcsIcon": ui.show_ucs_icon,
         "showLayerList": ui.show_layer_list,
         "toolsetTab": ui.toolset_tab,
         "collapsedGroups": ui.collapsed_groups,
@@ -55,6 +54,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
+        "systemTitleBar": ui.system_title_bar,
     }))
 }
 
@@ -218,21 +218,21 @@ mod tests {
         let path = directory.join("workspace.json");
         let (mut first, restored, error) = Workspace::at(Some(path.clone()));
         assert!(restored.is_none() && error.is_none());
-        let ui = UiState {
-            show_palettes: false,
-            show_command_line: false,
-            toolset_tab: "Modeling".into(),
-            collapsed_groups: vec!["Solid".into()],
-            history_lines: 5,
-            dialog: Some("layers".into()),
-            start_tab: true,
-            ..Default::default()
-        };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
+        ui.show_command_line = false;
+        ui.toolset_tab = "Modeling".into();
+        ui.collapsed_groups = vec!["Solid".into()];
+        ui.history_lines = 5;
+        ui.system_title_bar = true;
+        ui.dialog = Some("layers".into());
+        ui.start_tab = true;
         first.save_if_changed(&ui, Instant::now()).unwrap();
         let bytes = fs::read(&path).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert!(value["workspace"].get("dialog").is_none());
         assert!(value["workspace"].get("startTab").is_none());
+        assert_eq!(value["workspace"]["systemTitleBar"], true, "read before the window opens");
         let (_, restored, error) = Workspace::at(Some(path.clone()));
         assert!(error.is_none());
         let restored = restored.unwrap();
@@ -257,7 +257,7 @@ mod tests {
         app.run("ui.dock", json!({"operation":"move", "panel":"layers", "target":"properties", "zone":"left"})).unwrap();
         app.run("ui.dock", json!({"operation":"float", "panel":"properties", "rect":[120,90,340,410]})).unwrap();
         ui.docking = app.ui.docking;
-        ui.docking.set_visible(Panel::ToolSets, false, None, permissions).unwrap();
+        ui.docking.set_visible(Panel::ToolSets, false, None, false, permissions).unwrap();
         ui.show_toolsets = false;
         store.save_if_changed(&ui, Instant::now()).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -268,9 +268,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&reloaded.docking).unwrap(), serde_json::to_value(&ui.docking).unwrap());
         assert!(!reloaded.show_toolsets);
         reveal_panel(&mut reloaded.docking, Panel::ToolSets).unwrap();
-        let tools = reloaded.docking.layout.location(&Panel::ToolSets).unwrap();
+        let tools = reloaded.docking.layout().location(&Panel::ToolSets).unwrap();
         assert_eq!(serde_json::to_value(&tools.group).unwrap()["column"]["side"], json!("Start"), "{tools:?}");
-        assert_eq!(reloaded.docking.layout.floating[0].rect, [120.0, 90.0, 340.0, 410.0]);
+        assert_eq!(reloaded.docking.layout().floating[0].rect, egui::Rect::from_min_size(egui::pos2(120.0, 90.0), egui::vec2(340.0, 410.0)));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(restored.docking, app.ui.docking);
         assert_eq!(restored.hidden_tools, ["pline"]);
         reveal_panel(&mut restored.docking, Panel::ToolSets).unwrap();
-        let location = restored.docking.layout.location(&Panel::ToolSets).unwrap();
+        let location = restored.docking.layout().location(&Panel::ToolSets).unwrap();
         assert!(location.floating.is_none() && location.group.is_none(), "top Tool Sets must restore as a docked row: {location:?}");
         fs::remove_dir_all(directory).unwrap();
     }
@@ -320,8 +320,8 @@ mod tests {
         assert_eq!(ui.toolset_tab, "Modeling");
         assert_eq!(ui.history_lines, 4);
         assert!(!ui.show_toolsets && ui.show_palettes && !ui.show_toolbar);
-        assert_eq!(ui.docking.layout, default_workspace().layout);
-        assert!(ui.docking.hidden.is_empty(), "{:?}", ui.docking.hidden);
+        assert_eq!(ui.docking.layout(), default_workspace().layout());
+        assert!(ui.docking.hidden().is_empty(), "{:?}", ui.docking.hidden());
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -340,7 +340,9 @@ mod tests {
             let (mut store, ui, error) = Workspace::at(Some(path.clone()));
             assert!(ui.is_none());
             assert!(error.as_deref().is_some_and(|error| error.contains("left unchanged")));
-            store.save_if_changed(&UiState { show_palettes: false, ..Default::default() }, Instant::now()).unwrap();
+            let mut ui = UiState::default();
+            ui.show_palettes = false;
+            store.save_if_changed(&ui, Instant::now()).unwrap();
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
         fs::remove_dir_all(directory).unwrap();
@@ -367,6 +369,7 @@ mod tests {
             assert_eq!(restored.toolset_tab, "Modeling");
             assert_eq!(restored.collapsed_groups, ["Draw"]);
             assert_eq!(restored.history_lines, 7);
+            assert!(!restored.system_title_bar, "older files keep the app's window buttons");
             assert_eq!(serde_json::to_value(restored.docking).unwrap(), serde_json::to_value(UiState::default().docking).unwrap());
         }
         fs::remove_dir_all(directory).unwrap();
@@ -378,7 +381,8 @@ mod tests {
         let path = directory.join("workspace.json");
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
         let start = Instant::now();
-        let mut ui = UiState { history_lines: 1, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.history_lines = 1;
         assert_eq!(store.save_if_changed(&ui, start).unwrap(), None);
         // A drag: a new state every frame, none of them written until the interval ends.
         for (frame, lines) in (2..=5).enumerate() {
@@ -402,7 +406,8 @@ mod tests {
         let directory = temp_dir();
         let path = directory.join("workspace.json");
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
-        let mut ui = UiState { show_palettes: false, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
         store.save_if_changed(&ui, Instant::now()).unwrap();
         let good = fs::read(&path).unwrap();
         ui.collapsed_groups = vec!["x".repeat(257)];
@@ -418,7 +423,8 @@ mod tests {
         let (mut store, _, _) = Workspace::at(Some(path.clone()));
         // Simulate a destination becoming unavailable after startup.
         fs::create_dir(&path).unwrap();
-        let ui = UiState { show_palettes: false, ..Default::default() };
+        let mut ui = UiState::default();
+        ui.show_palettes = false;
         let first_error = store.save_if_changed(&ui, Instant::now()).unwrap_err();
         fs::remove_dir(&path).unwrap();
         assert_eq!(store.save_if_changed(&ui, Instant::now()).unwrap_err(), first_error);

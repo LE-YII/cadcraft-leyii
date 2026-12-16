@@ -47,6 +47,7 @@ fn right_clicking_the_blank_tab_strip_offers_show_menu_bar() {
     let mut app = app();
     app.ui.in_window_menu = false;
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     // The tab row sits below the toolbar; its blank part starts right of the last tab.
     let at = egui::pos2(700.0, 46.0);
     let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
@@ -65,6 +66,7 @@ fn no_menu_while_the_bar_is_shown() {
     let mut app = app();
     app.ui.in_window_menu = true;
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let at = egui::pos2(700.0, 46.0);
     let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
 
@@ -110,13 +112,14 @@ fn the_app_paints_in_both_states() {
     for hidden in [true, false] {
         let mut a = app();
         a.ui.in_window_menu = !hidden;
-        let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
-            |ui, app: &mut CadApp| {
-                app.logic(&ui.ctx().clone());
-                app.ui(ui);
-            },
-            a,
-        );
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1200.0, 800.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                a,
+            );
         h.run_steps(3);
         assert_eq!(h.state().ui.in_window_menu, !hidden);
     }

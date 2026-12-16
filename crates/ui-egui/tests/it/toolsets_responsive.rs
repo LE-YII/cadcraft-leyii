@@ -10,7 +10,13 @@ use egui_kittest::{
 
 fn harness(width: f32) -> Harness<'static, CadApp> {
     let app = CadApp::new(Session::default(), Services::default());
-    let mut h = Harness::builder().with_size(vec2(width, 1000.0)).build_ui_state(|ui, app: &mut CadApp| palettes::toolsets(app, ui), app);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            cadcraft_ui_egui::theme::install_fonts(ctx, "en");
+        })
+        .with_size(vec2(width, 1000.0))
+        .build_ui_state(|ui, app: &mut CadApp| palettes::toolsets(app, ui), app);
     h.run_steps(5);
     h
 }

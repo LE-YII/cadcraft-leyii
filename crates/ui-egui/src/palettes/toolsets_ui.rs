@@ -90,8 +90,17 @@ pub(super) fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
         icons::describe_control(ui, &drag, "Move Tool Sets", None, false);
-        if drag.drag_started() {
-            craft_ui::docking::begin_drag(ui.ctx(), egui::Id::unique("cadcraft-docking"), crate::docking::Panel::ToolSets, rect);
+        if drag.drag_stopped()
+            && let Some(pos) = drag.interact_pointer_pos()
+        {
+            let bounds = ui.ctx().content_rect();
+            clicked = Some(if pos.y < bounds.top() + 120.0 {
+                "ui.toolsets.top"
+            } else if pos.x < bounds.left() + 100.0 {
+                "ui.toolsets.left"
+            } else {
+                "ui.toolsets.float"
+            });
         }
         drag.on_hover_text(crate::tl!("Move Tool Sets"));
         let controls = Rect::from_min_size(pos2(rect.right() - 42.0, rect.top() + 2.0), vec2(42.0, 20.0));
