@@ -490,6 +490,15 @@ pub fn t(source: &str) -> &str {
     CURRENT.with(|l| tr(l.get(), source))
 }
 
+/// A snap names a point, while the matching constraint names a relationship.
+pub(crate) fn snap_label(name: &str) -> &str {
+    match (CURRENT.get(), name) {
+        ("zh", "Perpendicular") => t("Perpendicular snap"),
+        ("zh", "Tangent") => t("Tangent snap"),
+        _ => t(name),
+    }
+}
+
 /// Menu headings can differ from command or object labels (e.g. Czech Kótování / Kóta).
 /// Catalogs without a `menu` entry retain their ordinary translation.
 pub fn tr_menu<'a>(language: &str, source: &'a str) -> &'a str {

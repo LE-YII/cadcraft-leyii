@@ -33,7 +33,7 @@ use draw::{
 };
 pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
-pub(crate) use dyn_boxes::length_units;
+pub(crate) use dyn_boxes::{length_units, options_hint};
 use grid::draw_grid;
 use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
@@ -198,6 +198,7 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    body_drag: Option<BodyDrag>,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
     pub snap_menu: bool,
@@ -335,7 +336,15 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
         ui.ctx().request_repaint();
     }
     app.session.ctrl_down = p.mods.ctrl;
+    let switched = p.mods.shift != app.session.shift_down;
     app.session.shift_down = p.mods.shift;
+    if switched
+        && matches!(app.session.active_command_id(), Some("trim" | "extend"))
+        && app.session.person_input()
+        && let Some(prompt) = app.session.current_prompt().filter(|p| p.message.contains("Shift") || p.message.contains("shift-select"))
+    {
+        app.session.echo(prompt.message);
+    }
     ui.input(|i| {
         for event in &i.raw.events {
             if let egui::Event::MouseWheel { unit, .. } = event {
@@ -474,6 +483,15 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     let active_clip = &frame.active_clip;
     let scale = frame.xf.scale;
     let (hover, cursor) = (app.canvas.hover, app.canvas.cursor);
+    // Glyphs already have their own outline. Tint their existing triangles and single-width
+    // strokes without tracing each contour with the dashed geometry highlight.
+    let text_hover = hover.is_some_and(|h| {
+        app.session
+            .doc()
+            .is_ok_and(|d| d.entity(h).is_some_and(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Text(_) | cadcraft_doc::EntityKind::MText(_))))
+    });
+    let (hover_color, hover_look) =
+        if text_hover { (t.hover.gamma_multiply(0.78), Look { width: 1., dashed: false }) } else { (t.hover, preview_look) };
     app.canvas.hover_part.update(&app.session, hover, cursor, scale);
     // The active viewport's contents, drawn apart from the layout's list, under its own objects.
     // `masked`: its outline is in the stencil buffer this frame.
@@ -540,7 +558,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             {
                 c.vp_hover.update(st, &[h], scale);
                 let list = &c.vp_hover.list;
-                draw_highlight(&clipped, &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), t.hover, preview_look);
+                draw_highlight(&clipped, &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), hover_color, hover_look);
             }
             if let Some(look) = selection_look
                 && !sel.is_empty()
@@ -582,7 +600,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         } else if let Some(h) = *hover
             && !sel.contains(&h)
         {
-            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
+            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), hover_color, hover_look);
         }
         if let Some(look) = selection_look {
             if !sel.is_empty() {
@@ -656,6 +674,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if app.ui.show_command_line {
         crate::cmdline::show(app, ui, full);
     }
+    crate::cmdline::mode_feedback(app, ui, rect, hover_pos.filter(|_| inside));
     // Crosshair cursor.
     if inside && !on_menu {
         // Hide the OS cursor under the drawn crosshair, unless assistive tech needs it (#39).
@@ -682,6 +701,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             dynamic_input(app, painter, hp, fields);
         }
     }
+    crate::cmdline::cursor_input(app, ui, rect, hover_pos.filter(|_| inside));
     // Over the crosshair, so the row under the pointer reads clearly.
     cycle_list(app, painter);
     // No continuous repaint while hovering: input events repaint by themselves. Repainting every
@@ -883,6 +903,45 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     }
 }
 
+/// A press on a selected body can turn into one MOVE. A click stays a regular selection click.
+struct BodyDrag {
+    origin: Pos2,
+    base: Vec2,
+    uid: u64,
+    revision: u64,
+    handles: Vec<Handle>,
+}
+impl BodyDrag {
+    fn begin(app: &CadApp, xf: &Xf, pos: Pos2) -> Option<Self> {
+        let s = &app.session;
+        if s.prompting() || s.pending_window.is_some() || !app.cmd.buffer.is_empty() {
+            return None;
+        }
+        let st = s.state().ok()?;
+        if st.selection.is_empty() {
+            return None;
+        }
+        let base = xf.to_world(pos);
+        let picked = s.pick_object(&s.space(), base, s.settings.pickbox.max(1.0) * 1.5 / xf.scale).ok()??;
+        if !st.selection.contains(&picked) {
+            return None;
+        }
+        let handles: Vec<_> = s
+            .selection()
+            .into_iter()
+            .filter(|h| st.doc.entity(*h).is_some_and(|e| e.kind.transforms() && !st.doc.layer(&e.common.layer).is_some_and(|l| l.locked)))
+            .collect();
+        handles.contains(&picked).then_some(Self { origin: pos, base, uid: st.uid, revision: st.revision, handles })
+    }
+    fn valid(&self, app: &CadApp) -> bool {
+        !app.session.prompting() && app.session.state().is_ok_and(|st| st.uid == self.uid && st.revision == self.revision)
+    }
+    fn delta(&self, xf: &Xf, pos: Pos2) -> Option<Vec2> {
+        let d = xf.to_world(pos) - self.base;
+        (pos.distance(self.origin) > press::TOLERANCE && d.is_finite()).then_some(d)
+    }
+}
+
 struct PressContext {
     rect: Rect,
     xf: Xf,
@@ -907,10 +966,15 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     let mut click_used = false;
+    let cancel_drag = crate::framework::escape_pressed(ui.ctx());
+    if cancel_drag || app.canvas.body_drag.as_ref().is_some_and(|d| !d.valid(app)) {
+        click_used = app.canvas.body_drag.take().is_some();
+    }
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
+                app.canvas.body_drag = None;
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
@@ -929,6 +993,13 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     continue;
                 }
                 if press_takes(app, &xf, pos) {
+                    if !m.any()
+                        && !cancel_drag
+                        && let Some(drag) = BodyDrag::begin(app, &xf, pos)
+                    {
+                        app.canvas.body_drag = Some(drag);
+                        continue;
+                    }
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
                     app.canvas.press = Some(press::Press::new(pos, opened));
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
@@ -944,6 +1015,18 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 }
             }
             press::Step::Up(pos) => {
+                if let Some(drag) = app.canvas.body_drag.take() {
+                    click_used = true;
+                    if drag.valid(app) && rect.contains(pos) && !cancel_drag {
+                        if let Some(delta) = drag.delta(&xf, pos) {
+                            let handles = drag.handles.iter().map(|h| h.hex()).collect::<Vec<_>>();
+                            let _ = app.run("move", serde_json::json!({"handles":handles,"delta":[delta.x,delta.y]}));
+                        } else if let Err(err) = app.session.idle_click(drag.base, false) {
+                            app.session.echo(err.to_string());
+                        }
+                    }
+                    continue;
+                }
                 let Some(mut p) = app.canvas.press.take() else { continue };
                 click_used = true;
                 if p.is_on_grip() {
@@ -968,6 +1051,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         }
     }
     if !primary_down {
+        app.canvas.body_drag = None;
         // The button came up where we didn't see it (outside the window, say).
         app.canvas.press = None;
     }
@@ -1032,6 +1116,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
     let resp = ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag());
     focus_on_press(&resp);
+    if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+        app.cmd.at_bar = false;
+    }
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
@@ -1456,6 +1543,18 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         app.canvas.area_preview_cache.clear();
     }
 
+    if let (Some(d), Some(pos), Ok(st)) = (&app.canvas.body_drag, hover_pos, app.session.state())
+        && let Some(delta) = d.delta(&xf, pos)
+    {
+        if app.canvas.gpu.is_some() {
+            let drag = cadcraft_engine::Drag { handles: d.handles.clone(), matrix: Mat3::translate(delta), extra: Vec::new(), clipboard: false };
+            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&[], 0), bg, app.session.settings.transparency_display);
+        } else if let Some(list) = &app.canvas.list {
+            let moved = Xf { center: xf.center - delta, ..xf };
+            let prims = app.canvas.prim_index.prims(app.canvas.list_gen, list, &d.handles);
+            draw_highlight(painter, &moved, list, &prims, t.selection, Look { width: 1., dashed: false });
+        }
+    }
     // Rubber band preview of the active command.
     // `xf` is the space being edited: paper space, or model space inside the active viewport.
     // While the Array window is open the pointer is over it, so fall back to the last canvas
@@ -1501,6 +1600,25 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     if let Some(c) = band_to
         && let Some((corner, crossing)) = selection_band(&app.session, c)
     {
+        if app.session.active_command_id() == Some("erase") {
+            let pending = app.session.erase_candidates(corner, c, crossing);
+            if !pending.is_empty() {
+                let fade = Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, 175);
+                let look = Look { width: 2., dashed: false };
+                if let (Some(vp), Ok(st)) = (&active_vp, app.session.state()) {
+                    app.canvas.vp_hover.update(st, &pending, scale);
+                    let list = &app.canvas.vp_hover.list;
+                    let clip = Rect::from_two_pos(
+                        xf_paper.to_screen(vp.center.xy() - Vec2::new(vp.width, vp.height) * 0.5),
+                        xf_paper.to_screen(vp.center.xy() + Vec2::new(vp.width, vp.height) * 0.5),
+                    );
+                    draw_highlight(&painter.with_clip_rect(clip.intersect(rect)), &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), fade, look);
+                } else if let Some(list) = &app.canvas.list {
+                    let prims = app.canvas.prim_index.prims(app.canvas.list_gen, list, &pending);
+                    draw_highlight(painter, &xf, list, &prims, fade, look);
+                }
+            }
+        }
         // The world box it selects (turned in a twisted view).
         let corners = [corner, Vec2::new(c.x, corner.y), c, Vec2::new(corner.x, c.y)].map(|q| xf.to_screen(q));
         if let Some(fill) = selection_area_fill(&app.session.settings, crossing) {

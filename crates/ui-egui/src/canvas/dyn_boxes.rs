@@ -18,7 +18,8 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
     let Some(prompt) = app.session.current_prompt() else { return };
     // DYNPROMPT = 0: no prompt beside the cursor (the value boxes stay).
     let show_prompt = app.session.settings.dynprompt;
-    let options = show_prompt && !prompt.keywords.is_empty();
+    let font = if app.options.large_dynamic_text { crate::theme::body() } else { crate::theme::small() };
+    let options = show_prompt && app.options.dynamic_hints && !prompt.keywords.is_empty();
     // An angle about the base (a rotation grip): one angle box, as AutoCAD shows it.
     if !fields
         && prompt.angle
@@ -28,7 +29,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
         let value = if typed { app.cmd.buffer.clone() } else { app.session.live_value(c).unwrap_or_default() };
-        let r = value_box(p, at, message, &value, typed, None, options);
+        let r = value_box(p, at, message, &value, typed, None, options, font);
         options_menu(app, p, r, hover);
         return;
     }
@@ -40,7 +41,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
         let (value, note) = factor_box_texts(&app.session, &prompt, &app.cmd.buffer, c);
-        let r = value_box(p, at, message, &value, typed, note.as_deref(), options);
+        let r = value_box(p, at, message, &value, typed, note.as_deref(), options, font);
         options_menu(app, p, r, hover);
         return;
     }
@@ -50,8 +51,18 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         && let Some(c) = app.canvas.cursor
     {
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
-        let r =
-            dynamic_input_boxes(p, at, message, &f, &e, c, (app.cmd.first_active(), app.cmd.second_locked()), options, length_units(&app.session));
+        let r = dynamic_input_boxes(
+            p,
+            at,
+            message,
+            &f,
+            &e,
+            c,
+            (app.cmd.first_active(), app.cmd.second_locked()),
+            options,
+            length_units(&app.session),
+            font,
+        );
         options_menu(app, p, r, hover);
         return;
     }
@@ -74,7 +85,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         text = format!("{}   {}, {}", crate::i18n::t(&prompt.message), distance_text(&app.session, c.x), distance_text(&app.session, c.y));
     }
     let t = Tokens::get();
-    let galley = p.layout_no_wrap(text, crate::theme::small(), t.text);
+    let galley = p.layout_no_wrap(text, font, t.text);
     let hint = if options { OPTIONS_HINT_W } else { 0.0 };
     let r = tooltip_frame(p, at, galley.size() + vec2(12.0 + hint, 8.0));
     p.galley(r.min + vec2(6.0, 4.0), galley, t.text);
@@ -122,7 +133,7 @@ const OPTIONS_HINT_W: f32 = 14.0;
 
 /// The down-arrow sign at the right end of the tooltip `r`: the prompt has options, and Down
 /// Arrow lists them.
-fn options_hint(p: &egui::Painter, r: Rect) {
+pub(crate) fn options_hint(p: &egui::Painter, r: Rect) {
     let t = Tokens::get();
     let c = pos2(r.right() - OPTIONS_HINT_W / 2.0 - 2.0, r.center().y + 1.0);
     p.add(Shape::convex_polygon(vec![pos2(c.x - 4.0, c.y - 2.5), pos2(c.x + 4.0, c.y - 2.5), pos2(c.x, c.y + 2.5)], t.text_dim, Stroke::NONE));
@@ -170,9 +181,9 @@ fn tooltip_frame(p: &egui::Painter, at: Pos2, size: egui::Vec2) -> Rect {
 /// The Dynamic Input tooltip for one value (an angle, a scale factor): the prompt and one box,
 /// holding what was typed (full text colour, with the caret) or the live value (dimmed), and the
 /// `note` after the box when there is one (dimmed: a scale factor's resulting size).
-fn value_box(p: &egui::Painter, at: Pos2, message: &str, value: &str, typed: bool, note: Option<&str>, options: bool) -> Rect {
+#[allow(clippy::too_many_arguments)]
+fn value_box(p: &egui::Painter, at: Pos2, message: &str, value: &str, typed: bool, note: Option<&str>, options: bool, font: egui::FontId) -> Rect {
     let t = Tokens::get();
-    let font = crate::theme::small();
     let msg = p.layout_no_wrap(message.to_owned(), font.clone(), t.text_dim);
     let note = note.map(|n| p.layout_no_wrap(n.to_owned(), font.clone(), note_color(&t)));
     let val = p.layout_no_wrap(value.to_owned(), font, if typed { t.text } else { t.text_faint });
@@ -229,10 +240,10 @@ fn dynamic_input_boxes(
     (first_active, second_locked): (bool, bool),
     options: bool,
     (lu, lp): (i64, i64),
+    font: egui::FontId,
 ) -> Rect {
     use crate::dyninput::Format;
     let t = Tokens::get();
-    let font = crate::theme::small();
     let dist = |v: f64| cadcraft_engine::units::format_distance(v, lu, lp);
     let (live_first, live_second) = f.live(e.format, cursor);
     let live_second = match e.format {

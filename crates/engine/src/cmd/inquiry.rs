@@ -403,7 +403,30 @@ fn list_text(s: &Session, h: Handle) -> String {
             t.push_str(&format!("\n        elevation   {}", fmt_d(s, z)));
             for v in &p.vertices {
                 t.push_str(&format!("\n          at point  X={}  Y={}  Z={}", fmt_d(s, v.p.x), fmt_d(s, v.p.y), fmt_d(s, z)));
+                if v.start_width != 0. || v.end_width != 0. {
+                    t.push_str(&format!("  start width {}  end width {}", fmt_d(s, v.start_width), fmt_d(s, v.end_width)));
+                }
             }
+        }
+        EntityKind::Polyline3d(p) => {
+            let mut length: f64 = p.points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+            if p.closed
+                && let (Some(first), Some(last)) = (p.points.first(), p.points.last())
+            {
+                length += (*last - *first).len();
+            }
+            let (state, measure) = if p.closed { ("Closed", "perimeter") } else { ("Open", "length") };
+            t.push_str(&format!("\n            {state}\n        {measure}   {}", fmt_d(s, length)));
+            for v in &p.points {
+                t.push_str(&format!("\n          at point  X={}  Y={}  Z={}", fmt_d(s, v.x), fmt_d(s, v.y), fmt_d(s, v.z)));
+            }
+        }
+        EntityKind::MText(tx) => {
+            t.push_str(&format!(
+                "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           width {}\n           text {}\n        rotation angle {}",
+                tx.style, fmt_d(s, tx.insert.x), fmt_d(s, tx.insert.y), fmt_d(s, tx.insert.z),
+                fmt_d(s, tx.height), fmt_d(s, tx.width), cadcraft_fonts::plain_mtext(&tx.contents), fmt_a(s, tx.rotation)
+            ));
         }
         EntityKind::Text(tx) => {
             t.push_str(&format!(
@@ -950,6 +973,9 @@ impl Interactive for DistM {
                 for l in t.lines() {
                     s.echo(l.to_string());
                 }
+                if s.person_input() {
+                    s.distance_readout = Some(t);
+                }
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
                 s.last_point = first;
@@ -1007,6 +1033,21 @@ impl Interactive for IdM {
     }
 }
 
+fn echo_list(s: &mut Session, mut handles: Vec<Handle>) {
+    if let Ok(d) = s.doc() {
+        handles.sort_by_key(|h| d.entity(*h).map(|e| e.kind.dxf_name()));
+    }
+    let mark = s.log_mark();
+    for h in handles {
+        for line in list_text(s, h).lines() {
+            s.echo(line);
+        }
+    }
+    if s.person_input() && s.log_mark() > mark {
+        s.list_mark = Some(mark);
+    }
+}
+
 #[derive(Default)]
 struct ListM {
     sel: super::machines::SelectPhase,
@@ -1019,13 +1060,7 @@ impl Interactive for ListM {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.sel = super::machines::SelectPhase::begin(s);
         if self.sel.done {
-            let hs = self.sel.picked.clone();
-            for h in hs {
-                let t = list_text(s, h);
-                for l in t.lines() {
-                    s.echo(l.to_string());
-                }
-            }
+            echo_list(s, self.sel.picked.clone());
             return Ok(Step::Done);
         }
         Ok(Step::Continue)
@@ -1038,12 +1073,7 @@ impl Interactive for ListM {
             super::machines::SelOutcome::More => Ok(Step::Continue),
             super::machines::SelOutcome::Empty => Ok(Step::Done),
             super::machines::SelOutcome::Done(hs) => {
-                for h in hs {
-                    let t = list_text(s, h);
-                    for l in t.lines() {
-                        s.echo(l.to_string());
-                    }
-                }
+                echo_list(s, hs);
                 Ok(Step::Done)
             }
         }
@@ -1319,6 +1349,46 @@ mod tests {
     use cadcraft_doc::Handle;
 
     use super::*;
+
+    #[test]
+    fn two_point_readout_follows_history_until_cancel_or_next_command() {
+        let mut s = Session::new();
+        for next in ["", "dist", "line"] {
+            s.start("di").unwrap();
+            s.input(Input::Point(Vec2::ZERO)).unwrap();
+            let mark = s.log_mark();
+            s.input(Input::Point(Vec2::new(3., 4.))).unwrap();
+            assert_eq!(s.distance_readout.as_ref().unwrap(), &s.log_since(mark).join("\n"));
+            assert_eq!(s.distance, 5.);
+            if next.is_empty() {
+                s.cancel();
+            } else {
+                s.start(next).unwrap();
+            }
+            assert!(s.distance_readout.is_none());
+            s.cancel();
+        }
+    }
+
+    #[test]
+    fn list_marks_only_interactive_output_and_groups_closed_polylines() {
+        let mut s = Session::new();
+        for x in [0, 10] {
+            s.execute("pline", &json!({"vertices":[[x,0],[x+4,0],[x+4,3]],"closed":true})).unwrap();
+            s.execute("line", &json!({"points":[[x,0],[x,5]]})).unwrap();
+        }
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        s.set_selection(handles);
+        s.execute("list", &json!({})).unwrap();
+        assert!(s.list_mark.is_none());
+        s.start("li").unwrap();
+        let report = s.log_since(s.list_mark.unwrap()).join("\n");
+        assert_eq!(report.matches("Closed").count(), 2);
+        assert_eq!(report.matches("perimeter").count(), 2);
+        assert_eq!(report.matches("at point").count(), 6);
+        let types: Vec<_> = report.lines().filter_map(|line| line.split_once("     Layer:").map(|(kind, _)| kind.trim())).collect();
+        assert_eq!(types, ["LINE", "LINE", "LWPOLYLINE", "LWPOLYLINE"]);
+    }
 
     /// #1440 review: a value one ulp past its bound (a border rectangle's shoelace area against
     /// the extents' `width * height`) is rounding, not a bug; a value clearly past it still is.

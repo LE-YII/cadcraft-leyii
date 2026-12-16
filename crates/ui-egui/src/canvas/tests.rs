@@ -2,6 +2,34 @@ use super::cursor::tooltip_angle;
 use super::*;
 use cadcraft_render::DPrim;
 
+#[test]
+fn selected_body_drag_observes_tolerance_and_erase_preview_is_temporary() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for y in [0, 5] {
+        app.run("line", serde_json::json!({"points":[[0,y],[10,y]]})).unwrap();
+    }
+    let handles: Vec<_> = app.session.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(500., 300.)), center: Vec2::ZERO, scale: 10., twist: 0. };
+    let at = xf.to_screen(Vec2::new(3., 0.));
+    assert!(BodyDrag::begin(&app, &xf, at).is_none());
+    app.session.set_selection(handles.clone());
+    let drag = BodyDrag::begin(&app, &xf, at).unwrap();
+    assert_eq!(drag.handles.len(), 2);
+    assert!(drag.delta(&xf, at + vec2(2., 1.)).is_none());
+    assert_eq!(drag.delta(&xf, at + vec2(20., -10.)), Some(Vec2::new(2., 1.)));
+    app.session.set_selection(Vec::new());
+    let a = Vec2::new(1., -1.);
+    let b = Vec2::new(8., 1.);
+    assert!(app.session.erase_candidates(b, a, true).is_empty());
+    app.session.start("erase").unwrap();
+    assert!(!drag.valid(&app));
+    assert!(app.session.erase_candidates(a, b, false).is_empty());
+    assert_eq!(app.session.erase_candidates(b, a, true).len(), 1);
+    app.session.cancel();
+    assert!(app.session.erase_candidates(b, a, true).is_empty());
+    assert!(handles.iter().all(|h| app.session.doc().unwrap().entity(*h).is_some()));
+}
+
 /// Tracking tooltips give angles in the current UCS: a path along a UCS turned 30° reads 0°,
 /// one along World X reads 330°, and the World UCS reads world angles.
 #[test]

@@ -51,6 +51,7 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
     // its first piece under the object's handle and the others under new ones, so only the first
     // stays one of the picked edges, as in a run of trims on the drawing itself.
+    // The outer walk already restricts original handles. Only replacement pieces need a membership test.
     let is_edge = |h: &Handle| edges.only.is_none_or(|es| es.contains(h));
     let mut visit = |e: &Entity| {
         if !d.is_visible(e) {
@@ -64,7 +65,7 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
                     }
                 }
             }
-            None if e.handle != exclude && is_edge(&e.handle) => add(&e.kind),
+            None if e.handle != exclude => add(&e.kind),
             None => {}
         }
     };
@@ -92,12 +93,33 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
 /// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
 /// drawn as. A proxy gives the graphics drawing `d` draws of it ([`drawn_prims`]).
 fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
-    let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
-        Some(prims) => prims,
-        None => drawn_prims(d, kind).iter().map(|p| placed(p, place)).collect(),
+    // The common model-space cases need neither a temporary primitive list nor a transform.
+    if place.is_none() && !implied {
+        match kind {
+            EntityKind::Line(l) => return out.push(Segment::Line(Line::new(l.a.xy(), l.b.xy()))),
+            EntityKind::Arc(a) => return out.push(Segment::Arc { arc: Arc::new(a.center.xy(), a.radius, a.start, a.end), ccw: true }),
+            EntityKind::Circle(c) => {
+                return out.push(Segment::Arc { arc: Arc { center: c.center.xy(), radius: c.radius, start: 0., end: TAU - 1e-12 }, ccw: true });
+            }
+            EntityKind::Point(_) => return,
+            _ => {}
+        }
+    }
+    let mut append = |p: &Prim| match p {
+        Prim::Seg(seg) => out.push(*seg),
+        _ => out.extend(prim_to_segments(p)),
     };
-    for p in &prims {
-        out.extend(prim_to_segments(p));
+    if let Some(prims) = implied.then(|| implied_edge(kind, place)).flatten() {
+        for p in &prims {
+            append(p);
+        }
+    } else {
+        for p in drawn_prims(d, kind) {
+            match place {
+                Some(m) => append(&crate::snap::xform_prim(&p, m)),
+                None => append(&p),
+            }
+        }
     }
 }
 
@@ -227,7 +249,11 @@ pub(crate) fn json_pick_error(s: &Session, h: Handle, pick: Vec2, edges: Edges, 
 /// ([`replace_with_pieces`]).
 pub(crate) fn trim(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<Vec<Handle>> {
     let cut = edge_segments(s, edges, h)?;
-    match trimmed(s, h, pick, edges, &cut)? {
+    trim_with_edges(s, h, pick, edges, &cut)
+}
+
+pub(crate) fn trim_with_edges(s: &mut Session, h: Handle, pick: Vec2, edges: Edges, cut: &[Segment]) -> Result<Vec<Handle>> {
+    match trimmed(s, h, pick, edges, cut)? {
         Some(pieces) => replace_with_pieces(s, h, pieces),
         None => Ok(vec![h]),
     }
@@ -668,7 +694,11 @@ fn extend_arc_segment(ga: &Arc, end: Vec2, sweep: f64, cut: &[Segment]) -> Optio
 /// Extend the end of `h` nearest `pick` to the nearest boundary edge.
 pub(crate) fn extend(s: &mut Session, h: Handle, pick: Vec2, edges: Edges) -> Result<()> {
     let cut = edge_segments(s, edges, h)?;
-    let new_kind = extended(s, h, pick, &cut)?;
+    extend_with_edges(s, h, pick, &cut)
+}
+
+pub(crate) fn extend_with_edges(s: &mut Session, h: Handle, pick: Vec2, cut: &[Segment]) -> Result<()> {
+    let new_kind = extended(s, h, pick, cut)?;
     s.doc_mut()?.modify_entity(h, |e| e.kind = new_kind)?;
     Ok(())
 }

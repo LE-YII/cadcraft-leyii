@@ -602,7 +602,7 @@
 	Quick	快速
 	Quick Dimension	快速标注
 	Quick Leader	快速引线
-	Quick Properties	快速特性
+	Quick Properties	快捷特性
 	Quick Select	快速选择
 	Quick Select Properties	快速选择特性
 	Quick Select...	快速选择...
@@ -717,10 +717,10 @@
 	Select object	选择对象
 	Select object to dimension	选择要标注的对象
 	Select object to divide	选择要定数等分的对象
-	Select object to extend or shift-select to trim	选择要延伸的对象，或按 Shift 键选择要裁剪的对象
+	Select object to extend or shift-select to trim	选择要延伸的对象，按住 Shift 切换为修剪
 	Select object to measure	选择要度量的对象
 	Select object to offset	选择要偏移的对象
-	Select object to trim or shift-select to extend	选择要裁剪的对象，或按 Shift 键选择要延伸的对象
+	Select object to trim or shift-select to extend	选择要修剪的对象，按住 Shift 切换为延伸
 	Select objects	选择对象
 	Select objects (crossing window first corner)	选择对象（指定交叉窗口第一个角点）
 	Select objects to array.	选择要阵列的对象。
@@ -950,7 +950,7 @@
 	Transparency	透明度
 	Trim	修剪
 	True Color	真彩色
-	Turn All Layers On	打开所有图层
+	Turn All Layers On	图层全开
 	Turn Off Layer	关闭图层
 	Turn Quick Properties off (QPMODE)	关闭快速特性 (QPMODE)
 	Type	类型
@@ -1124,7 +1124,7 @@
 	Grip size	夹点大小
 	Select objects first, then choose a command	先选择对象，然后选择命令
 	Hold Shift to add to the selection	按住 Shift 键添加到选择
-	Show Quick Properties for selected objects	显示所选对象的快速特性
+	Show Quick Properties for selected objects	为选中的对象显示快捷特性
 	Largest array	最大阵列数
 	An array that would create more objects than this is refused.	将拒绝创建超出此对象数量的阵列。
 	Time-sensitive right-click: a quick click is Enter, holding opens the menu	时间敏感右键：快速点击相当于回车，按住不放打开菜单
@@ -2118,3 +2118,69 @@ menu	View	视图
 	Dock bottom	停靠到底部
 	Float toolbar	浮动工具栏
 	Insert in this row	插入当前行或列
+	Deferred Perpendicular	延迟垂足
+	Deferred Tangent	延迟切点
+	Select object to extend or release Shift to trim	正在延伸，松开 Shift 恢复修剪
+	Select object to trim or release Shift to extend	正在修剪，松开 Shift 恢复延伸
+	Text Window	文本窗口
+	<Ortho on>	<正交 开>
+	<Ortho off>	<正交 关>
+	<Polar on>	<极轴追踪 开>
+	<Polar off>	<极轴追踪 关>
+	<Grid on>	<栅格 开>
+	<Grid off>	<栅格 关>
+	<Snap on>	<捕捉 开>
+	<Snap off>	<捕捉 关>
+	<Osnap on>	<对象捕捉 开>
+	<Osnap off>	<对象捕捉 关>
+	<Object Snap Tracking on>	<对象捕捉追踪 开>
+	<Object Snap Tracking off>	<对象捕捉追踪 关>
+	<Dynamic Input on>	<动态输入 开>
+	<Dynamic Input off>	<动态输入 关>
+	<Lineweight on>	<线宽 开>
+	<Lineweight off>	<线宽 关>
+	<Transparency on>	<透明度 开>
+	<Transparency off>	<透明度 关>
+	<Quick Properties on>	<快捷特性 开>
+	<Quick Properties off>	<快捷特性 关>
+	<Selection Cycling on>	<选择循环 开>
+	<Selection Cycling off>	<选择循环 关>
+	<Isodraft on>	<等轴测绘图 开>
+	<Isodraft off>	<等轴测绘图 关>
+	<Isodraft Left>	<等轴测绘图 左>
+	<Isodraft Right>	<等轴测绘图 右>
+	<Isodraft Top>	<等轴测绘图 上>
+	Show UCS axis guides	显示坐标轴辅助线
+	Snap and Grid Settings...	捕捉和栅格设置...
+	Polar Tracking Settings...	极轴追踪设置...
+	Object Snap Settings...	对象捕捉设置...
+	Dynamic Input Settings...	动态输入设置...
+	Quick Properties Settings...	快捷特性设置...
+	Selection Cycling Settings...	选择循环设置...
+	3D Object Snap	三维对象捕捉
+	3D object snaps are not available in the 2D drawing view.	当前二维绘图区暂不支持三维对象捕捉。
+	Changes apply on OK. F7 toggles the grid, F9 snap, F3 object snap and F12 dynamic input.	单击“确定”后应用修改。F7 切换栅格，F9 切换捕捉，F3 切换对象捕捉，F12 切换动态输入。
+	Show overlap badge	显示重叠标记
+	Show badge and object list	显示标记和对象列表
+	Pointer Input	指针输入
+	Dimensional Input	标注输入
+	One dimension	一个标注
+	Two dimensions	两个标注
+	Custom grip dimensions	自定义夹点标注
+	Length change	长度变化
+	Absolute angle	绝对角度
+	Angle change	角度变化
+	Dynamic Prompts	动态提示
+	Show command input and prompting near the crosshairs	在光标旁显示命令输入和提示
+	Show additional tips	显示更多提示
+	Larger tooltip text	放大工具提示文字
+	Turn Other Layers Off	关闭其他
+	Turn off other layers	关闭其它
+	All layers on	全部打开
+	Layer command aliases	图层命令别名
+	Invalid or conflicting alias	别名无效或已被占用
+	Distance = {distance},  Angle in XY Plane = {xy},  Angle from XY Plane = {elevation}	距离 = {distance}，XY 平面内角度 = {xy}，与 XY 平面夹角 = {elevation}
+	Delta X = {x},  Delta Y = {y},   Delta Z = {z}	ΔX = {x}，ΔY = {y}，ΔZ = {z}
+	Enable selection cycling	启用选择循环
+	Perpendicular snap	垂足
+	Tangent snap	切点

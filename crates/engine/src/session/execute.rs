@@ -36,6 +36,10 @@ impl Session {
         }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
+        // Read-only requests from the host must not dismiss an interactive measurement.
+        if spec.undoable {
+            self.distance_readout = None;
+        }
         let run = spec.run;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
         let result = match result {

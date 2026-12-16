@@ -136,6 +136,10 @@ pub struct UiOptions {
     pub model_background: Option<Color32>,
     /// The sheet colour on layout tabs; `None` is white.
     pub paper_background: Option<Color32>,
+    /// UCS construction axes in the drawing viewport, independent of the grid and UCS icon.
+    pub show_ucs_axes: bool,
+    pub dynamic_hints: bool,
+    pub large_dynamic_text: bool,
     /// Object snap marker size in points.
     pub snap_marker_size: f32,
     /// The selection highlight colour; `None` keeps the theme's.
@@ -166,6 +170,9 @@ impl Default for UiOptions {
         UiOptions {
             model_background: None,
             paper_background: None,
+            show_ucs_axes: false,
+            dynamic_hints: true,
+            large_dynamic_text: false,
             snap_marker_size: theme::SNAP_MARKER,
             selection_color: None,
             time_sensitive_right_click: true,
@@ -236,6 +243,9 @@ struct UiChanges {
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
+    show_ucs_axes: Option<bool>,
+    dynamic_hints: Option<bool>,
+    large_dynamic_text: Option<bool>,
     snap_marker_size: Option<f32>,
     save_version: Option<crate::SaveVersion>,
     savetime: Option<u32>,
@@ -278,6 +288,9 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
         "selectionColor" => c.selection_color = Some(color_param(key, v)?),
+        "showUcsAxes" => c.show_ucs_axes = Some(v.as_bool().ok_or("showUcsAxes must be true or false")?),
+        "dynamicHints" => c.dynamic_hints = Some(v.as_bool().ok_or("dynamicHints must be true or false")?),
+        "largeDynamicText" => c.large_dynamic_text = Some(v.as_bool().ok_or("largeDynamicText must be true or false")?),
         "snapMarkerSize" => {
             let n = v.as_f64().filter(|n| SNAP_MARKER_SIZES.contains(&(*n as f32)) && n.is_finite()).ok_or("snapMarkerSize must be from 5 to 31")?;
             c.snap_marker_size = Some(n as f32);
@@ -338,6 +351,9 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
+    m.insert("showUcsAxes".into(), json!(o.show_ucs_axes));
+    m.insert("dynamicHints".into(), json!(o.dynamic_hints));
+    m.insert("largeDynamicText".into(), json!(o.large_dynamic_text));
     m.insert("snapMarkerSize".into(), json!(o.snap_marker_size));
     m.insert("interfaceScale".into(), json!(o.interface_scale));
     m.insert("saveVersion".into(), json!(app.ui.save_version));
@@ -407,6 +423,15 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(c) = ui.selection_color {
         app.options.selection_color = c;
+    }
+    if let Some(value) = ui.show_ucs_axes {
+        app.options.show_ucs_axes = value;
+    }
+    if let Some(value) = ui.dynamic_hints {
+        app.options.dynamic_hints = value;
+    }
+    if let Some(value) = ui.large_dynamic_text {
+        app.options.large_dynamic_text = value;
     }
     if let Some(n) = ui.snap_marker_size {
         app.options.snap_marker_size = n;
@@ -495,6 +520,9 @@ impl CadApp {
             "modelBackground": color_json(self.options.model_background),
             "paperBackground": color_json(self.options.paper_background),
             "selectionColor": color_json(self.options.selection_color),
+            "showUcsAxes": self.options.show_ucs_axes,
+            "dynamicHints": self.options.dynamic_hints,
+            "largeDynamicText": self.options.large_dynamic_text,
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
             "rightClickDuration": self.options.right_click_hold_ms,
@@ -528,6 +556,9 @@ impl CadApp {
             "modelBackground",
             "paperBackground",
             "selectionColor",
+            "showUcsAxes",
+            "dynamicHints",
+            "largeDynamicText",
             "snapMarkerSize",
             "timeSensitiveRightClick",
             "rightClickDuration",
@@ -554,6 +585,15 @@ impl CadApp {
         if let Some(sel) = c.selection_color {
             self.options.selection_color = sel;
         }
+        if let Some(value) = c.show_ucs_axes {
+            self.options.show_ucs_axes = value;
+        }
+        if let Some(value) = c.dynamic_hints {
+            self.options.dynamic_hints = value;
+        }
+        if let Some(value) = c.large_dynamic_text {
+            self.options.large_dynamic_text = value;
+        }
         if let Some(n) = c.snap_marker_size {
             self.options.snap_marker_size = n;
         }
@@ -573,6 +613,21 @@ impl CadApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axes_persist_independently_of_grid() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        assert!(!app.options.show_ucs_axes);
+        let grid = app.session.settings.gridmode;
+        app.run("options", json!({"showUcsAxes": true})).unwrap();
+        assert_eq!(app.session.settings.gridmode, grid);
+        let saved: Value = serde_json::from_str(&app.profile_json()).unwrap();
+        let mut restored = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        restored.load_profile(&json!({"showUcsAxes":saved["showUcsAxes"]}).to_string());
+        restored.start("grid");
+        assert_ne!(restored.session.settings.gridmode, grid);
+        assert!(restored.options.show_ucs_axes);
+    }
 
     #[test]
     fn hex_colours_round_trip_and_bad_ones_are_refused() {

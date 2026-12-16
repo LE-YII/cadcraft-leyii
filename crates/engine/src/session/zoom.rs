@@ -56,7 +56,11 @@ impl Session {
         let v = st.view();
         let h = (v.height / factor).clamp(1e-9, Self::MAX_ZOOM_HEIGHT);
         let k = h / v.height;
-        let c = about + (v.center - about) * k;
+        // Apply just the displacement, retaining low bits at large world coordinates.
+        let c = v.center + (about - v.center) * (1.0 - k);
+        if !c.is_finite() {
+            return Ok(());
+        }
         st.set_view_quiet(View { center: c, height: h, twist: v.twist });
         Ok(())
     }

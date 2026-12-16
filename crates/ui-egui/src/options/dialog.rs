@@ -262,6 +262,10 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
     });
     ui.add_space(6.0);
+    let mut axes = app.options.show_ucs_axes;
+    if ui.checkbox(&mut axes, crate::tl!("Show UCS axis guides")).changed() {
+        changes.insert("showUcsAxes".into(), json!(axes));
+    }
     let mut system_cursor = app.ui.system_cursor;
     if ui.checkbox(&mut system_cursor, crate::tl!("Keep the system cursor visible over the drawing area")).changed() {
         changes.insert("systemCursor".into(), json!(system_cursor));

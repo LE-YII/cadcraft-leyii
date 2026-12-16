@@ -26,6 +26,17 @@ impl Session {
         (p - corner).rotate(twist).x < 0.0
     }
 
+    /// A live ERASE rectangle uses the same group, viewport and lock rules as a confirmed pick.
+    pub fn erase_candidates(&self, corner: Vec2, end: Vec2, crossing: bool) -> Vec<Handle> {
+        let Some(r) = self.running.as_ref().filter(|r| r.id == "erase") else { return Vec::new() };
+        let Ok(d) = self.doc() else { return Vec::new() };
+        if !corner.is_finite() || !end.is_finite() || r.machine.prompt(self).message == "Remove objects" {
+            return Vec::new();
+        }
+        let hits = select::select_window_in(d, &self.space(), self.viewport_frozen(), Bounds2::new(corner, end), crossing);
+        cmd::groups::expand(self, hits).into_iter().filter(|h| !cmd::curves::is_locked(self, *h)).collect()
+    }
+
     /// A click with no command running: pick/toggle objects or start a selection window.
     ///
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick

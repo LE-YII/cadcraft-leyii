@@ -442,6 +442,7 @@ pub struct CadApp {
     pub autosave_notice: Option<autosave::AutosaveNotice>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
+    pub(crate) drafting_dlg: Option<dialogs::Drafting>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     /// The Array dialog while open or picking ([`arraydlg`]).
@@ -529,6 +530,7 @@ impl CadApp {
             fault: fault::UiFault::default(),
             autosave_notice: None,
             alias_dlg: None,
+            drafting_dlg: None,
             hatch_dlg: None,
             array_dlg: None,
             attedit: attedit::State::default(),
@@ -728,6 +730,7 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        self.session.distance_readout = None;
         if clipboard::defer(self, name, None) {
             return;
         }
@@ -767,6 +770,7 @@ impl CadApp {
             return None;
         }
         if !self.session.prompting() {
+            self.session.distance_readout = None;
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
             let json_form = text.trim_start().get(first.len()..).is_some_and(|rest| rest.trim_start().starts_with('{'));
@@ -1430,6 +1434,7 @@ impl CadApp {
             }
         });
         cmdline::show_docked(self, ui);
+        cmdline::history_window(self, ui.ctx());
         toolbars::finish(self, ui);
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());

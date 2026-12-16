@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use super::curves::KW;
 use super::helpers::{line, lwpoly, rect_vertices};
 use super::modify::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extend_with_edges, extended, json_pick_error, trim, trim_kind,
+    trim_with_edges, trimmed,
 };
 use super::{bad, point_param, points_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -49,11 +50,22 @@ fn misses_edges(e: &EngineError) -> bool {
 /// Trim or extend `h` at `at`. A Quick-mode (`quick`) trim of an object no cutting edge crosses
 /// erases it. Returns what `h` became: its pieces, `h` itself first (none when it was erased).
 fn apply(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, quick: bool) -> Result<Vec<Handle>> {
+    apply_cached(s, h, at, extending, edges, quick, None)
+}
+
+fn apply_cached(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: Edges, quick: bool, cut: Option<&[Segment]>) -> Result<Vec<Handle>> {
     if extending {
-        extend(s, h, at, edges)?;
+        match cut {
+            Some(c) => extend_with_edges(s, h, at, c)?,
+            None => extend(s, h, at, edges)?,
+        }
         return Ok(vec![h]);
     }
-    match trim(s, h, at, edges) {
+    let result = match cut {
+        Some(c) => trim_with_edges(s, h, at, edges, c),
+        None => trim(s, h, at, edges),
+    };
+    match result {
         Err(e) if quick && misses_edges(&e) => {
             s.doc_mut()?.remove_entity(h);
             Ok(Vec::new())
@@ -124,7 +136,8 @@ fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2
         Line::new(bx.max, Vec2::new(bx.min.x, bx.max.y)),
         Line::new(Vec2::new(bx.min.x, bx.max.y), bx.min),
     ];
-    let inside = |p: Vec2| bx.expand(tol).contains(p);
+    let expanded = bx.expand(tol);
+    let inside = |p: Vec2| expanded.contains(p);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
     for h in crate::select::select_window_in(d, &space, s.viewport_frozen(), bx, true) {
         let Some(e) = d.entity(h) else { continue };
@@ -371,6 +384,8 @@ pub(crate) struct TrimM {
 /// moving the cursor along one object cheap.
 struct CutCache {
     doc: usize,
+    revision: u64,
+    space: cadcraft_doc::Space,
     h: Handle,
     quick: bool,
     implied: bool,
@@ -386,11 +401,17 @@ impl TrimM {
     /// change nothing or can't be worked out; the rollover highlight then shows the whole object.
     fn change(&self, s: &Session, h: Handle, cursor: Vec2) -> Option<Vec<EntityKind>> {
         let (quick, implied) = (quick_mode(s), edge_mode(s));
-        let doc = Arc::as_ptr(&s.state().ok()?.doc) as usize;
+        let st = s.state().ok()?;
+        let doc = Arc::as_ptr(&st.doc) as usize;
+        let revision = st.revision;
+        let space = s.space();
         let mut cache = self.cut.borrow_mut();
-        if !cache.as_ref().is_some_and(|c| c.doc == doc && c.h == h && c.quick == quick && c.implied == implied) {
+        if !cache
+            .as_ref()
+            .is_some_and(|c| c.doc == doc && c.revision == revision && c.space == space && c.h == h && c.quick == quick && c.implied == implied)
+        {
             let cut = edge_segments(s, self.edges(quick, implied), h).ok()?;
-            *cache = Some(CutCache { doc, h, quick, implied, cut });
+            *cache = Some(CutCache { doc, revision, space, h, quick, implied, cut });
         }
         let cut = &cache.as_ref()?.cut;
         let d = s.doc().ok()?;
@@ -503,6 +524,10 @@ impl Interactive for TrimM {
         } else if !quick {
             self.select_edges(s);
         }
+        if s.person_input() && matches!(self.stage, Stage::Pick) {
+            let prompt = self.prompt(s);
+            s.echo(prompt.message);
+        }
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {
@@ -559,8 +584,8 @@ impl Interactive for TrimM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        // The edges may change (picked again, Undo): gather them afresh for the highlight.
-        self.cut.take();
+        // Consume once. An answer can replace the picked edges or undo the preceding edit.
+        let preview = self.cut.take();
         let quick = quick_mode(s);
         let implied = edge_mode(s);
         let extending = self.extend ^ (s.shift_down && s.person_input());
@@ -673,7 +698,19 @@ impl Interactive for TrimM {
                         self.stage = if quick { Stage::QuickFence(p) } else { Stage::Crossing(Some(p)) };
                         return Ok(Step::Continue);
                     };
-                    let r = self.step(s, |m, s| apply(s, h, p, extending, m.edges(quick, implied), quick).map(|_| ()));
+                    let st = s.state()?;
+                    let cut = preview
+                        .as_ref()
+                        .filter(|c| {
+                            c.h == h
+                                && c.quick == quick
+                                && c.implied == implied
+                                && c.revision == st.revision
+                                && c.doc == Arc::as_ptr(&st.doc) as usize
+                                && c.space == s.space()
+                        })
+                        .map(|c| c.cut.as_slice());
+                    let r = self.step(s, |m, s| apply_cached(s, h, p, extending, m.edges(quick, implied), quick, cut).map(|_| ()));
                     if let Err(e) = r {
                         s.echo(e.to_string());
                     }

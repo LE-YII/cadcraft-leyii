@@ -12,6 +12,13 @@ fn toggle(s: &mut Session, p: &Value, get: fn(&mut crate::Settings) -> &mut bool
     let v = get(&mut s.settings);
     *v = p.get("on").and_then(Value::as_bool).unwrap_or(!*v);
     let on = *v;
+    if on {
+        match name {
+            "Ortho" => s.settings.polarmode = false,
+            "Polar" => s.settings.orthomode = false,
+            _ => {}
+        }
+    }
     s.touch();
     Ok(json!({ "on": on, "message": format!("<{name} {}>", if on { "on" } else { "off" }) }))
 }
@@ -143,15 +150,18 @@ fn run_osnap(s: &mut Session, p: &Value) -> Result<Value> {
         s.settings.osmode = bits;
     }
     if p.get("osmode").is_none() && p.get("modes").is_none() {
-        let on = p.get("on").and_then(Value::as_bool).unwrap_or(s.settings.osmode & mode::OFF != 0);
+        let on = p.get("on").and_then(Value::as_bool).unwrap_or(s.settings.osmode == 0 || s.settings.osmode & mode::OFF != 0);
         if on {
             s.settings.osmode &= !mode::OFF;
+            if s.settings.osmode == 0 {
+                s.settings.osmode = crate::Settings::default().osmode;
+            }
         } else {
             s.settings.osmode |= mode::OFF;
         }
     }
     s.touch();
-    let on = s.settings.osmode & mode::OFF == 0;
+    let on = s.settings.osmode != 0 && s.settings.osmode & mode::OFF == 0;
     let active: Vec<&str> = mode::ALL.iter().filter(|(b, _)| s.settings.osmode & b != 0).map(|(_, n)| *n).collect();
     Ok(json!({ "on": on, "osmode": s.settings.osmode, "modes": active, "message": format!("<Osnap {}>", if on { "on" } else { "off" }) }))
 }

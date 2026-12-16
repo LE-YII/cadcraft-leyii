@@ -39,12 +39,14 @@ const MAX_ALIAS_FILE_CHARS: usize = 1024;
 /// quotes) mapped to a command id, plus the alias file path and the section's keys. A host that
 /// keeps the section in its user profile allows at least this much, so a full set always comes
 /// back after a restart.
-pub const MAX_ALIAS_PROFILE_BYTES: usize = MAX_ALIASES * (MAX_ALIAS_CHARS * 4 + MAX_COMMAND_ID_CHARS + 6) + MAX_ALIAS_FILE_CHARS * 4 + 64;
+pub const MAX_ALIAS_PROFILE_BYTES: usize = MAX_ALIASES * (MAX_ALIAS_CHARS * 4 + MAX_COMMAND_ID_CHARS + 6) + MAX_ALIAS_FILE_CHARS * 4 + 2048;
 
 #[derive(Default)]
 struct Aliases {
     /// Lower-case alias → command id.
     map: BTreeMap<String, String>,
+    /// The four editable layer shortcuts are independent of imported PGP files.
+    layer_keys: BTreeMap<String, String>,
     /// The file last loaded (REINIT reads it again).
     file: Option<String>,
 }
@@ -52,6 +54,33 @@ struct Aliases {
 fn store() -> MutexGuard<'static, Aliases> {
     static USER: OnceLock<Mutex<Aliases>> = OnceLock::new();
     USER.get_or_init(|| Mutex::new(Aliases::default())).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const LAYER_KEYS: [(&str, &str); 4] = [("gbtc", "layoff"), ("tcqk", "layon"), ("qbdk", "layon"), ("gbqt", "layoffothers")];
+
+/// Default name, current name, and command id, in keyboard editor order.
+pub fn layer_aliases() -> [(&'static str, String, &'static str); 4] {
+    let st = store();
+    LAYER_KEYS.map(|(default, id)| (default, st.layer_keys.get(default).cloned().unwrap_or_else(|| default.into()), id))
+}
+
+fn set_layer_key(st: &mut Aliases, slot: &str, key: &str) -> std::result::Result<(), String> {
+    let name = alias_name(key)?;
+    if !LAYER_KEYS.iter().any(|(k, _)| *k == slot) {
+        return Err("Unknown layer shortcut".into());
+    }
+    if st.map.contains_key(&name)
+        || LAYER_KEYS.iter().any(|(k, _)| *k != slot && (*k == name || st.layer_keys.get(*k) == Some(&name)))
+        || crate::command_specs().iter().any(|c| c.aliases.iter().any(|a| a.eq_ignore_ascii_case(&name)))
+    {
+        return Err(format!("{} is already assigned", name.to_ascii_uppercase()));
+    }
+    if name == slot {
+        st.layer_keys.remove(slot);
+    } else {
+        st.layer_keys.insert(slot.into(), name);
+    }
+    Ok(())
 }
 
 /// The command a user alias stands for, `name` typed in any case; `None` when it is no user alias.
@@ -71,7 +100,11 @@ pub fn user_alias_command(name: &str) -> Option<String> {
 
 /// The command a user alias stands for (`name` in lower case).
 pub(crate) fn user_alias(name: &str) -> Option<String> {
-    store().map.get(name).cloned()
+    let st = store();
+    st.map
+        .get(name)
+        .cloned()
+        .or_else(|| LAYER_KEYS.iter().find(|(slot, _)| st.layer_keys.get(*slot).map_or(*slot, String::as_str) == name).map(|(_, id)| (*id).into()))
 }
 
 /// The user alias that is the Greek word `word` in another case or accent.
@@ -85,7 +118,11 @@ pub(crate) fn greek_alias(word: &str) -> Option<String> {
 pub fn alias_profile() -> Value {
     let st = store();
     // A path [`restore_aliases`] would refuse is left out, so it can't grow the profile either.
-    json!({ "aliases": st.map, "file": st.file.as_deref().filter(|f| keepable_path(f)) })
+    let mut profile = json!({ "aliases": st.map, "file": st.file.as_deref().filter(|f| keepable_path(f)) });
+    if !st.layer_keys.is_empty() {
+        profile["layerKeys"] = json!(st.layer_keys);
+    }
+    profile
 }
 
 /// Whether the profile keeps an alias file path: short enough, and no control characters.
@@ -121,6 +158,12 @@ pub fn restore_aliases(saved: &Value) {
     let mut st = store();
     st.map = aliases;
     st.file = file;
+    st.layer_keys.clear();
+    for (slot, _) in LAYER_KEYS {
+        if let Some(key) = obj.get("layerKeys").and_then(|v| v.get(slot)).and_then(Value::as_str) {
+            let _ = set_layer_key(&mut st, slot, key);
+        }
+    }
 }
 
 /// The command id `target` names (`*LINE`, `_.line`, `-LAYER`…), if there is such a command.
@@ -212,6 +255,11 @@ fn load(text: &str, path: Option<String>) -> (usize, Vec<String>) {
 fn run_aliasedit(_s: &mut Session, p: &Value) -> Result<Value> {
     let mut warnings = Vec::new();
     let mut added = 0;
+    if let Some(slot) = p.get("layerSlot").and_then(Value::as_str) {
+        let key = p.get("alias").and_then(Value::as_str).ok_or_else(|| bad("aliasedit", "missing layer alias"))?;
+        set_layer_key(&mut store(), slot, key).map_err(|msg| bad("aliasedit", msg))?;
+        return Ok(json!({"alias":key}));
+    }
     if bool_or(p, "clear", false) {
         let mut st = store();
         st.map.clear();
@@ -275,7 +323,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("aliasedit", "Command Aliases", run_aliasedit)
             .menu(&["Tools", "Customize", "Edit Command Aliases (PGP)..."])
-            .params("{file?: path to a .pgp alias file | text?: its contents, set?: {alias: command}, remove?: [alias], clear?: bool} → {aliases, file, loaded, warnings}")
+            .params("{file?: path to a .pgp alias file | text?: its contents, set?: {alias: command}, remove?: [alias], clear?: bool} → {aliases, file, loaded, warnings} | {layerSlot: gbtc|tcqk|qbdk|gbqt, alias: name}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("reinit", "Reinitialize", run_reinit).params("{file? | text?} (default: the alias file loaded last)").enabled(always).noundo(),
@@ -285,6 +333,20 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::MAX_COMMAND_ID_CHARS;
+
+    #[test]
+    fn layer_keys_keep_distinct_slots_and_refuse_existing_names() {
+        let mut st = super::Aliases::default();
+        st.map.insert("mine".into(), "move".into());
+        for conflict in ["GBTC", "tcqk", "line", "e", "mine"] {
+            assert!(super::set_layer_key(&mut st, "gbqt", conflict).is_err());
+        }
+        super::set_layer_key(&mut st, "gbqt", "OFFREST").unwrap();
+        assert_eq!(st.layer_keys["gbqt"], "offrest");
+        assert!(super::set_layer_key(&mut st, "qbdk", "offrest").is_err());
+        super::set_layer_key(&mut st, "gbqt", "gbqt").unwrap();
+        assert!(st.layer_keys.is_empty());
+    }
 
     /// [`super::MAX_ALIAS_PROFILE_BYTES`] bounds a saved alias's command id by the longest id in
     /// the catalog: keep that true as commands are added.

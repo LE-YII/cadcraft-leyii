@@ -60,6 +60,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?}")
             .interactive(|_| Ok(Box::new(SelectRun::single("layulk", "LAYULK", "Select an object on the layer to be unlocked")))),
         CommandSpec::new("layon", "Turn All Layers On", |s, _| all_layers(s, |l| l.on = true)),
+        CommandSpec::new("layoffothers", "Turn Other Layers Off", run_layoffothers)
+            .menu(&["Format", "Layer Tools", "Turn Other Layers Off"])
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::new("layoffothers", "LAYOFFOTHERS")))),
         CommandSpec::new("laythw", "Thaw All Layers", |s, _| all_layers(s, |l| l.frozen = false)),
         CommandSpec::new("layerp", "Previous Layer", run_layerp).menu(&["Format", "Layer Tools", "Previous Layer"]),
         CommandSpec::new("layerstate.save", "Save Layer State", run_state_save)
@@ -359,6 +363,20 @@ fn run_laycur(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "changed": hs.len() }))
 }
 
+/// Unlike isolation, this neither switches the current layer nor replaces the saved isolation state.
+fn run_layoffothers(s: &mut Session, p: &Value) -> Result<Value> {
+    let keep = obj_layers(s, p)?;
+    if keep.is_empty() {
+        return Err(bad("layoffothers", "select objects on the layers to keep"));
+    }
+    let keep: std::collections::HashSet<_> = keep.into_iter().map(|n| n.to_ascii_lowercase()).collect();
+    all_layers(s, |layer| {
+        if !keep.contains(&layer.name.to_ascii_lowercase()) {
+            layer.on = false;
+        }
+    })
+}
+
 fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = obj_layers(s, p)?;
     if keep.is_empty() {
@@ -404,7 +422,7 @@ fn set_obj_layers(s: &mut Session, p: &Value, f: fn(&mut Layer)) -> Result<Value
     Ok(json!({ "layers": ls }))
 }
 
-fn all_layers(s: &mut Session, f: fn(&mut Layer)) -> Result<Value> {
+fn all_layers(s: &mut Session, f: impl FnMut(&mut Layer)) -> Result<Value> {
     let d = s.doc_mut()?;
     prev_push(d);
     d.layers.iter_mut().for_each(f);
@@ -575,6 +593,28 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[test]
+    fn turn_others_off_keeps_multiple_layers_and_undo_preserves_flags() {
+        let mut s = Session::new();
+        for name in ["A", "B", "C"] {
+            s.execute("layer.new", &json!({"name":name})).unwrap();
+            s.execute("layer.current", &json!({"name":name})).unwrap();
+            s.execute("line", &json!({"points":[[0,0],[1,1]]})).unwrap();
+        }
+        s.execute("layer.set", &json!({"name":"C","locked":true})).unwrap();
+        let keep = s.doc().unwrap().model.iter().take(2).map(|e| e.handle).collect();
+        s.set_selection(Vec::new());
+        s.start("layoffothers").unwrap();
+        s.input(crate::Input::Pick(keep)).unwrap();
+        s.input(crate::Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("A").unwrap().on && d.layer("B").unwrap().on);
+        assert!(!d.layer("C").unwrap().on && d.layer("C").unwrap().locked);
+        assert_eq!(d.header.str("CLAYER", ""), "C");
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().layer("C").unwrap().on);
+    }
 
     /// Restoring many saved layers, most of them missing, takes one pass and matches without case.
     #[test]

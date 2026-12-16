@@ -15,13 +15,13 @@ fn adaptive(unit: f64, scale: f64, min_px: f64) -> f64 {
 /// Index ranges of the grid lines inside `wb` for line spacing `minor`, or `None` when there would be
 /// 2000 lines or more along an axis. The span is computed with checked arithmetic: a huge view
 /// saturates the float-to-integer casts at the i64 limits, and subtracting those would overflow.
-fn grid_index_ranges(wb: &Bounds2, minor: f64) -> Option<((i64, i64), (i64, i64))> {
-    let range = |lo: f64, hi: f64| {
+fn grid_ranges(wb: &Bounds2, minor: f64, minor_y: f64) -> Option<((i64, i64), (i64, i64))> {
+    let range = |lo: f64, hi: f64, minor: f64| {
         let a = (lo / minor).floor() as i64;
         let b = (hi / minor).ceil() as i64;
         b.checked_sub(a).filter(|n| *n < 2000).map(|_| (a, b))
     };
-    Some((range(wb.min.x, wb.max.x)?, range(wb.min.y, wb.max.y)?))
+    Some((range(wb.min.x, wb.max.x, minor)?, range(wb.min.y, wb.max.y, minor_y)?))
 }
 
 pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
@@ -34,7 +34,10 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
         let major_n = f64::from(s.gridmajor.max(1));
         let unit = if s.gridunit.x == 0.0 { s.snapunit.x } else { s.gridunit.x };
         let minor = adaptive(unit, xf.scale, 8.0);
+        let unit_y = if s.gridunit.y == 0.0 { s.snapunit.y } else { s.gridunit.y };
+        let minor_y = adaptive(unit_y, xf.scale, 8.0);
         let major = minor * major_n;
+        let major_y = minor_y * major_n;
         // Keep the visible grid's checked ranges in the snap frame, then map its lines through
         // the UCS and the view (including its twist); the painter clips them to the viewport.
         let space = app.session.space();
@@ -42,7 +45,7 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
         let gb = Bounds2::from_points(wb.corners().map(|p| (p - origin).rotate(-angle)));
         let world = |p: Vec2| origin + p.rotate(angle);
         let mut lines = Vec::new();
-        if let Some(((x0, x1), (y0, y1))) = grid_index_ranges(&gb, minor) {
+        if let Some(((x0, x1), (y0, y1))) = grid_ranges(&gb, minor, minor_y) {
             // Snap-frame lines across the visible box.
             for i in x0..=x1 {
                 let x = i as f64 * minor;
@@ -53,8 +56,8 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
                 ));
             }
             for j in y0..=y1 {
-                let y = j as f64 * minor;
-                let is_major = ((y / major) - (y / major).round()).abs() < 1e-6;
+                let y = j as f64 * minor_y;
+                let is_major = ((y / major_y) - (y / major_y).round()).abs() < 1e-6;
                 lines.push(Shape::line_segment(
                     [xf.to_screen(world(Vec2::new(gb.min.x, y))), xf.to_screen(world(Vec2::new(gb.max.x, y)))],
                     Stroke::new(1.0, if is_major { t.grid_major } else { t.grid_minor }),
@@ -62,6 +65,9 @@ pub(super) fn draw_grid(app: &CadApp, p: &egui::Painter, xf: &Xf) {
             }
         }
         p.extend(lines);
+    }
+    if !app.options.show_ucs_axes {
+        return;
     }
     // The current UCS's X and Y axes through its origin.
     let u = app.session.input_ucs();
@@ -104,8 +110,8 @@ mod grid_range_tests {
     #[test]
     fn grid_index_ranges_survive_extreme_views() {
         let huge = Bounds2::new(Vec2::new(-1e300, -1e300), Vec2::new(1e300, 1e300));
-        assert_eq!(super::grid_index_ranges(&huge, 1.0), None);
+        assert_eq!(super::grid_ranges(&huge, 1.0, 1.0), None);
         let normal = Bounds2::new(Vec2::new(-5.0, 0.0), Vec2::new(5.0, 10.0));
-        assert_eq!(super::grid_index_ranges(&normal, 1.0), Some(((-5, 5), (0, 10))));
+        assert_eq!(super::grid_ranges(&normal, 1.0, 1.0), Some(((-5, 5), (0, 10))));
     }
 }

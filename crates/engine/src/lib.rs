@@ -140,6 +140,10 @@ pub struct Session {
     /// The command history. It is trimmed from the front when it grows long, so to find the lines
     /// echoed since some moment keep a [`Session::log_mark`], not an index into it.
     pub log: Vec<String>,
+    /// Formatted result of the last interactive two-point measurement, until cancellation or a new command.
+    pub distance_readout: Option<String>,
+    /// History mark preceding a person's LIST result. A graphical host can consume it once.
+    pub list_mark: Option<u64>,
     /// Lines [`Session::echo`] has added to `log`, trimmed and cleared ones included.
     echoed: u64,
     pub last_command: Option<String>,
@@ -256,6 +260,8 @@ impl Session {
             program_input: false,
             suspended: None,
             log: Vec::new(),
+            distance_readout: None,
+            list_mark: None,
             echoed: 0,
             last_command: None,
             last_paste_table: None,

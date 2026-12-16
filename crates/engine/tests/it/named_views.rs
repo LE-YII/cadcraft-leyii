@@ -261,6 +261,15 @@ fn zoom_dynamic_places_and_sizes_the_view_box() {
 fn zoomfactor_scales_the_wheel() {
     let mut s = session();
     assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMFACTOR" })).unwrap()["value"], json!(60));
+    assert!(close(s.wheel_zoom_factor(40.0), 1.6));
+    let before = s.state().unwrap().view();
+    let anchor = cadcraft_engine::geom::Vec2::new(15.0, 23.0);
+    for delta in [40., 40., 40., -40., -40., -40.] {
+        s.zoom_about(s.wheel_zoom_factor(delta), anchor).unwrap();
+        let view = s.state().unwrap().view();
+        assert!(((anchor - view.center) / view.height).dist((anchor - before.center) / before.height) < 1e-9);
+    }
+    assert!(close(s.state().unwrap().view().height, before.height));
     let at60 = s.wheel_zoom_factor(50.0);
     for bad in [json!(2), json!(101), json!("x")] {
         assert!(s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": bad })).is_err());

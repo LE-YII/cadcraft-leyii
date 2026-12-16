@@ -20,6 +20,8 @@ fn shown_increment(degrees: f64) -> (String, f64, f64) {
         app,
     );
     h.run_steps(5);
+    h.get_by_label("Polar Tracking").click();
+    h.run_steps(3);
     let combo = h.get_by_role(Role::ComboBox).accesskit_node().value().unwrap_or_default().to_string();
     (combo, stored, h.state().session.settings.polarang)
 }

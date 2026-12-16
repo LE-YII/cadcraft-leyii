@@ -52,6 +52,7 @@ impl Session {
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
         self.lisp_settle_answer();
+        self.distance_readout = None;
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
@@ -113,6 +114,7 @@ impl Session {
 
     /// [`Session::start`] with the command's origin recorded for its whole life.
     fn start_from(&mut self, name: &str, origin: Origin) -> Result<()> {
+        self.distance_readout = None;
         self.lisp_settle_answer();
         self.last_polar = None;
         self.pick_hint = None;
@@ -156,8 +158,13 @@ impl Session {
         if transparent && spec.transparent && self.running.is_some() {
             // Transparent commands (zoom, pan…) run without cancelling the active one.
             if spec.interactive.is_none() {
-                self.echo(format!(">>{}", spec.label));
-                return self.execute(spec.id, &Value::Null).map(|_| ());
+                let result = self.execute(spec.id, &Value::Null)?;
+                if let Some(message) = result.get("message").and_then(Value::as_str).filter(|m| m.starts_with('<')) {
+                    self.echo(message);
+                } else {
+                    self.echo(format!(">>{}", spec.label));
+                }
+                return Ok(());
             }
             if self.suspended.is_some() {
                 self.echo("A transparent command is already in progress.");
@@ -663,6 +670,7 @@ impl Session {
     /// Cancel the running command (Esc). With no command, clears the selection. Inside a
     /// transparent command, cancels it and the command it interrupted.
     pub fn cancel(&mut self) {
+        self.distance_readout = None;
         self.point_mods.clear();
         // Esc stops a LISP routine waiting for input, and the command it paused in.
         if self.lisp_waiting() {

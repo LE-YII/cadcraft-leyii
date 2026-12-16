@@ -389,6 +389,59 @@ fn label_of(id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+fn layer_edit_id(slot: &str) -> egui::Id {
+    egui::Id::unique("layer_alias_edit").with(slot)
+}
+
+fn layer_keys(ui: &mut egui::Ui, app: &mut CadApp, filter: &str) {
+    let aliases = cadcraft_engine::cmd::file::layer_aliases();
+    let matches = |slot: &str, name: &str, id: &str| {
+        let synonyms = match id {
+            "layon" => crate::tl!("All layers on"),
+            "layoffothers" => crate::tl!("Turn off other layers"),
+            _ => "",
+        };
+        format!("{slot} {name} {id} {} {synonyms}", label_of(id)).to_lowercase().contains(filter)
+    };
+    if !aliases.iter().any(|(slot, name, id)| matches(slot, name, id)) {
+        return;
+    }
+    ui.group(|ui| {
+        ui.strong(crate::tl!("Layer command aliases"));
+        for (slot, name, id) in aliases {
+            if !matches(slot, &name, id) {
+                continue;
+            }
+            let key = layer_edit_id(slot);
+            let mut edit = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| name.to_ascii_uppercase());
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(label_of(id));
+                ui.add(egui::TextEdit::singleline(&mut edit).id(key).desired_width(102.)).labelled_by(label.id);
+                let normalized = edit.trim().to_ascii_lowercase();
+                let resolved = cadcraft_engine::cmd::resolve_alias(&normalized);
+                let conflict = cadcraft_engine::cmd::file::alias_name(&normalized).is_err()
+                    || (resolved != normalized && (normalized != name || resolved != id));
+                let save = ui.add_enabled(!conflict && normalized != name, egui::Button::new(crate::tl!("Apply"))).clicked();
+                let reset = ui.small_button(crate::tl!("Default")).clicked();
+                if reset || save {
+                    let value = if reset { slot } else { &normalized };
+                    match app.run("aliasedit", serde_json::json!({"layerSlot":slot,"alias":value})) {
+                        Ok(_) => {
+                            edit = value.to_ascii_uppercase();
+                        }
+                        Err(err) => {
+                            ui.colored_label(Tokens::get().warn, err);
+                        }
+                    }
+                } else if conflict {
+                    ui.colored_label(Tokens::get().warn, crate::tl!("Invalid or conflicting alias"));
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(key, edit));
+        }
+    });
+}
+
 /// The Keyboard Shortcuts dialog: every command with its shortcut, a filter, a click to record a
 /// new one. Changes apply at once.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
@@ -438,12 +491,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.text_edit_singleline(&mut filter).labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
+            layer_keys(ui, app, &f);
             let rows: Vec<(&'static str, String, String)> = rows()
                 .into_iter()
                 .filter(|(_, label, detail)| f.is_empty() || label.to_lowercase().contains(&f) || detail.to_lowercase().contains(&f))
                 .collect();
             let row_h = ui.spacing().interact_size.y + 4.0;
-            egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
+            let list_height = (ui.available_height() - 84.).clamp(100., 360.);
+            egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
                     ui.horizontal(|ui| {
                         let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
@@ -503,6 +558,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if !*open {
         recording = None;
         note = None;
+        // Only applied aliases should reappear next time the dialog opens.
+        for (slot, _, _) in cadcraft_engine::cmd::file::layer_aliases() {
+            ctx.data_mut(|m| m.remove::<String>(layer_edit_id(slot)));
+        }
     }
     ctx.data_mut(|m| {
         match &recording {

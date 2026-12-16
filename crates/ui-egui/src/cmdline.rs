@@ -16,6 +16,11 @@ use crate::theme::Tokens;
 #[derive(Default)]
 pub struct CmdLine {
     pub buffer: String,
+    /// An explicit click in the command bar routes completion there until the next entry.
+    pub(crate) at_bar: bool,
+    cursor_anchor: Option<Pos2>,
+    seen_log: u64,
+    mode_tip: Option<(String, f64)>,
     /// The selection as of the last frame, to notice when it changes.
     seen_selection: Vec<cadcraft_doc::Handle>,
     /// Something was typed at the command line since the selection was made.
@@ -195,6 +200,19 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
         seen_ids.insert(c.id);
     }
 
+    for (_, alias, id) in cadcraft_engine::cmd::file::layer_aliases() {
+        if alias.starts_with(&p)
+            && cadcraft_engine::cmd::resolve_alias(&alias) == id
+            && seen_ids.insert(id)
+            && let Some(spec) = cadcraft_engine::find_command(id)
+        {
+            out.push(Suggestion {
+                id: id.to_ascii_uppercase(),
+                display: format!("{} ({})", alias.to_ascii_uppercase(), id.to_ascii_uppercase()),
+                label: spec.label,
+            });
+        }
+    }
     // 3. Command alias prefix matches (for commands not yet added).
     let mut alias_matches: Vec<(&'static str, &'static cadcraft_engine::CommandSpec)> = Vec::new();
     for c in cadcraft_engine::command_specs() {
@@ -283,6 +301,8 @@ impl CmdLine {
     /// goes, and so do the first-box record and the second value's lock, so typing the same text
     /// again later does not lock anything without Tab.
     pub fn clear_entry(&mut self) {
+        self.at_bar = false;
+        self.cursor_anchor = None;
         self.buffer.clear();
         self.suggestion = None;
         self.first_active = None;
@@ -476,6 +496,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 Key::Enter => submit(app),
                 // A held Esc's repeats reach no one: the window's cancel comes once per press.
                 // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
+                Key::Escape if app.ui.dialog.as_deref() == Some("dsettings") => {}
                 Key::Escape => {
                     let reaches = esc_reaches_open(app, ctx);
                     escape_with(app, reaches);
@@ -496,7 +517,14 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         app.cmd.backspace();
                     }
                 }
-                Key::ArrowUp | Key::ArrowDown if modifiers == egui::Modifiers::SHIFT && !app.session.prompting() => {
+                Key::ArrowUp | Key::ArrowDown
+                    if !app.session.prompting()
+                        && (modifiers == egui::Modifiers::SHIFT
+                            || (!modifiers.any()
+                                && app.cmd.history_pos.is_none()
+                                && at_cursor(app)
+                                && !suggestions_in(&app.session, &app.cmd.buffer).is_empty())) =>
+                {
                     let count = suggestions_in(&app.session, &app.cmd.buffer).len();
                     if count > 0 {
                         let index = app.cmd.suggestion_index().unwrap_or(0);
@@ -553,7 +581,7 @@ pub fn escape(app: &mut CadApp) {
 
 /// The app's dialogs that close (or cancel what they show) on Esc, each through
 /// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
-const DIALOGS_TAKING_ESC: [&str; 5] = ["hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
+const DIALOGS_TAKING_ESC: [&str; 6] = ["dsettings", "hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
 
 /// Whether something other than the command line reads an Esc as things are now: a modal, menu
 /// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it
@@ -578,6 +606,7 @@ fn esc_reaches_open(app: &CadApp, ctx: &egui::Context) -> bool {
 /// nothing typed or being composed, no selection or half-drawn selection window.
 fn nothing_else(app: &CadApp) -> bool {
     !app.session.prompting()
+        && app.session.distance_readout.is_none()
         && !app.session.lisp_running()
         && !app.paste.holding()
         && app.cmd.buffer.trim().is_empty()
@@ -610,6 +639,8 @@ fn escape_with(app: &mut CadApp, may_cancel_open: bool) {
 }
 
 pub fn submit(app: &mut CadApp) {
+    app.cmd.at_bar = false;
+    app.cmd.cursor_anchor = None;
     app.cmd.preedit.clear();
     // Grip dimensional input: the typed lengths and angles place the grip.
     if crate::grip_dyn::submit(app) {
@@ -811,7 +842,7 @@ fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
         false,
     );
     // AutoComplete list.
-    if !app.session.prompting() {
+    if !app.session.prompting() && !at_cursor(app) {
         let sug = suggestions_in(&app.session, &app.cmd.buffer);
         if !sug.is_empty() {
             let rh = 20.0;
@@ -848,10 +879,8 @@ fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
 
 /// The command line's areas, laid out like [`show`] draws them.
 struct Zones {
-    /// The inline history lines (when there are any and the window is closed).
+    /// The inline history stays visible while the independent text window is open.
     lines: Option<Rect>,
-    /// The expanded history window.
-    window: Option<Rect>,
     chevron: Rect,
     /// The top edge that resizes the inline history.
     grip: Rect,
@@ -861,38 +890,26 @@ struct Zones {
 
 fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
     let count = visible_lines(app, canvas, bar);
-    let n = if app.cmd.expanded {
-        0
-    } else if placement::dock(app).is_some() {
-        count
-    } else {
-        count.min(app.session.log.len())
-    };
+    let n = if placement::dock(app).is_some() { count } else { count.min(app.session.log.len()) };
     let lines =
         (n > 0).then(|| Rect::from_min_size(pos2(bar.left(), bar.top() - LINE_H * n as f32 - 4.0), vec2(bar.width(), LINE_H * n as f32 + 2.0)));
-    let window = app.cmd.expanded.then(|| {
-        // As tall as the log (at least three lines), at most half the drawing area.
-        let full = LINE_H * app.session.log.len().max(3) as f32 + 4.0;
-        let h = full.min((canvas.height() * 0.5).max(3.0 * LINE_H));
-        Rect::from_min_size(pos2(bar.left(), bar.top() - h - 4.0), vec2(bar.width(), h + 2.0))
-    });
-    let top = window.or(lines).map_or(bar.top(), |r| r.top());
+    let top = lines.map_or(bar.top(), |r| r.top());
     let grip = match placement::dock(app) {
         Some(panel) => Rect::from_min_max(panel.min, pos2(panel.right(), panel.top() + 7.)),
         None => Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0)),
     };
-    let mut all = bar.union(grip).union(window.unwrap_or(Rect::NOTHING));
+    let mut all = bar.union(grip);
     if let Some(panel) = placement::dock(app) {
         all = all.union(panel);
     }
-    if !app.session.prompting() {
+    if !app.session.prompting() && !at_cursor(app) {
         let k = suggestions_in(&app.session, &app.cmd.buffer).len();
         if k > 0 {
             let above = if n == 0 { 0.0 } else { LINE_H * n as f32 + 6.0 };
             all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
         }
     }
-    Zones { lines, window, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, all }
+    Zones { lines, chevron: Rect::from_center_size(pos2(bar.right() - 14.0, bar.center().y), vec2(24.0, 22.0)), grip, all }
 }
 
 /// The pointer on the command line: one widget under all of it keeps clicks, drags and the wheel
@@ -903,7 +920,7 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) -> Zone
     let z = zones(app, canvas, bar);
     let resp = ui.interact(z.all, ui.scope_id().with("cmdline"), Sense::click_and_drag());
     let at = resp.hover_pos().or(resp.interact_pointer_pos());
-    let on_grip = |p: Pos2| z.grip.contains(p) && z.window.is_none();
+    let on_grip = |p: Pos2| z.grip.contains(p);
     let on_toggle = |p: Pos2| z.chevron.contains(p) || z.lines.is_some_and(|r| r.contains(p));
     if app.cmd.resize_from.is_some() || at.is_some_and(on_grip) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -934,15 +951,47 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) -> Zone
             app.cmd.resize_from = None;
         }
     }
+    if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| bar.contains(p) && !on_toggle(p)) {
+        app.cmd.at_bar = true;
+        app.cmd.cursor_anchor = None;
+        ui.ctx().request_repaint();
+    }
     if resp.clicked() && resp.interact_pointer_pos().is_some_and(on_toggle) {
         let _ = app.run("ui.toggle.history", serde_json::json!({}));
     }
     crate::shortcut_menus::attach(app, &resp, crate::shortcut_menus::command_line_entries);
-    let current = zones(app, canvas, bar);
-    if let Some(r) = current.window {
-        history_window(app, ui, r);
+    zones(app, canvas, bar)
+}
+
+/// Mode commands share one log format, regardless of the invoking menu or function key.
+pub(crate) fn mode_feedback(app: &mut CadApp, ui: &egui::Ui, bounds: Rect, hover: Option<Pos2>) {
+    let now = ui.input(|i| i.time);
+    let mark = app.session.log_mark();
+    if mark != app.cmd.seen_log {
+        app.cmd.seen_log = mark;
+        app.cmd.mode_tip = app
+            .session
+            .log
+            .last()
+            .filter(|l| l.starts_with('<') && (l.ends_with(" on>") || l.ends_with(" off>") || l.starts_with("<Isodraft ")))
+            .map(|l| (l.clone(), now + 1.4));
     }
-    current
+    let Some((msg, until)) = &app.cmd.mode_tip else { return };
+    if *until <= now {
+        app.cmd.mode_tip = None;
+        return;
+    }
+    let Some(hp) = hover.filter(|_| app.session.settings.dynmode && app.session.settings.dynprompt) else { return };
+    if let Ok(delay) = std::time::Duration::try_from_secs_f64((*until - now).min(1.4)) {
+        ui.ctx().request_repaint_after(delay);
+    }
+    let t = Tokens::get();
+    let p = ui.painter_at(bounds);
+    let text = p.layout_no_wrap(crate::i18n::t(msg).to_string(), crate::theme::small(), t.text);
+    let size = text.size() + vec2(12., 6.);
+    let at = pos2((hp.x + 18.).min(bounds.right() - size.x).max(bounds.left()), (hp.y + 38.).min(bounds.bottom() - size.y).max(bounds.top()));
+    p.rect_filled(Rect::from_min_size(at, size), 3., t.cmd_bg);
+    p.galley(at + vec2(6., 3.), text, t.text);
 }
 
 /// Keep command names, filenames and the original log (including Copy History) intact.
@@ -950,34 +999,78 @@ fn history_text(line: &str) -> std::borrow::Cow<'_, str> {
     if let Some(command) = line.strip_prefix("Command: ") {
         return crate::i18n::format("Command: {command}", &[("command", command.into())]).into();
     }
-    match line {
-        "*Cancel*" => crate::tl!("*Cancel*").into(),
-        _ => line.into(),
+    if let Some(rest) = line.strip_prefix("Distance = ")
+        && let Some((distance, angles)) = rest.split_once(",  Angle in XY Plane = ")
+        && let Some((xy, elevation)) = angles.split_once(",  Angle from XY Plane = ")
+    {
+        return crate::tf!(
+            "Distance = {distance},  Angle in XY Plane = {xy},  Angle from XY Plane = {elevation}",
+            distance = distance,
+            xy = xy,
+            elevation = elevation
+        )
+        .into();
     }
+    if let Some(rest) = line.strip_prefix("Delta X = ")
+        && let Some((x, yz)) = rest.split_once(",  Delta Y = ")
+        && let Some((y, z)) = yz.split_once(",   Delta Z = ")
+    {
+        return crate::tf!("Delta X = {x},  Delta Y = {y},   Delta Z = {z}", x = x, y = y, z = z).into();
+    }
+    if line.starts_with('<') && line.ends_with('>') || line == "*Cancel*" {
+        return crate::i18n::t(line).into();
+    }
+    for prefix in ["TRIM ", "EXTEND ", ""] {
+        if let Some(body) = line.strip_prefix(prefix) {
+            for prompt in SHIFT_PROMPTS {
+                if let Some(tail) = body.strip_prefix(prompt) {
+                    return format!("{prefix}{}{tail}", crate::i18n::t(prompt)).into();
+                }
+            }
+        }
+    }
+    line.into()
 }
 
-/// The expanded history: the whole command log, scrollable, newest at the bottom.
-fn history_window(app: &CadApp, ui: &mut egui::Ui, r: Rect) {
-    let t = Tokens::get();
-    ui.painter().rect_filled(r, 3.0, t.cmd_bg);
-    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    let inner = r.shrink2(vec2(8.0, 3.0));
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    child.spacing_mut().item_spacing.y = 0.0;
+const SHIFT_PROMPTS: [&str; 4] = [
+    "Select object to trim or shift-select to extend",
+    "Select object to extend or shift-select to trim",
+    "Select object to trim or release Shift to extend",
+    "Select object to extend or release Shift to trim",
+];
+
+/// LIST and F2 share a single selectable text window, including the preceding history.
+pub(crate) fn history_window(app: &mut CadApp, ctx: &egui::Context) {
+    let mark = app.session.list_mark.take();
+    if mark.is_some() {
+        app.cmd.expanded = true;
+    }
+    if !app.cmd.expanded {
+        return;
+    }
     let log = &app.session.log;
-    egui::ScrollArea::vertical().id_salt("cmd_history").stick_to_bottom(true).auto_shrink([false, false]).show_rows(
-        &mut child,
-        LINE_H,
-        log.len(),
-        |ui, rows| {
-            for l in log.get(rows).into_iter().flatten() {
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE_H), Sense::hover());
-                let p = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
-                p.text(pos2(row.left(), row.center().y), egui::Align2::LEFT_CENTER, history_text(l), crate::theme::small(), t.text_dim);
+    let row = mark.map(|m| log.len().saturating_sub(app.session.log_since(m).len()));
+    egui::Window::new(crate::tl!("Text Window"))
+        .id(egui::Id::unique("cc_history"))
+        .open(&mut app.cmd.expanded)
+        .default_size(vec2(680., 390.))
+        .resizable(true)
+        .collapsible(false)
+        .show(ctx, |ui| {
+            let mut area = egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(row.is_none());
+            if let Some(i) = row {
+                area = area.vertical_scroll_offset(i as f32 * ui.fonts_mut(|f| f.row_height(&crate::theme::mono())));
             }
-        },
-    );
+            area.show(ui, |ui| {
+                let text = log.iter().map(|l| history_text(l)).collect::<Vec<_>>().join("\n");
+                ui.add(egui::Label::new(egui::RichText::new(text).font(crate::theme::mono())).extend().selectable(true));
+            });
+        });
 }
+
+mod cursor;
+use cursor::at_cursor;
+pub(crate) use cursor::show as cursor_input;
 
 #[cfg(test)]
 mod tests {
@@ -1257,6 +1350,39 @@ mod autocomplete_tests {
         crate::framework::install_headless(&ctx);
         frame(app, &ctx, Vec::new());
         ctx
+    }
+
+    #[test]
+    fn mode_history_translates_without_mutating_the_command_or_its_results() {
+        let mut app = app();
+        app.start("move");
+        crate::i18n::with_language("zh", || {
+            for (id, label) in [("ortho", "正交"), ("polar", "极轴追踪")] {
+                let raw = app.run(id, serde_json::json!({"on": true})).unwrap();
+                let msg = app.session.log.last().unwrap();
+                assert_eq!(raw["message"].as_str(), Some(msg.as_str()));
+                assert_eq!(history_text(msg).as_ref(), format!("<{label} 开>"));
+                assert_eq!(app.session.active_command_id(), Some("move"));
+                assert_ne!(app.session.settings.orthomode, app.session.settings.polarmode);
+            }
+        });
+    }
+
+    #[test]
+    fn cursor_entry_arrows_choose_commands_without_consuming_history() {
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        let at = app.canvas.rect.unwrap().center();
+        app.cmd.history.push("line".into());
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at), egui::Event::Text("e".into())]);
+        assert!(at_cursor(&app));
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, egui::Modifiers::NONE)]);
+        assert_eq!(app.cmd.suggestion_index(), Some(1));
+        assert_eq!(app.cmd.history_pos, None);
+        frame(&mut app, &ctx, vec![key(Key::ArrowUp, egui::Modifiers::NONE), key(Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(app.session.active_command_id(), Some("erase"));
+        escape(&mut app);
+        assert!(app.cmd.cursor_anchor.is_none());
     }
 
     #[test]

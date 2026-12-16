@@ -1,4 +1,4 @@
-//! Drafting Settings reads drawing spacing and commits edits through SETVAR (#607).
+//! Drafting Settings reads drawing spacing and commits edits on OK through DSETTINGS (#607).
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, HVal};
@@ -47,14 +47,17 @@ fn spacing_controls_update_the_drawing_and_mark_it_dirty() {
     set_spacing(&mut h, 1, 0.125);
     // The fourth spin box: Polar distance (#450) sits between snap and grid spacing.
     set_spacing(&mut h, 3, 0.75);
-    let app = h.state_mut();
-    assert_eq!(app.run("getvar", json!({"name": "SNAPUNIT"})).unwrap()["value"], json!([0.25, 0.125]));
-    assert_eq!(app.run("getvar", json!({"name": "GRIDUNIT"})).unwrap()["value"], json!([0.75, 0.5]));
-    assert!(app.session.state().unwrap().is_dirty());
+    assert!(!h.state().session.state().unwrap().is_dirty());
     if let Some(directory) = directory {
         std::fs::create_dir_all(&directory).unwrap();
         h.render().unwrap().save(directory.join("drafting-settings-spacing.png")).unwrap();
     }
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let app = h.state_mut();
+    assert_eq!(app.run("getvar", json!({"name": "SNAPUNIT"})).unwrap()["value"], json!([0.25, 0.125]));
+    assert_eq!(app.run("getvar", json!({"name": "GRIDUNIT"})).unwrap()["value"], json!([0.75, 0.5]));
+    assert!(app.session.state().unwrap().is_dirty());
 }
 
 #[test]
@@ -67,4 +70,21 @@ fn opening_the_dialog_preserves_loaded_spacing_outside_drag_ranges() {
     assert_eq!(header.point("SNAPUNIT"), Some(Vec3::new(1e-6, 2e-6, 0.0)));
     assert_eq!(header.point("GRIDUNIT"), Some(Vec3::new(1e8, 1e8, 0.0)));
     assert!(!h.state().session.state().unwrap().is_dirty(), "opening a dialog must not change the drawing");
+}
+
+#[test]
+fn cancelled_spacing_and_mode_changes_do_not_touch_the_drawing_or_profile() {
+    let mut h = harness(Drawing::new_imperial(), false);
+    let before = h.state().session.drafting_settings();
+    set_spacing(&mut h, 0, 7.5);
+    h.get_by_label("Dynamic Input").click();
+    h.run_steps(3);
+    h.get_by_label("Enable Dynamic Input (F12)").click();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    let after = h.state().session.drafting_settings();
+    assert_eq!(after.snapunit, before.snapunit);
+    assert_eq!(after.dynmode, before.dynmode);
+    assert!(!h.state().session.state().unwrap().is_dirty());
 }

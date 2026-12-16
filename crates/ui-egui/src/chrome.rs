@@ -369,6 +369,7 @@ fn draw_status_toggles(
             painter.hline(br.x_range().shrink(4.0), br.bottom() - 1.0, Stroke::new(1.5, t.toggle_on));
         }
         icons::describe_control(ui, &resp, tip, Some(on), false);
+        crate::dialogs::status_menu(app, &resp, cmd);
         if resp.on_hover_text(crate::i18n::t(tip)).clicked() {
             toggle_cmd = Some(cmd);
         }
@@ -563,7 +564,13 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         // A transient message occupies the same bounded readout slot as coordinates.
         // Ellipsis and a tooltip keep either value readable without covering layout tabs.
         let message = app.status.as_ref().filter(|(_, at)| crate::now_ms() - at < 5000.0).map(|(message, _)| message);
-        let readout = message.cloned().or(coord);
+        let readout = message
+            .map(|m| if m.starts_with('<') && m.ends_with('>') { crate::i18n::t(m).to_owned() } else { m.clone() })
+            .or_else(|| {
+                let hit = app.canvas.snap.filter(|_| app.canvas.cursor.is_some())?;
+                Some(format!("{}  {}", crate::i18n::snap_label(hit.name), coord.as_deref().unwrap_or_default()))
+            })
+            .or(coord);
         if let Some(text) = readout {
             let left = x + 8.0;
             let width = (coord_right - left).max(0.0);

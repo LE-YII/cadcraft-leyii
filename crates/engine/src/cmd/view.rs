@@ -720,13 +720,13 @@ impl Session {
         Ok(())
     }
     /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
-    /// (60, the default, zooms about 18% per wheel step).
+    /// (60, the default, zooms by a factor of 1.6 per 40-point native wheel step).
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
-        let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
-        (delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        let step = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 100.0;
+        (delta / 40.0 * step.ln_1p()).clamp(-40.0, 40.0).exp()
     }
 }
 
