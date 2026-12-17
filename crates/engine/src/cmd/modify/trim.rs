@@ -31,6 +31,18 @@ pub(crate) type Overlay = std::collections::HashMap<Handle, Vec<(Handle, EntityK
 
 /// [`edge_segments`] with the objects `overlay` names in their pieces' place.
 pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, overlay: &Overlay) -> Result<Vec<Segment>> {
+    gather(s, edges, Some(exclude), overlay, None)
+}
+
+/// Keep each owner's contiguous range so moving to a different target never has to
+/// expand the same blocks or tessellate the same geometry again.
+pub(crate) type EdgeRanges = std::collections::HashMap<Handle, std::ops::Range<usize>>;
+
+pub(crate) fn preview_edges(s: &Session, edges: Edges, ranges: &mut EdgeRanges) -> Result<Vec<Segment>> {
+    gather(s, edges, None, &Overlay::new(), Some(ranges))
+}
+
+fn gather(s: &Session, edges: Edges, exclude: Option<Handle>, overlay: &Overlay, mut ranges: Option<&mut EdgeRanges>) -> Result<Vec<Segment>> {
     let d = s.doc()?;
     let space = s.space();
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
@@ -39,13 +51,19 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     // every reference of the space on every preview, so a bound for each reference alone would
     // leave the whole look unbounded. References past the bound give no edges inside them.
     let mut budget = crate::snap::MAX_BLOCK_LEAVES;
-    let mut add = |kind: &EntityKind| {
+    let mut add = |h: Handle, kind: &EntityKind| {
+        let start = out.len();
         push_edge(&mut out, d, kind, edges.implied, None);
         // A block reference is an edge by what it draws: the objects inside it that are drawn,
         // nested references expanded, each placed by the reference and giving the edges the same
         // object gives outside a block. The reference's own attributes are not among them.
         if let EntityKind::Insert(ins) = kind {
             crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
+        }
+        if let Some(map) = ranges.as_deref_mut()
+            && start < out.len()
+        {
+            map.insert(h, start..out.len());
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
@@ -60,12 +78,12 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
         match overlay.get(&e.handle) {
             Some(pieces) => {
                 for (h, k) in pieces {
-                    if *h != exclude && is_edge(h) {
-                        add(k);
+                    if Some(*h) != exclude && is_edge(h) {
+                        add(*h, k);
                     }
                 }
             }
-            None if e.handle != exclude => add(&e.kind),
+            None if Some(e.handle) != exclude => add(e.handle, &e.kind),
             None => {}
         }
     };
@@ -714,6 +732,34 @@ pub(crate) fn extended(s: &Session, h: Handle, pick: Vec2, cut: &[Segment]) -> R
     extend_kind(&e.kind, pick, cut)
 }
 
+/// Shared by the click and rollover. A split iterator can omit the target without
+/// copying all other segments. Avoid a temporary Vec for every line-line hit.
+pub(crate) fn extend_line_end<'a>(fixed: Vec2, end: Vec2, cut: impl Iterator<Item = &'a Segment>) -> Option<Vec2> {
+    let dir = (end - fixed).normalized();
+    let ray = Line::new(end, end + dir * 1e8);
+    let mut best: Option<Vec2> = None;
+    let mut consider = |x: Vec2| {
+        if (x - end).dot(dir) > 1e-9 && best.is_none_or(|p| x.dist(end) < p.dist(end)) {
+            best = Some(x);
+        }
+    };
+    for edge in cut {
+        match edge {
+            Segment::Line(l) => {
+                if let Some(x) = cadcraft_geom::line_line(&ray, l) {
+                    consider(x);
+                }
+            }
+            Segment::Arc { .. } => {
+                for x in intersect_ext(&Segment::Line(ray), edge, false) {
+                    consider(x);
+                }
+            }
+        }
+    }
+    best
+}
+
 /// [`extended`] for an object of shape `kind` (not on a locked layer).
 pub(crate) fn extend_kind(kind: &EntityKind, pick: Vec2, cut: &[Segment]) -> Result<EntityKind> {
     let new_kind = match kind {
@@ -721,13 +767,7 @@ pub(crate) fn extend_kind(kind: &EntityKind, pick: Vec2, cut: &[Segment]) -> Res
             let (a, b) = (l.a.xy(), l.b.xy());
             let from_b = pick.dist(b) < pick.dist(a);
             let (fixed, end) = if from_b { (a, b) } else { (b, a) };
-            let dir = (end - fixed).normalized();
-            let ray = Segment::Line(Line::new(end, end + dir * 1e8));
-            let best = cut
-                .iter()
-                .flat_map(|c| intersect_ext(&ray, c, false))
-                .filter(|x| (*x - end).dot(dir) > 1e-9)
-                .min_by(|x, y| x.dist(end).total_cmp(&y.dist(end)));
+            let best = extend_line_end(fixed, end, cut.iter());
             let np = best.ok_or_else(|| EngineError::Other("Object does not intersect an edge.".into()))?;
             if from_b { line(a, np) } else { line(np, b) }
         }

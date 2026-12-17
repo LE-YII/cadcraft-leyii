@@ -378,6 +378,37 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
     text
 }
 
+/// The cursor has its own answer field even when the command bar is visible.
+#[test]
+fn mirror_cursor_paints_confirmation_and_typed_answer() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.ui.interface_language = crate::i18n::Preference::parse("zh").unwrap();
+    app.session.settings.dynmode = true;
+    app.session.settings.dynprompt = true;
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    if app.language() == "zh" {
+        crate::theme::install_fonts(&ctx, "zh");
+    }
+    let at = pos2(700.0, 450.0);
+    painted_text(&mut app, &ctx, at);
+    app.session.execute("line", &serde_json::json!({"points":[[1,0],[2,0]]})).unwrap();
+    for token in ["mirror", "all", "", "0,0", "0,1"] {
+        app.session.cmdline(token).unwrap();
+    }
+    let prompt = if app.language() == "zh" { "是否删除源对象？ [是(Y)/否(N)]" } else { "Erase source objects? [Yes/No]" };
+    let text = painted_text(&mut app, &ctx, at);
+    assert!(text.contains(prompt), "{text}");
+    if app.language() == "zh" {
+        assert!(!text.contains("Erase source objects?"));
+    }
+    app.cmd.buffer = "Y".into();
+    let typed = painted_text(&mut app, &ctx, at);
+    assert!(typed.contains(&format!("{prompt}\nY\n")), "{typed}");
+    app.session.settings.dynmode = false;
+    assert!(!painted_text(&mut app, &ctx, at).contains(prompt));
+}
+
 /// The Dynamic Input distance box shows the cursor's live distance in the drawing's length
 /// units (LUNITS/LUPREC), as DIST and the status bar do (#841).
 #[test]

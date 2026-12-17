@@ -119,12 +119,12 @@ fn hatch_uses_a_pattern_from_a_pat_file_and_keeps_its_definition() {
     assert!(user.contains(&"MYGRID") && user.contains(&"MYSTEPS"), "{list}");
     assert!(list["standard"].as_array().unwrap().iter().any(|n| n == "ANSI31"));
 
-    // Another pattern from the list replaces the definition the hatch carries; a library one clears it.
+    // Another pattern from the list replaces the definition the hatch carries; a calibrated library one replaces it.
     let hx = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle.hex();
     s.execute("hatchedit", &json!({ "handles": [hx], "pattern": "MYSTEPS" })).unwrap();
     assert_eq!(hatches(&s).pop().unwrap().pattern_lines[0].dashes, [0.25, -0.25]);
     s.execute("hatchedit", &json!({ "handles": [hx], "pattern": "ANSI31" })).unwrap();
-    assert!(hatches(&s).pop().unwrap().pattern_lines.is_empty());
+    assert_eq!(hatches(&s).pop().unwrap().pattern_lines, cadcraft_doc::library::drafting_pattern("ANSI31").unwrap().lines);
 }
 
 #[test]
@@ -137,11 +137,11 @@ fn properties_pattern_edits_keep_a_pat_files_definition() {
     s.execute("properties.set", &json!({ "handles": [hx], "pattern": "MYSTEPS" })).unwrap();
     let h = hatches(&s).pop().unwrap();
     assert_eq!((h.pattern.as_str(), h.pattern_lines.len()), ("MYSTEPS", 1));
-    // The same name again keeps them, and a library pattern drops them.
+    // The same name again keeps them, and a library pattern replaces them.
     s.execute("properties.set", &json!({ "handles": [hx], "pattern": "mysteps" })).unwrap();
     assert_eq!(hatches(&s).pop().unwrap().pattern_lines[0].dashes, [0.25, -0.25]);
     s.execute("properties.set", &json!({ "handles": [hx], "pattern": "ANSI37" })).unwrap();
-    assert!(hatches(&s).pop().unwrap().pattern_lines.is_empty());
+    assert_eq!(hatches(&s).pop().unwrap().pattern_lines, cadcraft_doc::library::drafting_pattern("ANSI37").unwrap().lines);
 }
 
 #[test]
@@ -223,7 +223,35 @@ fn properties_set_pattern_keeps_a_user_patterns_definition() {
     s.execute("properties.set", &json!({ "handles": [hx], "pattern": "MYSTEPS" })).unwrap();
     let h = hatches(&s).pop().unwrap();
     assert_eq!((h.pattern.as_str(), h.pattern_lines.first().map(|l| l.dashes.clone())), ("MYSTEPS", Some(vec![0.25, -0.25])));
-    // A library pattern is drawn from the library, with no lines of its own.
+    // A library pattern replaces the loaded lines with its own definition.
     s.execute("properties.set", &json!({ "handles": [hx], "pattern": "ANSI31" })).unwrap();
-    assert!(hatches(&s).pop().unwrap().pattern_lines.is_empty());
+    assert_eq!(hatches(&s).pop().unwrap().pattern_lines, cadcraft_doc::library::drafting_pattern("ANSI31").unwrap().lines);
+}
+
+#[test]
+fn drafting_families_keep_pitch_when_the_drawing_units_change() {
+    for units in [0, 1] {
+        let mut s = Session::new();
+        s.doc_mut().unwrap().header.set_i64("MEASUREMENT", units);
+        let rect = s.execute("rectang", &json!({"p1":[0,0], "p2":[3000,3000]})).unwrap();
+        let created = s.execute("hatch", &json!({"handles":[rect["handle"]], "pattern":"ANSI31", "scale":100, "angle":15})).unwrap();
+        s.doc_mut().unwrap().header.set_i64("MEASUREMENT", 1 - units);
+        let h = hatches(&s).pop().unwrap();
+        let line = h.pattern_lines[0].placed(h.origin, h.angle, h.scale);
+        assert!((line.spacing - 158.75).abs() < 1e-9);
+        assert!((line.angle.to_degrees() - 60.).abs() < 1e-9);
+        let handle = cadcraft_doc::Handle::parse_hex(created["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(handle, |e| {
+                if let EntityKind::Hatch(h) = &mut e.kind {
+                    h.pattern_lines[0].delta.1 = 7.25;
+                }
+            })
+            .unwrap();
+        s.execute("hatchedit", &json!({"handles":[handle.hex()], "pattern":"ansi31", "scale":2})).unwrap();
+        let h = hatches(&s).pop().unwrap();
+        assert_eq!(h.pattern_lines[0].delta.1, 7.25);
+        assert_eq!(h.scale, 2.);
+    }
 }

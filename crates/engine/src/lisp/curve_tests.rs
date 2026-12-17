@@ -405,6 +405,8 @@ fn getfiled_asks_before_replacing_a_file() {
     s.cmdline(&real).unwrap();
     assert!(s.lisp_running());
     assert_eq!(s.prompt_text(), ask);
+    assert!(!s.space_is_text("y"));
+    assert!(s.current_prompt().unwrap().is_confirmation());
     s.input(crate::Input::Enter).unwrap();
     assert!(s.lisp_running());
     assert_eq!(s.prompt_text(), "Save: ");

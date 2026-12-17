@@ -5,6 +5,7 @@
 //! dash and spacing values are our own.
 
 use crate::{DashElement, Drawing, Linetype};
+use cadcraft_geom::Vec2;
 
 pub mod files;
 
@@ -92,12 +93,47 @@ pub struct HatchPattern {
     pub lines: Vec<PatternLine>,
 }
 
+/// A single family expressed in drawing coordinates. DXF and screen geometry share this
+/// placement, including the different rotation frames of the base point and row offset.
+pub struct PlacedFamily {
+    pub angle: f64,
+    pub origin: Vec2,
+    pub offset: Vec2,
+    pub spacing: f64,
+    pub dashes: Vec<f64>,
+}
+
+impl PatternLine {
+    pub fn placed(&self, base: Vec2, rotation: f64, scale: f64) -> PlacedFamily {
+        let scale = effective_hatch_pattern_scale(scale);
+        let angle = self.angle.to_radians() + rotation;
+        PlacedFamily {
+            angle,
+            origin: base + Vec2::new(self.origin.0, self.origin.1).rotate(rotation) * scale,
+            offset: Vec2::new(self.delta.0, self.delta.1).rotate(angle) * scale,
+            spacing: (self.delta.1 * scale).abs(),
+            dashes: self.dashes.iter().map(|d| d * scale).collect(),
+        }
+    }
+}
+
 fn pl(angle: f64, origin: (f64, f64), delta: (f64, f64), dashes: &[f64]) -> PatternLine {
     PatternLine { angle, origin, delta, dashes: dashes.to_vec() }
 }
 
 /// The standard hatch pattern library.
 pub fn standard_patterns() -> Vec<HatchPattern> {
+    // Pattern lookups are also on the rendering path. Keep the definitions once, cloning
+    // the entire list only for callers populating a catalogue.
+    library().to_vec()
+}
+
+fn library() -> &'static [HatchPattern] {
+    static LIBRARY: std::sync::OnceLock<Vec<HatchPattern>> = std::sync::OnceLock::new();
+    LIBRARY.get_or_init(build_library)
+}
+
+fn build_library() -> Vec<HatchPattern> {
     vec![
         HatchPattern { name: "SOLID", description: "Solid fill", lines: vec![] },
         HatchPattern { name: "ANSI31", description: "Iron, brick, stone masonry", lines: vec![pl(45.0, (0.0, 0.0), (0.0, 0.125), &[])] },
@@ -234,13 +270,117 @@ pub fn standard_patterns() -> Vec<HatchPattern> {
             },
             16.0,
         ),
+        // Original architectural patterns. Lengths are in inches before MEASUREMENT scaling.
+        HatchPattern {
+            name: "STACK",
+            description: "Stack bond brickwork",
+            lines: vec![pl(0., (0., 0.), (0., 3.), &[]), pl(90., (0., 0.), (0., 8.), &[])],
+        },
+        HatchPattern {
+            name: "BASKET",
+            description: "Basket weave paving",
+            lines: vec![
+                pl(0., (0., 0.), (0., 8.), &[]),
+                pl(90., (0., 0.), (0., 8.), &[]),
+                pl(0., (0., 4.), (8., 8.), &[8., -8.]),
+                pl(90., (4., 8.), (8., 8.), &[8., -8.]),
+            ],
+        },
+        // Each row advances by one cell. Omit every fourth joint in the two
+        // perpendicular directions to interlock pairs of 4 by 8 pavers.
+        HatchPattern {
+            name: "HERRING",
+            description: "Herringbone paving",
+            lines: vec![pl(0., (0., 0.), (4., 4.), &[12., -4.]), pl(90., (0., -4.), (-4., 4.), &[12., -4.])],
+        },
+        HatchPattern {
+            name: "TILE",
+            description: "Square tiles with grout joints",
+            lines: vec![
+                pl(0., (0., 0.), (0., 12.), &[11.75, -0.25]),
+                pl(0., (0., 11.75), (0., 12.), &[11.75, -0.25]),
+                pl(90., (0., 0.), (0., 12.), &[11.75, -0.25]),
+                pl(90., (11.75, 0.), (0., 12.), &[11.75, -0.25]),
+            ],
+        },
+        HatchPattern {
+            name: "PLANK",
+            description: "Staggered wood flooring",
+            lines: vec![pl(0., (0., 0.), (0., 6.), &[]), pl(90., (0., 0.), (6., 12.), &[6., -12.])],
+        },
+        HatchPattern {
+            name: "GLASS",
+            description: "Glass and glazing",
+            lines: vec![pl(45., (0., 0.), (0., 0.5), &[]), pl(45., (0., 0.07), (0., 0.5), &[]), pl(45., (0., 0.14), (0., 0.5), &[0.25, -0.25])],
+        },
+        HatchPattern {
+            name: "ROOF",
+            description: "Overlapping roof shingles",
+            lines: vec![pl(0., (0., 0.), (0., 5.), &[]), pl(0., (0., 0.5), (0., 5.), &[]), pl(90., (0., 0.5), (5., 6.), &[4.5, -5.5])],
+        },
+        HatchPattern {
+            name: "DIAMOND",
+            description: "Diamond wire mesh",
+            lines: vec![pl(60., (0., 0.), (0., 1.5), &[]), pl(120., (0., 0.), (0., 1.5), &[])],
+        },
+        HatchPattern { name: "GRAVEL", description: "Gravel and crushed stone", lines: gravel() },
+        HatchPattern {
+            name: "INSUL",
+            description: "Insulation batts",
+            lines: vec![
+                pl(0., (0., 0.), (0., 4.), &[]),
+                pl(45., (0., 0.), (2. * 2f64.sqrt(), 2. * 2f64.sqrt()), &[2. * 2f64.sqrt(), -2. * 2f64.sqrt()]),
+                pl(135., (4., 0.), (2. * 2f64.sqrt(), 2. * 2f64.sqrt()), &[2. * 2f64.sqrt(), -2. * 2f64.sqrt()]),
+                pl(45., (0., 2.), (2. * 2f64.sqrt(), 2. * 2f64.sqrt()), &[2. * 2f64.sqrt(), -2. * 2f64.sqrt()]),
+                pl(135., (4., 2.), (2. * 2f64.sqrt(), 2. * 2f64.sqrt()), &[2. * 2f64.sqrt(), -2. * 2f64.sqrt()]),
+            ],
+        },
     ]
 }
 
-pub fn pattern(name: &str) -> Option<HatchPattern> {
-    standard_patterns().into_iter().find(|p| p.name.eq_ignore_ascii_case(name))
+/// Eight-sided stones on a square tile. A diagonal repeats every tile diagonal,
+/// with the next line shifted by half that distance along and across the line.
+fn gravel() -> Vec<PatternLine> {
+    let mut lines = Vec::new();
+    for (x, y, w, h, c) in [(0.1, 0.15, 1.95, 1.45, 0.5), (2.3, 0.35, 1.25, 1.85, 0.45), (0.3, 1.85, 1.45, 1.95, 0.6), (2., 2.55, 1.8, 1.1, 0.35)] {
+        let d = std::f64::consts::SQRT_2;
+        for y0 in [y, y + h] {
+            lines.push(pl(0., (x + c, y0), (0., 4.), &[w - 2. * c, w - 2. * c - 4.]));
+        }
+        for x0 in [x, x + w] {
+            lines.push(pl(90., (x0, y + c), (0., 4.), &[h - 2. * c, h - 2. * c - 4.]));
+        }
+        for (a, p) in [(45., (x + w - c, y)), (45., (x, y + h - c)), (135., (x + c, y)), (135., (x + w, y + h - c))] {
+            lines.push(pl(a, p, (2. * d, 2. * d), &[c * d, (c - 4.) * d]));
+        }
+    }
+    lines
 }
 
+pub fn pattern(name: &str) -> Option<HatchPattern> {
+    library().iter().find(|p| p.name.eq_ignore_ascii_case(name)).cloned()
+}
+
+/// New predefined hatches carry their unit-scale families. The pitch is a drawing-unit
+/// measurement from the local drafting environment, independent of the template. Preserve
+/// the proportions of our own motifs, including along-row shifts, bases and dash periods.
+/// Uncalibrated patterns keep the drawing's existing library unit convention.
+pub fn drafting_pattern(name: &str) -> Option<HatchPattern> {
+    let p = pattern(name)?;
+    let pitch = match p.name {
+        "ANSI31" | "ANSI36" | "ANSI37" | "ANSI38" | "SQUARE" | "CROSS" | "DOTS" => 1.5875,
+        "ANSI32" => 4.7625,
+        "ANSI33" | "ANSI35" | "NET" | "NET3" => 3.175,
+        "ANSI34" => 9.525,
+        "LINE" | "DASH" => 0.9525,
+        "BRICK" => 1.19990311,
+        _ => return None,
+    };
+    let unit = p.lines.first()?.delta.1.abs();
+    (unit > 0.0).then(|| scaled_pattern(p, pitch / unit))
+}
+
+/// Legacy or external hatches without embedded families use the original unit convention.
 /// The library pattern `name` as drawn in `d`. In a metric drawing (`MEASUREMENT` 1) every
 /// length is multiplied by 25.4, as CAD programs use ISO-scaled pattern definitions there (as
 /// for linetypes, see [`standard_linetypes_for`]): a hatch at scale 1 measures in millimetres

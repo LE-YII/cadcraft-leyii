@@ -58,6 +58,20 @@ fn swatch(c: &PatternChoice) -> Swatch {
 fn paint(p: &egui::Painter, r: Rect, s: &Swatch, selected: bool, hovered: bool) {
     let t = Tokens::get();
     let square = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
+    paint_sample(p, square, s);
+    let border = match (selected, hovered) {
+        (true, _) => Stroke::new(2.0, t.accent),
+        (false, true) => Stroke::new(1.0, t.accent),
+        _ => Stroke::new(1.0, t.border),
+    };
+    p.rect_stroke(square, 3.0, border, egui::StrokeKind::Inside);
+    let label = Rect::from_min_max(pos2(r.min.x, square.max.y), r.max);
+    let color = if selected { t.accent } else { t.text_dim };
+    p.with_clip_rect(label).text(label.center_top() + vec2(0.0, 2.0), Align2::CENTER_TOP, &s.name, crate::theme::small(), color);
+}
+
+fn paint_sample(p: &egui::Painter, square: Rect, s: &Swatch) {
+    let t = Tokens::get();
     p.rect_filled(square, 3.0, t.field);
     let inner = square.shrink(3.0);
     if s.solid {
@@ -77,15 +91,28 @@ fn paint(p: &egui::Painter, r: Rect, s: &Swatch, selected: bool, hovered: bool) 
             }
         }
     }
-    let border = match (selected, hovered) {
-        (true, _) => Stroke::new(2.0, t.accent),
-        (false, true) => Stroke::new(1.0, t.accent),
-        _ => Stroke::new(1.0, t.border),
-    };
-    p.rect_stroke(square, 3.0, border, egui::StrokeKind::Inside);
-    let label = Rect::from_min_max(pos2(r.min.x, square.max.y), r.max);
-    let color = if selected { t.accent } else { t.text_dim };
-    p.with_clip_rect(label).text(label.center_top() + vec2(0.0, 2.0), Align2::CENTER_TOP, &s.name, crate::theme::small(), color);
+}
+
+/// A wide crop of the square sample, preserving the pattern's aspect ratio.
+pub(crate) fn sample(ui: &mut egui::Ui, choices: &[PatternChoice], current: &str, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 45.), Sense::click());
+    let t = Tokens::get();
+    if let Some(choice) = choices.iter().find(|c| c.name.eq_ignore_ascii_case(current)) {
+        let id = ui.make_persistent_id("hatch_sample");
+        let preview = ui.data_mut(|d| {
+            let (cached, sample) = d.get_temp_mut_or_insert_with(id, || (choice.clone(), Arc::new(swatch(choice))));
+            if cached != choice {
+                *cached = choice.clone();
+                *sample = Arc::new(swatch(choice));
+            }
+            sample.clone()
+        });
+        paint_sample(&ui.painter().with_clip_rect(rect), Rect::from_center_size(rect.center(), vec2(width, width)), &preview);
+    } else {
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, current, crate::theme::body(), t.text);
+    }
+    ui.painter().rect_stroke(rect, 3., Stroke::new(1., if response.hovered() { t.accent } else { t.border }), egui::StrokeKind::Inside);
+    response.accessible_name(crate::tl!("Browse hatch patterns"))
 }
 
 /// The swatches whose name or description holds `filter`, `current` marked; returns the
@@ -112,11 +139,14 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice
         ui.toggle_value(&mut filtering, crate::tl!("Filter"));
     });
     if filtering {
-        ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for pattern")));
+        ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for pattern"))).accessible_name(crate::tl!("Search for pattern"));
     }
+    let height = (ui.ctx().content_rect().height() - 210.).clamp(100., 400.);
     let chosen = egui::ScrollArea::vertical()
         .id_salt("hatch_swatches")
-        .max_height(220.0)
+        .min_scrolled_height(height)
+        .max_height(height)
+        .auto_shrink([false, false])
         .show(ui, |ui| gallery(ui, current, if filtering { &filter } else { "" }, view.tile(), view == View::Details, choices))
         .inner;
     ui.data_mut(|data| data.insert_temp(id, (view, filtering, filter)));
@@ -130,11 +160,14 @@ fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, de
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let shown = swatches(choices);
-        for s in
-            shown.iter().filter(|s| filter.is_empty() || s.name.to_lowercase().contains(&filter) || s.description.to_lowercase().contains(&filter))
-        {
+        for s in shown.iter().filter(|s| {
+            filter.is_empty()
+                || s.name.to_lowercase().contains(&filter)
+                || s.description.to_lowercase().contains(&filter)
+                || crate::i18n::t(&s.description).to_lowercase().contains(&filter)
+        }) {
             let Some(side) = side else {
-                let label = if details { format!("{}    {}", s.name, s.description) } else { s.name.clone() };
+                let label = if details { format!("{}    {}", s.name, crate::i18n::t(&s.description)) } else { s.name.clone() };
                 if ui.add_sized([row_width, LABEL_H + GAP], egui::Button::selectable(s.name.eq_ignore_ascii_case(current), label)).clicked() {
                     chosen = Some(s.name.clone());
                 }
@@ -146,7 +179,7 @@ fn gallery(ui: &mut egui::Ui, current: &str, filter: &str, side: Option<f32>, de
             if ui.is_rect_visible(r) {
                 paint(ui.painter(), r, s, selected, resp.hovered() || resp.has_focus());
             }
-            let tip = if s.description.is_empty() { s.name.clone() } else { format!("{}\n{}", s.name, s.description) };
+            let tip = if s.description.is_empty() { s.name.clone() } else { format!("{}\n{}", s.name, crate::i18n::t(&s.description)) };
             if resp.on_hover_text(tip).clicked() {
                 chosen = Some(s.name.clone());
             }

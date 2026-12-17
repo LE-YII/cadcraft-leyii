@@ -69,6 +69,38 @@ fn installed_chinese_supplement_serves_ordinary_and_menu_lookups() {
     assert_eq!(tr("en", KEY), KEY);
 }
 
+/// The engine emits English tokens. Make new literal prompts visible to the Chinese
+/// catalog check even if no interactive test happens to visit their command stage.
+#[test]
+fn chinese_covers_builtin_prompt_literals() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/src");
+    let mut files = Vec::new();
+    module_files(&root, &mut files);
+    assert!(!files.is_empty());
+    let zh = catalog("zh").unwrap();
+    let mut missing = BTreeSet::new();
+    for file in files {
+        if file.components().any(|part| part.as_os_str() == "tests" || part.as_os_str() == "tests.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file).unwrap();
+        let source = source.replace("\r\n", "\n");
+        let body = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        for rest in body.split("Prompt::new(").skip(1) {
+            let rest = rest.trim_start();
+            if !rest.starts_with('"') {
+                continue;
+            }
+            let mut tokens = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let key = tokens.next().unwrap().unwrap();
+            if !key.is_empty() && !zh.contains_key(&("", key.as_str())) {
+                missing.insert(format!("{}: {key}", file.display()));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
 /// A prompt with options is translated without its own "or": the command line adds the
 /// translated " or [" before the options ("Select polyline or [Multiple]").
 #[test]

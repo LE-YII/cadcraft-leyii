@@ -3,7 +3,7 @@ use super::{CadApp, Color32, Pos2, Rect, Shape, Stroke, Tokens, Vec2, pos2, vec2
 
 /// The Dynamic Input tooltip beside the cursor, styled like the command line. At a point prompt
 /// it shows the pair of value boxes, a view of the command-line text (see [`crate::dyninput`]);
-/// otherwise the prompt with what is being typed, or the live distance and angle. With `fields`
+/// otherwise the prompt with an answer field when input is expected. With `fields`
 /// (a distance prompt's field is on show, [`crate::grip_dyn`]) only the prompt and its options.
 pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fields: bool) {
     app.cmd.option_rows.clear();
@@ -18,6 +18,8 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
     let Some(prompt) = app.session.current_prompt() else { return };
     // DYNPROMPT = 0: no prompt beside the cursor (the value boxes stay).
     let show_prompt = app.session.settings.dynprompt;
+    let label = if show_prompt { crate::i18n::prompt_message(&prompt) } else { String::new() };
+    let message = label.as_str();
     let font = if app.options.large_dynamic_text { crate::theme::body() } else { crate::theme::small() };
     let options = show_prompt && app.options.dynamic_hints && !prompt.keywords.is_empty();
     // An angle about the base (a rotation grip): one angle box, as AutoCAD shows it.
@@ -26,7 +28,6 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         && crate::cmdline::dyn_frame(app).is_some()
         && let Some(c) = app.canvas.cursor
     {
-        let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
         let value = if typed { app.cmd.buffer.clone() } else { app.session.live_value(c).unwrap_or_default() };
         let r = value_box(p, at, message, &value, typed, None, options, font);
@@ -38,7 +39,6 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         && crate::cmdline::factor_box(app)
         && let Some(c) = app.canvas.cursor
     {
-        let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
         let (value, note) = factor_box_texts(&app.session, &prompt, &app.cmd.buffer, c);
         let r = value_box(p, at, message, &value, typed, note.as_deref(), options, font);
@@ -50,7 +50,6 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         && let Some(e) = crate::dyninput::parse(&app.cmd.buffer, &f)
         && let Some(c) = app.canvas.cursor
     {
-        let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let r = dynamic_input_boxes(
             p,
             at,
@@ -66,24 +65,23 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_menu(app, p, r, hover);
         return;
     }
+    if !fields
+        && (!prompt.accept.point
+            || !app.cmd.buffer.is_empty()
+            || !app.cmd.preedit.is_empty()
+            || prompt.accept.text
+            || prompt.accept.number
+            || !prompt.keywords.is_empty())
+    {
+        let (text, value, typed) = answer_box(&prompt, label, &app.cmd.buffer, &app.cmd.preedit);
+        let r = value_box(p, at, &text, &value, typed, None, options, font);
+        options_menu(app, p, r, hover);
+        return;
+    }
     if !show_prompt {
         return;
     }
-    let mut text = crate::i18n::t(&prompt.message).to_string();
-    if fields {
-        // The field shows the distance and what is typed.
-    } else if !app.cmd.buffer.is_empty() {
-        text = format!("{}: {}", crate::i18n::t(&prompt.message), app.cmd.buffer);
-    } else if let (Some(base), Some(c)) = (prompt.base, app.canvas.cursor) {
-        text = format!(
-            "{}   {}  <  {}°",
-            crate::i18n::t(&prompt.message),
-            distance_text(&app.session, base.dist(c)),
-            (base.angle_to(c).to_degrees() * 10.0).round() / 10.0
-        );
-    } else if let Some(c) = app.canvas.cursor {
-        text = format!("{}   {}, {}", crate::i18n::t(&prompt.message), distance_text(&app.session, c.x), distance_text(&app.session, c.y));
-    }
+    let text = label;
     let t = Tokens::get();
     let galley = p.layout_no_wrap(text, font, t.text);
     let hint = if options { OPTIONS_HINT_W } else { 0.0 };
@@ -93,6 +91,22 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_hint(p, r);
     }
     options_menu(app, p, r, hover);
+}
+
+/// Keyword, text and numeric stages share the command buffer, including pending IME text.
+fn answer_box(prompt: &cadcraft_engine::Prompt, mut label: String, buffer: &str, preedit: &str) -> (String, String, bool) {
+    if prompt.is_confirmation() && !label.is_empty() && label != crate::i18n::t("Yes/No") {
+        label.push_str(&format!(" [{}]", crate::i18n::t("Yes/No")));
+    }
+    let typed = !buffer.is_empty() || !preedit.is_empty();
+    let value = if typed {
+        format!("{buffer}{preedit}")
+    } else if prompt.raw {
+        String::new()
+    } else {
+        crate::i18n::prompt_default(prompt).unwrap_or_default()
+    };
+    (label, value, typed)
 }
 
 /// What the scale factor box shows with the cursor at `c` and `typed` on the command line: the
@@ -145,11 +159,13 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
     let Some(mut menu) = app.cmd.options.clone() else { return };
     let t = Tokens::get();
     let font = crate::theme::small();
-    let rows: Vec<_> = menu.keywords.iter().map(|k| p.layout_no_wrap(k.clone(), font.clone(), t.text)).collect();
+    let rows: Vec<_> = menu.keywords.iter().map(|k| p.layout_no_wrap(crate::i18n::prompt_keyword(k), font.clone(), t.text)).collect();
     let row_h = rows.iter().map(|g| g.size().y).fold(12.0, f32::max) + 6.0;
     let w = rows.iter().map(|g| g.size().x).fold(60.0, f32::max) + 28.0;
     let h = row_h * rows.len() as f32 + 4.0;
-    let m = Rect::from_min_size(pos2(r.left(), r.bottom() + 2.0), vec2(w, h));
+    let clip = p.clip_rect();
+    let y = if r.bottom() + 2.0 + h <= clip.bottom() { r.bottom() + 2.0 } else { r.top() - h - 2.0 };
+    let m = Rect::from_min_size(pos2(r.left().min(clip.right() - w).max(clip.left()), y.max(clip.top())), vec2(w, h));
     p.rect_filled(m, 3.0, t.cmd_bg);
     p.rect_stroke(m, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
     let row_at = |i: usize| Rect::from_min_size(pos2(m.left() + 2.0, m.top() + 2.0 + row_h * i as f32), vec2(w - 4.0, row_h));
@@ -172,7 +188,10 @@ fn options_menu(app: &mut CadApp, p: &egui::Painter, r: Rect, hover: Pos2) {
 /// The tooltip background, matching the command line bar; returns its rectangle.
 fn tooltip_frame(p: &egui::Painter, at: Pos2, size: egui::Vec2) -> Rect {
     let t = Tokens::get();
-    let r = Rect::from_min_size(at + vec2(18.0, -size.y - 14.0), size);
+    let clip = p.clip_rect();
+    let x = if at.x + 18.0 + size.x <= clip.right() { at.x + 18.0 } else { at.x - size.x - 18.0 };
+    let y = if at.y + 14.0 + size.y <= clip.bottom() { at.y + 14.0 } else { at.y - size.y - 14.0 };
+    let r = Rect::from_min_size(pos2(x.max(clip.left()), y.max(clip.top())), size);
     p.rect_filled(r, 3.0, t.cmd_bg);
     p.rect_stroke(r, 3.0, Stroke::new(1.0, t.cmd_border), egui::StrokeKind::Inside);
     r
@@ -332,6 +351,24 @@ fn dynamic_input_boxes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_answers_show_defaults_typed_text_and_named_prompts() {
+        use crate::i18n::{prompt_message, with_language};
+        use cadcraft_engine::{Accept, Prompt};
+        with_language("zh", || {
+            let p = Prompt::new("Erase source objects?", Accept::TEXT).kw(&["Yes", "No"]).default("No");
+            assert_eq!(answer_box(&p, prompt_message(&p), "", ""), ("是否删除源对象？ [是(Y)/否(N)]".into(), "否".into(), false));
+            assert_eq!(answer_box(&p, prompt_message(&p), "y", "").1, "y");
+            let p = Prompt::new("Enter layer name", Accept::TEXT).default("Yes");
+            assert_eq!(answer_box(&p, prompt_message(&p), "", ""), ("输入图层名".into(), "Yes".into(), false));
+            assert_eq!(answer_box(&p, prompt_message(&p), "A", "zhong").1, "Azhong");
+            let p = Prompt::new(r#"Block "Door {value}" already exists. Redefine it?"#, Accept::TEXT);
+            assert_eq!(prompt_message(&p), "块“Door {value}”已存在，是否重新定义？");
+            let p = Prompt::new("Specify width", Accept::NUMBER);
+            assert_eq!(answer_box(&p, prompt_message(&p), "12.5", "").1, "12.5");
+        });
+    }
 
     /// A 2000 x 1000 frame, SCALE of it at "Specify scale factor" with the base point at the origin.
     fn at_factor() -> cadcraft_engine::Session {

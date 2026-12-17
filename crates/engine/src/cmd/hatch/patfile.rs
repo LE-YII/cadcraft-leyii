@@ -35,9 +35,11 @@ pub(crate) fn user_pattern_name(name: &str) -> Option<String> {
     store().iter().find(|p| same(&p.name)).map(|p| p.name.clone())
 }
 
-/// The line families a new hatch of pattern `name` carries: a user pattern's, else none (the
-/// library's patterns are drawn and saved from the library).
+/// Resolve a new hatch once. Keep calibrated families on the entity across unit changes.
 pub(crate) fn lines_for(name: &str) -> Vec<PatternLine> {
+    if let Some(p) = cadcraft_doc::library::drafting_pattern(name) {
+        return p.lines;
+    }
     if is_reserved_pattern_name(name) {
         return Vec::new();
     }
@@ -64,6 +66,7 @@ pub struct PatternChoice {
 pub fn pattern_choices() -> Vec<PatternChoice> {
     let mut v: Vec<PatternChoice> = standard_patterns()
         .into_iter()
+        .map(|p| cadcraft_doc::library::drafting_pattern(p.name).unwrap_or(p))
         .map(|p| PatternChoice { name: p.name.to_string(), description: p.description.to_string(), lines: p.lines })
         .collect();
     v.extend(store().iter().map(|p| PatternChoice { name: p.name.clone(), description: p.description.clone(), lines: p.lines.clone() }));

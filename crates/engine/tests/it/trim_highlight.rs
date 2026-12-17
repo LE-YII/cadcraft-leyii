@@ -408,3 +408,20 @@ fn a_lisp_extend_ignores_shift_and_extends() {
     let EntityKind::Line(x) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!() };
     assert_eq!((x.b.x, x.b.y), (10.0, 0.0), "a LISP extend ignores Shift and extends");
 }
+
+#[test]
+fn moving_between_extend_targets_reuses_boundaries_without_stale_highlights() {
+    let mut s = Session::new();
+    let a = line(&mut s, [2., 0.], [5., 0.]);
+    let b = line(&mut s, [8., -2.], [8., 2.]);
+    line(&mut s, [0., -1.], [0., 1.]);
+    line(&mut s, [7., 4.], [9., 4.]);
+    s.zoom_extents().unwrap();
+    s.start("extend").unwrap();
+    assert_eq!(ends(&s, a, [4., 0.]), Some(vec![seg([5., 0.], [8., 0.])]));
+    assert_eq!(ends(&s, a, [2., 0.]), Some(vec![seg([0., 0.], [2., 0.])]));
+    assert_eq!(ends(&s, b, [8., 1.]), Some(vec![seg([8., 2.], [8., 4.])]));
+    assert_eq!(ends(&s, a, [4., 0.]), Some(vec![seg([5., 0.], [8., 0.])]));
+    s.input(Input::Point(Vec2::new(4., 0.))).unwrap();
+    assert!(highlight(&s, a, [7., 0.]).is_none());
+}

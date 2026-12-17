@@ -27,6 +27,27 @@ fn capture_errors_use_the_dialog_translation_keys() {
 }
 
 #[test]
+fn hatch_pick_preview_matches_the_committed_pattern() {
+    for scale in [1., 100., 1000.] {
+        let (mut app, rect) = app_with_rect();
+        open_create(&mut app, false);
+        let st = app.hatch_dlg.as_mut().unwrap();
+        st.fill.scale = scale;
+        st.fill.angle = 23.;
+        st.fill.pattern = "ANSI31".into();
+        start_pick(&mut app, PickMode::Objects);
+        app.session.input(cadcraft_engine::Input::Pick(vec![rect])).unwrap();
+        let preview = app.session.preview(Vec2::ZERO);
+        assert_eq!(preview.len(), 1);
+        app.session.input(cadcraft_engine::Input::Enter).unwrap();
+        resume(&mut app);
+        assert!(ok(&mut app));
+        let entity = app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap();
+        assert_eq!(&preview.first().unwrap().kind, &entity.kind);
+    }
+}
+
+#[test]
 fn pick_points_hides_the_dialog_and_brings_it_back_with_the_points() {
     let (mut app, _) = app_with_rect();
     open_create(&mut app, false);
@@ -173,6 +194,45 @@ fn create_ok_runs_and_makes_one_hatch() {
 }
 
 #[test]
+fn user_defined_tile_grid_round_trips_through_create_and_edit() {
+    let (mut s, rect) = session_with_rect();
+    let mut st = create_state(s.doc().unwrap(), 1, false);
+    st.handles.push(rect);
+    st.fill.user_defined = true;
+    st.fill.double = true;
+    st.fill.spacing = 600.0;
+    st.fill.angle = 45.0;
+    let (id, p) = ok_call(&st).unwrap();
+    let result = s.execute(id, &p).unwrap();
+    let handle = Handle::parse_hex(result["handle"].as_str().unwrap()).unwrap();
+    let read = |s: &Session| edit_state(s.doc().unwrap(), 1, vec![handle]).unwrap();
+    let mut edit = read(&s);
+    assert!(edit.fill.user_defined && edit.fill.double);
+    assert_eq!((edit.fill.spacing, edit.fill.angle), (600.0, 45.0));
+    assert!(ok_call(&edit).is_none());
+    edit.fill.user_defined = false;
+    edit.fill.pattern = "ANSI31".into();
+    let (id, p) = ok_call(&edit).unwrap();
+    s.execute(id, &p).unwrap();
+    let mut edit = read(&s);
+    assert!(!edit.fill.user_defined);
+    edit.fill.user_defined = true;
+    edit.fill.spacing = 800.0;
+    edit.fill.double = true;
+    let (id, p) = ok_call(&edit).unwrap();
+    s.execute(id, &p).unwrap();
+    let mut edit = read(&s);
+    assert!(edit.fill.double && edit.fill.user_defined);
+    assert_eq!(edit.fill.spacing, 800.0);
+    edit.fill.double = false;
+    let (id, p) = ok_call(&edit).unwrap();
+    s.execute(id, &p).unwrap();
+    assert!(!read(&s).fill.double);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(read(&s).fill.double);
+}
+
+#[test]
 fn edit_ok_sends_only_what_changed() {
     let (mut s, _) = session_with_rect();
     let h = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "ANSI31", "scale": 2 })).unwrap()["handle"].as_str().unwrap().to_string();
@@ -296,6 +356,55 @@ fn ok_makes_the_hatch_and_closes() {
 }
 
 #[test]
+fn last_fill_is_session_only_and_does_not_reuse_boundaries_or_cancelled_changes() {
+    let (mut app, rect) = app_with_rect();
+    open_create(&mut app, false);
+    let st = app.hatch_dlg.as_mut().unwrap();
+    st.handles.push(rect);
+    st.fill.user_defined = true;
+    st.fill.spacing = 600.;
+    st.fill.double = true;
+    st.fill.angle = 45.;
+    st.transparency = Some(25);
+    st.front = true;
+    assert!(ok(&mut app));
+    open_create(&mut app, false);
+    let st = app.hatch_dlg.as_mut().unwrap();
+    assert!(st.handles.is_empty() && st.points.is_empty() && st.front);
+    assert_eq!(st.transparency, Some(25));
+    assert!(st.fill.user_defined && st.fill.double);
+    assert_eq!((st.fill.spacing, st.fill.angle), (600., 45.));
+    st.fill.spacing = 800.;
+    app.hatch_dlg = None;
+    app.session.execute("new", &json!({})).unwrap();
+    open_create(&mut app, false);
+    assert_eq!(app.hatch_dlg.as_ref().unwrap().fill.spacing, 600.);
+    let (mut fresh, _) = app_with_rect();
+    open_create(&mut fresh, false);
+    assert!(!fresh.hatch_dlg.unwrap().fill.user_defined);
+}
+
+#[test]
+fn repeat_after_filling_reopens_the_original_dialog_tab() {
+    for (name, gradient) in [("hatch", false), ("gradient", true)] {
+        let (mut app, _) = app_with_rect();
+        app.start(name);
+        start_pick(&mut app, PickMode::Points);
+        app.session.input(cadcraft_engine::Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        app.cmdline("");
+        resume(&mut app);
+        assert!(ok(&mut app));
+        app.ui.dialog = None;
+        assert_eq!(app.session.last_command.as_deref(), Some(name));
+        app.cmdline("");
+        assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+        let st = app.hatch_dlg.as_ref().unwrap();
+        assert_eq!(st.fill.gradient, gradient);
+        assert!(st.points.is_empty() && app.session.running.is_none());
+    }
+}
+
+#[test]
 fn a_failed_ok_keeps_the_dialog_open_with_the_error() {
     let (mut app, r) = app_with_rect();
     open_create(&mut app, false);
@@ -399,6 +508,10 @@ fn hatchedit_opens_edit_mode_on_the_selection_or_asks_for_a_hatch() {
     app.cmdline("-hatchedit");
     assert_eq!(app.ui.dialog, None);
     assert!(app.session.running.is_some());
+    app.session.cancel();
+    app.cmdline("");
+    assert_eq!(app.ui.dialog, None);
+    assert_eq!(app.session.active_command_id(), Some("hatchedit"));
 }
 
 #[test]

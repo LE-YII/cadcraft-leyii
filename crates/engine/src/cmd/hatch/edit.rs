@@ -197,7 +197,15 @@ fn separate(s: &mut Session, handle: Handle) -> Result<Vec<Handle>> {
 /// Pattern, scale and angle (degrees) from the parameters.
 fn properties(h: &mut Hatch, p: &Value, local: Option<&[cadcraft_doc::library::PatternLine]>) {
     if let Some(v) = str_param(p, "pattern") {
-        set_pattern(h, v, local);
+        if cadcraft_doc::library::is_user_pattern(v.trim()) {
+            let was_double = cadcraft_doc::library::is_user_pattern(&h.pattern) && h.pattern_lines.len() > 1;
+            h.pattern = cadcraft_doc::library::USER_PATTERN.into();
+            h.gradient = None;
+            h.solid = false;
+            h.pattern_lines = cadcraft_doc::library::user_defined_lines(bool_or(p, "double", was_double));
+        } else {
+            set_pattern(h, v, local);
+        }
     }
     if let Some(x) = p.get("scale").and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
         h.scale = x;
@@ -233,18 +241,11 @@ pub(crate) fn set_pattern(h: &mut Hatch, name: &str, local: Option<&[cadcraft_do
     // A named pattern, SOLID included, replaces the gradient fill; the renderer draws the
     // gradient first when it is set.
     h.gradient = None;
-    if !h.solid {
-        // A library pattern is drawn from the library; a loaded .pat pattern brings its lines;
-        // any other name is the hatch's own and keeps its definition.
-        if cadcraft_doc::library::pattern(&h.pattern).is_some() {
-            h.pattern_lines.clear();
-        } else if keep_lines {
-            return true;
-        } else if let Some(lines) = local {
-            h.pattern_lines = lines.to_vec();
-        } else if let Some(user) = super::patfile::user_pattern(&h.pattern) {
-            h.pattern_lines = user.lines;
-        }
+    // Same-name edits preserve the file's definition, even for a built-in name.
+    if h.solid {
+        h.pattern_lines.clear();
+    } else if !keep_lines {
+        h.pattern_lines = local.map_or_else(|| super::patfile::lines_for(&h.pattern), |lines| lines.to_vec());
     }
     true
 }
@@ -487,6 +488,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.try_doc()?, n.trim()));
     if let Some(up) = str_param(p, "pattern").map(|v| v.trim().to_ascii_uppercase()).filter(|v| !v.is_empty())
         && local.is_none()
+        && !cadcraft_doc::library::is_user_pattern(&up)
         && !defined_pattern(&up)
     {
         let d = s.doc()?;

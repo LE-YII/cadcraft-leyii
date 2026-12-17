@@ -131,8 +131,9 @@ fn chinese_plot_controls_use_localized_labels() {
         );
     h.run_steps(5);
     for text in [
-        "打印",
-        "模型",
+        "打印 - 模型",
+        "页面设置",
+        "打印选项",
         "无",
         "纵向",
         "横向",
@@ -152,4 +153,50 @@ fn chinese_plot_controls_use_localized_labels() {
             "missing {text}: {h:?}"
         );
     }
+}
+
+#[test]
+fn escape_closes_options_tabs_and_plot_one_level_at_a_time() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut app, picks) = app();
+    app.cmdline("OP");
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400., 900.)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().ui.dialog = Some("options:selection".into());
+    h.run_steps(4);
+    h.get_by_label("Visual Effect Settings...").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:selection"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none());
+    h.state_mut().start("plot");
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Page setup").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save As...").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Save page setup").is_none());
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("plot"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(picks.get(), 0);
 }

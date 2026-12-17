@@ -9,7 +9,7 @@ impl Session {
         self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
         // The command line types spaces literally at free-text prompts: the line is one input.
-        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+        if self.current_prompt().is_some_and(|p| p.free_text()) {
             return self.typed(t);
         }
         // At `Command:` leading blanks before a command name are not Enter (`" LINE"` from the
@@ -22,7 +22,7 @@ impl Session {
     /// free-text prompt, or inside an unclosed parenthesised LISP expression where the command
     /// line evaluates one.
     pub fn space_is_text(&self, typed: &str) -> bool {
-        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+        if self.current_prompt().is_some_and(|p| p.free_text()) {
             return true;
         }
         let accepts_lisp = match self.current_prompt() {
@@ -66,7 +66,7 @@ impl Session {
                     }
                     return Ok(());
                 }
-            } else if script && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty()) {
+            } else if script && self.current_prompt().is_some_and(|p| p.free_text() && p.keywords.is_empty()) {
                 return self.typed(rest);
             }
             first = false;

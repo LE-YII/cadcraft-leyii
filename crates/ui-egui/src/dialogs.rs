@@ -21,6 +21,11 @@ pub fn build_version() -> &'static str {
     BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
 }
 
+/// Check before drawing the controls: their popups get the first Escape.
+pub(crate) fn dismiss_on_escape(ctx: &egui::Context) -> bool {
+    crate::framework::escape_pressed(ctx) && !egui::Popup::is_any_open(ctx) && !crate::keys::recording(ctx)
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
@@ -80,12 +85,21 @@ fn ucs_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
             ui.set_width(280.0);
-            changed = ui.checkbox(&mut visible, crate::tl!("Show UCS Icon")).changed();
+            let icon = ui.checkbox(&mut visible, crate::tl!("Show UCS Icon"));
+            // Focus after drawing the checkbox so the Space that submitted UC cannot toggle it.
+            if !ctx.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
+                icon.request_focus();
+            }
+            // Enter confirms the existing setting even when egui also activates the checkbox.
+            let confirm = ctx.memory(|m| m.areas().visible_last_frame(&ui.layer_id()))
+                && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+            changed = icon.changed() && !confirm;
+            close = confirm;
             ui.add_space(8.0);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button(crate::tl!("Close")).clicked();
+                    close |= ui.button(crate::tl!("Close")).clicked();
                 });
             });
         });

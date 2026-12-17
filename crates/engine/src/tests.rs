@@ -2297,3 +2297,26 @@ mod zoom_fit_overflow {
         assert!(s.doc().unwrap().views.is_empty());
     }
 }
+
+#[test]
+fn confirmation_shortcuts_work_for_mirror_and_text_based_prompts() {
+    for (answer, count) in [("y", 1), ("Y", 1), ("n", 2), ("N", 2), ("Yes", 1), ("No", 2), ("", 2)] {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points":[[1,0],[2,0]]})).unwrap();
+        for token in ["mirror", "all", "", "0,0", "0,1"] {
+            s.cmdline(token).unwrap();
+        }
+        assert!(!s.space_is_text(answer));
+        assert!(s.input(crate::Input::Text("yellow".into())).is_err());
+        assert!(s.current_prompt().unwrap().is_confirmation());
+        s.cmdline(answer).unwrap();
+        assert_eq!(s.doc().unwrap().model.iter().count(), count, "{answer}");
+    }
+    let mut s = Session::new();
+    s.cmdline("offset").unwrap();
+    s.cmdline("erase").unwrap();
+    assert!(s.current_prompt().unwrap().is_confirmation());
+    assert!(!s.space_is_text("Y"));
+    s.input(crate::Input::Keyword("y".into())).unwrap();
+    assert!(!s.current_prompt().unwrap().is_confirmation());
+}

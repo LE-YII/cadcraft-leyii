@@ -60,6 +60,13 @@ fn checkbox_changes_the_icon_immediately_and_tracks_other_visibility_controls() 
     h.state_mut().cmdline("UC");
     h.run_steps(3);
     assert_eq!(h.get_by_label("Show UCS Icon").accesskit_node().toggled(), Some(Toggled::False));
+    for expected in [1, 0] {
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert_eq!(h.state().session.ucsicon_bits() & 1, expected);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("ucsman"));
+        assert!(h.state().cmd.buffer.is_empty());
+    }
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_none());

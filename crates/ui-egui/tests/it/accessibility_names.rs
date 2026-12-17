@@ -181,7 +181,7 @@ fn plot_area_keeps_window_and_footer_still() {
     h.run_steps(6);
     let geometry = |h: &Harness<'_, CadApp>| {
         [
-            h.get_by_role_and_label(Role::Window, "Plot").rect(),
+            h.get_by_role_and_label(Role::Window, "Plot - Model").rect(),
             h.get_by_role_and_label(Role::Button, "OK").rect(),
             h.get_by_role_and_label(Role::ComboBox, "Plot area").rect(),
         ]

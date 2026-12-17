@@ -1574,7 +1574,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_list(painter, &xf, &list, bg, false);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
-        let ents = app.session.preview(c);
+        let mut ents = app.session.preview(c);
+        if let Some(dlg) = app.hatch_dlg.as_ref().filter(|st| st.picking.is_some()) {
+            crate::hatchdlg::preview_properties(dlg, &mut ents);
+        }
         if !ents.is_empty()
             && let Ok(st) = app.session.state()
         {
@@ -1582,7 +1585,13 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             if let Some(mesh) = area_preview_fill(app.session.active_command_id(), &ents, &xf, &mut app.canvas.area_preview_cache) {
                 painter.add(Shape::mesh(mesh));
             }
-            let list = rebuilt_preview(&st.doc, ents.iter(), scale);
+            let list = if app.session.active_command_id() == Some("hatchpick") {
+                let mut opts = list::preview_options(scale);
+                opts.view = Some(xf.world_bounds());
+                cadcraft_render::build_entities(&st.doc, ents.iter(), &opts)
+            } else {
+                rebuilt_preview(&st.doc, ents.iter(), scale)
+            };
             draw_list(painter, &xf, &list, bg, false);
         }
     }

@@ -29,7 +29,7 @@ pub(crate) use assoc::update as refill_associative;
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
-const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
+const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale? (spacing for _USER), double?: bool (perpendicular _USER lines), angle? (degrees), layer?, color?, transparency? (0-90), drawOrder?: back|front, associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["-h", "-bh"])
             .params(HATCH_PARAMS)
             .interactive(|s| Ok(Box::new(HatchM::new(s, false, false)))),
-        CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true)}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
+        CommandSpec::new("gradient", "Gradient...", run_gradient).menu(&["Draw", "Gradient..."]).alias(&["gd"]).params("{points? and/or handles?, name?: \"LINEAR\"|\"CYLINDER\"|\"CURVED\"|\"SPHERICAL\"|\"HEMISPHERICAL\" or INV… (colours swapped), color1?, color2?, angle? (degrees), centered? (default true), layer?, transparency? (0-90), drawOrder?: back|front}").interactive(|s| Ok(Box::new(HatchM::new(s, true, false)))),
         CommandSpec::new("boundary", "Boundary...", run_boundary).menu(&["Draw", "Boundary..."]).alias(&["bo", "bpoly"]).params("{points: [[x,y]]}").interactive(|_| Ok(Box::new(BoundaryM { region: false }))),
         CommandSpec::new("region", "Region", run_region)
             .menu(&["Draw", "Region"])
@@ -56,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?}")
             // Typed with nothing selected it asks for objects, as in AutoCAD, rather than converting none.
             .interactive(|_| Ok(Box::new(SelectRun::new("region", "REGION")))),
-        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\", associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
+        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale? (spacing for _USER), double?: bool (perpendicular _USER lines), angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\", associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
         CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
             .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
             .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),
@@ -389,7 +389,7 @@ impl HatchSettings {
             scale,
             user_spacing: scale,
             angle: p.get("angle").and_then(Value::as_f64).map(f64::to_radians).unwrap_or(hdr.2),
-            double: false,
+            double: bool_or(p, "double", false),
             gradient: g,
             associative: bool_or(p, "associative", s.try_doc().is_none_or(|d| d.header.i64("HPASSOC", 1) != 0)),
             separate: bool_or(p, "separate", s.doc().is_ok_and(|d| d.header.i64("HPSEPARATE", 0) != 0)),
@@ -472,7 +472,40 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     if groups.iter().all(Vec::is_empty) {
         return Err(bad("hatch", "give internal `points` or boundary `handles`"));
     }
-    let hs = add_hatches(s, &st, groups)?;
+    // Overrides belong to this command only. Validate them before adding the first
+    // entity so separate hatches share one undo step and never change CLAYER/CECOLOR.
+    let color = p.get("color").map(|v| super::props::parse_color(v).ok_or_else(|| bad(cmd, "invalid color"))).transpose()?;
+    let transparency =
+        p.get("transparency").map(|v| super::props::parse_transparency(v).ok_or_else(|| bad(cmd, "invalid transparency"))).transpose()?;
+    let layer = if let Some(v) = p.get("layer") {
+        let d = s.doc()?;
+        let layer = v.as_str().and_then(|name| d.layer(name)).filter(|l| !l.locked).ok_or_else(|| bad(cmd, "layer is missing or locked"))?;
+        Some(layer.name.clone())
+    } else {
+        None
+    };
+    let front = match p.get("drawOrder") {
+        None => false,
+        Some(v) if v == "front" => true,
+        Some(v) if v == "back" => false,
+        _ => return Err(bad(cmd, "drawOrder must be back or front")),
+    };
+    let hs = add_hatches(s, &st, groups, front)?;
+    if layer.is_some() || color.is_some() || transparency.is_some() {
+        for &handle in &hs {
+            s.doc_mut()?.modify_entity(handle, |e| {
+                if let Some(name) = &layer {
+                    e.common.layer.clone_from(name);
+                }
+                if let Some(c) = color {
+                    e.common.color = c;
+                }
+                if let Some(t) = transparency {
+                    e.common.transparency = t;
+                }
+            })?;
+        }
+    }
     let hex: Vec<String> = hs.iter().map(|h| h.hex()).collect();
     Ok(json!({ "handle": hex.first(), "handles": hex }))
 }
@@ -517,7 +550,7 @@ fn dedup_loops(loops: &mut Vec<HatchLoop>) {
 }
 
 /// Add the hatches for groups of loops: one per group when separate, otherwise one for all.
-fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>) -> Result<Vec<Handle>> {
+fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>, front: bool) -> Result<Vec<Handle>> {
     let groups: Vec<Vec<HatchLoop>> = if st.separate {
         let mut unique_groups: Vec<Vec<HatchLoop>> = Vec::new();
         for mut g in groups {
@@ -540,7 +573,7 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
         let h = s.add_entity(st.hatch(loops))?;
         // Hatches go under other objects (HPDRAWORDER = behind boundary).
         let space = s.space();
-        if let Some(store) = s.doc_mut()?.space_mut(&space) {
+        if !front && let Some(store) = s.doc_mut()?.space_mut(&space) {
             store.send_to_back(h);
         }
         out.push(h);
@@ -552,7 +585,7 @@ fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
     let loaded = patfile::load_param(p)?;
     // Like the prompt: a name without a definition would be drawn as ANSI31.
     if let Some(up) = str_param(p, "pattern").map(str::to_ascii_uppercase)
-        && cadcraft_doc::library::pattern(&up).is_none()
+        && !cadcraft_doc::library::is_reserved_pattern_name(&up)
         && patfile::user_pattern(&up).is_none()
         && drawing_lines(s.doc()?, &up).is_none()
     {
@@ -692,7 +725,7 @@ impl HatchM {
         s.last_used.hatch_select = selecting;
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
-        add_hatches(s, &self.settings, std::mem::take(&mut self.loops))?;
+        add_hatches(s, &self.settings, std::mem::take(&mut self.loops), false)?;
         Ok(Step::Done)
     }
     fn set_origin(&mut self, s: &mut Session, origin: Option<Vec2>, mode: OriginMode) -> Result<()> {
@@ -1405,10 +1438,30 @@ mod tests {
     }
 
     #[test]
+    fn hatch_appearance_is_local_and_undoable() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.doc_mut().unwrap().ensure_layer("Fills");
+        let old = s.current_common();
+        let args = json!({"points":[[5,5]],"pattern":"GRAVEL","color":"3","transparency":40,"layer":"Fills","drawOrder":"front"});
+        let result = s.execute("hatch", &args).unwrap();
+        let entity = s.doc().unwrap().model.last().unwrap();
+        assert_eq!(result["handle"], entity.handle.hex());
+        assert_eq!(entity.common.color, Color::Index(3));
+        assert_eq!(entity.common.transparency, cadcraft_doc::Transparency::Percent(40));
+        assert_eq!(entity.common.layer, "Fills");
+        assert_eq!(s.current_common(), old);
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert!(s.execute("hatch", &json!({"points":[[5,5]],"transparency":120})).is_err());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+    }
+
+    #[test]
     fn unknown_pattern_error_and_catalog_name_the_pat_file_route() {
         let mut s = Session::new();
         s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
-        let e = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "GRAVEL" })).unwrap_err();
+        let e = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "MISSING_QUARRY_TEST" })).unwrap_err();
         assert!(e.to_string().contains("patternFile"), "{e}");
         let spec = specs().into_iter().find(|c| c.id == "hatch").unwrap();
         assert!(spec.params.contains("patternFile") && spec.params.contains("patternText"), "{}", spec.params);

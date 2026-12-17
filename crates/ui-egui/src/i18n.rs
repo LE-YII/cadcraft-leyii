@@ -490,6 +490,9 @@ pub fn t(source: &str) -> &str {
     CURRENT.with(|l| tr(l.get(), source))
 }
 
+mod prompts;
+pub(crate) use prompts::{prompt_default, prompt_keyword, prompt_message};
+
 /// A snap names a point, while the matching constraint names a relationship.
 pub(crate) fn snap_label(name: &str) -> &str {
     match (CURRENT.get(), name) {

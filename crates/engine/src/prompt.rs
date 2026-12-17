@@ -205,6 +205,22 @@ impl Prompt {
         self.takes_block = true;
         self
     }
+    /// Built-in confirmations are choices even when a command also accepts text.
+    /// Raw routine prompts and names with other options keep literal spaces.
+    pub fn is_confirmation(&self) -> bool {
+        !self.raw
+            && !self.accept.point
+            && !self.accept.number
+            && !self.accept.select
+            && self.keywords.len() == 2
+            && self.keywords.iter().any(|k| k.eq_ignore_ascii_case("Yes"))
+            && self.keywords.iter().any(|k| k.eq_ignore_ascii_case("No"))
+    }
+
+    pub fn free_text(&self) -> bool {
+        self.accept.text && !self.accept.point && !self.accept.number && !self.is_confirmation()
+    }
+
     pub fn kw(mut self, k: &[&str]) -> Self {
         self.keywords = k.iter().map(ToString::to_string).collect();
         self

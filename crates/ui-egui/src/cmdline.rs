@@ -427,7 +427,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     let selection = app.session.selection();
     app.cmd.watch_selection(&selection);
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-    let text_prompt = app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number);
+    let text_prompt = app.session.current_prompt().is_some_and(|p| p.free_text());
     if text_prompt {
         enable_ime(app, ctx);
     } else {
@@ -496,7 +496,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 Key::Enter => submit(app),
                 // A held Esc's repeats reach no one: the window's cancel comes once per press.
                 // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
-                Key::Escape if app.ui.dialog.as_deref() == Some("dsettings") => {}
+                Key::Escape if app.ui.dialog.as_deref().is_some_and(dialog_takes_escape) => {}
                 Key::Escape => {
                     let reaches = esc_reaches_open(app, ctx);
                     escape_with(app, reaches);
@@ -581,7 +581,9 @@ pub fn escape(app: &mut CadApp) {
 
 /// The app's dialogs that close (or cancel what they show) on Esc, each through
 /// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
-const DIALOGS_TAKING_ESC: [&str; 6] = ["dsettings", "hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
+fn dialog_takes_escape(name: &str) -> bool {
+    matches!(name, "dsettings" | "hatch" | "wblock" | "preview" | "pdfimport" | "stylesmanager" | "plot" | "options") || name.starts_with("options:")
+}
 
 /// Whether something other than the command line reads an Esc as things are now: a modal, menu
 /// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it
@@ -590,7 +592,7 @@ pub(crate) fn esc_owned(app: &CadApp, ctx: &egui::Context) -> bool {
     crate::framework::overlay_open(app, ctx)
         || crate::framework::widget_has_keyboard(ctx)
         || crate::keys::recording(ctx)
-        || app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
+        || app.ui.dialog.as_deref().is_some_and(dialog_takes_escape)
 }
 
 /// Whether an Esc may reach the drawings being opened in the background (#3830): not one that
@@ -745,7 +747,7 @@ fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
             p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text_faint);
             x += gw;
             // A LISP `get…` prompt shows as the routine wrote it (no keywords, default or colon added).
-            let message = if pr.raw { pr.display() } else { crate::i18n::t(&pr.message).to_string() };
+            let message = crate::i18n::prompt_message(pr);
             let g = p.layout_no_wrap(message, font.clone(), t.text);
             let gw = g.size().x;
             p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text);
@@ -762,7 +764,7 @@ fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
                 x += gw;
                 let kws = pr.keywords.clone();
                 for (i, k) in kws.iter().enumerate() {
-                    let g = p.layout_no_wrap(k.clone(), font.clone(), t.cmd_keyword);
+                    let g = p.layout_no_wrap(crate::i18n::prompt_keyword(k), font.clone(), t.cmd_keyword);
                     let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(g.size().x, h - 6.0));
                     let resp = ui.interact(r.intersect(text_area), ui.scope_id().with(("kw", i)), Sense::click());
                     if resp.hovered() {
@@ -786,7 +788,7 @@ fn draw_bar(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
                 p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text);
                 x += gw;
             }
-            if let Some(d) = pr.default.as_ref().filter(|_| !pr.raw) {
+            if let Some(d) = crate::i18n::prompt_default(pr).filter(|_| !pr.raw) {
                 let g = p.layout_no_wrap(format!(" <{d}>"), font.clone(), t.text);
                 let gw = g.size().x;
                 p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text);
@@ -1018,6 +1020,15 @@ fn history_text(line: &str) -> std::borrow::Cow<'_, str> {
         return crate::tf!("Delta X = {x},  Delta Y = {y},   Delta Z = {z}", x = x, y = y, z = z).into();
     }
     if line.starts_with('<') && line.ends_with('>') || line == "*Cancel*" {
+        return crate::i18n::t(line).into();
+    }
+    if let Some((found, total)) = line.strip_suffix(" total").and_then(|s| s.split_once(" found, "))
+        && found.parse::<usize>().is_ok()
+        && total.parse::<usize>().is_ok()
+    {
+        return crate::tf!("{found} found, {total} total", found = found, total = total).into();
+    }
+    if matches!(line, "Requires Yes or No." | "Select boundary edges ..." | "Select cutting edges ...") {
         return crate::i18n::t(line).into();
     }
     for prefix in ["TRIM ", "EXTEND ", ""] {
@@ -1369,6 +1380,27 @@ mod autocomplete_tests {
     }
 
     #[test]
+    fn mirror_answers_at_cursor_with_space_and_enter() {
+        for (word, count) in [("y", 1), ("N", 2)] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.settings.dynmode = true;
+            app.session.settings.dynprompt = true;
+            let ctx = keyboard_context(&mut app);
+            let at = app.canvas.rect.unwrap().center();
+            app.session.execute("line", &serde_json::json!({"points":[[1,0],[2,0]]})).unwrap();
+            for token in ["mirror", "all", "", "0,0", "0,1"] {
+                app.session.cmdline(token).unwrap();
+            }
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at), egui::Event::Text(word.into())]);
+            assert_eq!(app.cmd.buffer, word);
+            let submit = if word == "y" { egui::Event::Text(" ".into()) } else { key(Key::Enter, egui::Modifiers::NONE) };
+            frame(&mut app, &ctx, vec![submit]);
+            assert!(app.session.current_prompt().is_none());
+            assert_eq!(app.session.doc().unwrap().model.iter().count(), count);
+        }
+    }
+
+    #[test]
     fn cursor_entry_arrows_choose_commands_without_consuming_history() {
         let mut app = app();
         let ctx = keyboard_context(&mut app);
@@ -1401,6 +1433,87 @@ mod autocomplete_tests {
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), key(Key::ArrowDown, M::SHIFT), key(Key::Tab, M::NONE)]);
         assert_eq!(app.cmd.buffer, "RECOVER");
         assert_eq!(app.cmd.history_pos, Some(1));
+    }
+
+    fn hatch_space() -> Vec<egui::Event> {
+        vec![key(Key::Space, egui::Modifiers::NONE), egui::Event::Text(" ".into())]
+    }
+
+    #[test]
+    fn hatch_default_keys_pick_then_confirm() {
+        for events in [hatch_space(), vec![key(Key::Enter, egui::Modifiers::NONE)]] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.run("rectang", serde_json::json!({"p1":[0,0], "p2":[10,10]})).unwrap();
+            let ctx = keyboard_context(&mut app);
+            app.cmd.buffer = "h".into();
+            frame(&mut app, &ctx, events.clone());
+            frame(&mut app, &ctx, vec![]);
+            assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+            frame(&mut app, &ctx, events.clone());
+            assert_eq!(app.hatch_dlg.as_ref().unwrap().picking, Some(cadcraft_engine::PickMode::Points));
+            frame(&mut app, &ctx, vec![]);
+            app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(5., 5.))).unwrap();
+            frame(&mut app, &ctx, hatch_space());
+            frame(&mut app, &ctx, vec![]);
+            assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+            frame(&mut app, &ctx, events);
+            assert!(app.ui.dialog.is_none() && app.session.running.is_none());
+            assert_eq!(app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Hatch(_))).count(), 1);
+        }
+    }
+
+    #[test]
+    fn uc_enter_confirms_without_toggling() {
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        let before = app.session.ucsicon_bits();
+        let enter = || vec![key(Key::Enter, egui::Modifiers::NONE)];
+        app.cmd.buffer = "uc".into();
+        frame(&mut app, &ctx, enter());
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.ui.dialog.as_deref(), Some("ucsman"));
+        frame(&mut app, &ctx, hatch_space());
+        assert_eq!(app.session.ucsicon_bits(), before ^ 1);
+        frame(&mut app, &ctx, enter());
+        assert!(app.ui.dialog.is_none());
+        assert_eq!(app.session.ucsicon_bits(), before ^ 1);
+    }
+
+    fn hatch_after_object_selection() -> (CadApp, egui::Context) {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let rect = app.run("rectang", serde_json::json!({"p1":[0,0], "p2":[10,10]})).unwrap();
+        let handle = cadcraft_doc::Handle::parse_hex(rect["handle"].as_str().unwrap()).unwrap();
+        let ctx = keyboard_context(&mut app);
+        app.cmdline("h");
+        frame(&mut app, &ctx, vec![]);
+        crate::hatchdlg::start_pick(&mut app, cadcraft_engine::PickMode::Objects);
+        frame(&mut app, &ctx, vec![]);
+        app.session.input(cadcraft_engine::Input::Pick(vec![handle])).unwrap();
+        frame(&mut app, &ctx, hatch_space());
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.hatch_dlg.as_ref().unwrap().handles, vec![handle]);
+        (app, ctx)
+    }
+
+    #[test]
+    fn hatch_second_space_confirms_the_picked_boundary() {
+        let (mut app, ctx) = hatch_after_object_selection();
+        frame(&mut app, &ctx, hatch_space());
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.ui.dialog.is_none() && app.session.running.is_none());
+        let model = &app.session.doc().unwrap().model;
+        assert_eq!(model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Hatch(_))).count(), 1);
+    }
+
+    #[test]
+    fn space_reopens_hatch_after_selecting_objects_and_dismissing_the_dialog() {
+        let (mut app, ctx) = hatch_after_object_selection();
+        frame(&mut app, &ctx, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(app.ui.dialog.is_none());
+        frame(&mut app, &ctx, hatch_space());
+        assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+        assert!(app.hatch_dlg.as_ref().unwrap().handles.is_empty());
+        assert!(app.session.running.is_none());
     }
 
     #[test]

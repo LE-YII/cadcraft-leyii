@@ -105,6 +105,22 @@ enum Pick {
 pub(super) struct HatchPickM {
     mode: Option<PickMode>,
     picks: Vec<Pick>,
+    preview_settings: Option<HatchSettings>,
+}
+
+impl Session {
+    /// Snapshot the dialog settings once per pick operation, without registering draft PATs.
+    pub fn start_hatch_pick(&mut self, mode: PickMode, params: &Value, gradient: bool) -> Result<()> {
+        let mut settings = HatchSettings::from(self, params, gradient);
+        if let Some(text) = params["patternText"].as_str()
+            && let Some(pattern) =
+                cadcraft_doc::library::files::parse_pat(text).items.into_iter().find(|p| p.name.eq_ignore_ascii_case(&settings.pattern))
+        {
+            settings.lines = pattern.lines;
+        }
+        let picker = HatchPickM { mode: Some(mode), picks: Vec::new(), preview_settings: Some(settings) };
+        self.launch_interactive("hatchpick", super::has_doc, Box::new(picker))
+    }
 }
 
 impl HatchPickM {
@@ -237,6 +253,12 @@ impl Interactive for HatchPickM {
             .collect();
         if loops.is_empty() {
             return Vec::new();
+        }
+        if let Some(settings) = &self.preview_settings {
+            if settings.separate && self.mode == Some(PickMode::Objects) {
+                return loops.into_iter().map(|l| settings.hatch(vec![HatchLoop { outer: true, ..l }])).collect();
+            }
+            return vec![settings.hatch(loops)];
         }
         vec![HatchSettings::from(s, &Value::Null, false).hatch(loops)]
     }

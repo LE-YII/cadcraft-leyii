@@ -868,8 +868,8 @@ mod tests {
         let ha = hatch_of(&s, h);
         assert_eq!(ha.pattern, "MYGRID");
         assert_eq!(ha.pattern_lines.len(), 1, "the definition the hatch carries was dropped");
-        // A library pattern is drawn from the library: it has no lines of its own.
+        // Changing pattern replaces the custom definition with the new drafting families.
         s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "ANSI31" })).unwrap();
-        assert!(hatch_of(&s, h).pattern_lines.is_empty());
+        assert_eq!(hatch_of(&s, h).pattern_lines, cadcraft_doc::library::drafting_pattern("ANSI31").unwrap().lines);
     }
 }

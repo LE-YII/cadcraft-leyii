@@ -185,7 +185,7 @@ fn run_get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "count": ents.len(), "objects": ents }))
 }
 
-fn parse_color(v: &Value) -> Option<Color> {
+pub(super) fn parse_color(v: &Value) -> Option<Color> {
     v.as_str()
         .and_then(Color::parse)
         .or_else(|| v.as_i64().filter(|i| (0..=256).contains(i)).and_then(|i| i16::try_from(i).ok()).map(Color::from_aci))
@@ -203,7 +203,7 @@ fn run_describe(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// "ByLayer", "ByBlock" or a percentage 0..=90 (a number, or a string such as "50" or "50%").
-fn parse_transparency(v: &Value) -> Option<Transparency> {
+pub(super) fn parse_transparency(v: &Value) -> Option<Transparency> {
     let pct = match v.as_str() {
         Some(s) if s.trim().eq_ignore_ascii_case("bylayer") => return Some(Transparency::ByLayer),
         Some(s) if s.trim().eq_ignore_ascii_case("byblock") => return Some(Transparency::ByBlock),

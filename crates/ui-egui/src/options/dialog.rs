@@ -32,6 +32,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut next_tab = None;
     let mut start = None;
     let mut close = false;
+    if crate::dialogs::dismiss_on_escape(ctx) {
+        let child = match tab {
+            "selection" => Some(VISUAL_EFFECTS),
+            "preferences" => Some(RIGHT_CLICK),
+            _ => None,
+        };
+        if let Some(id) = child.map(egui::Id::unique).filter(|id| ctx.data(|d| d.get_temp::<bool>(*id) == Some(true))) {
+            ctx.data_mut(|d| d.insert_temp(id, false));
+        } else {
+            close = true;
+        }
+    }
     let center = ctx.content_rect().center();
     let tab_height = TAB_HEIGHT.min((ctx.content_rect().height() - 160.0).max(80.0));
     egui::Window::new(crate::tl!("Options"))

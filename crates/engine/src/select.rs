@@ -13,14 +13,14 @@ fn draws_a_block(e: &Entity) -> bool {
 
 /// Polylines approximating an entity for hit testing, tessellated at `tol`.
 pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
-    hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol)
+    hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol, None)
 }
 
 /// [`hit_polylines`] through the layout viewport `view`: the parts of a block reference on the
 /// layers frozen in that viewport are not drawn there, so they are not hit, and the box around a
 /// dimension or multileader is the box around the parts that are drawn ([`bounds_in`]). A
 /// dimension's definition points stay in the broad-phase bounds, but are not pick lines.
-fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
+fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, hatch_view: Option<Bounds2>) -> Vec<Vec<Vec2>> {
     if matches!(e.kind, EntityKind::Insert(_)) {
         let list = insert_geometry(d, e, tol, view.frozen());
         return list
@@ -135,7 +135,7 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
                 let list = cadcraft_render::build_entities(
                     d,
                     std::iter::once(e),
-                    &cadcraft_render::Options { tolerance: tol, text: false, fill: false, ..Default::default() },
+                    &cadcraft_render::Options { tolerance: tol, text: false, fill: false, view: hatch_view, ..Default::default() },
                 );
                 out.extend(list.prims.iter().map(|p| list.points(p).to_vec()));
             }
@@ -228,13 +228,25 @@ fn dist_to_polyline(pts: &[Vec2], p: Vec2) -> f64 {
 
 /// Distance from `p` to the entity (0 inside text boxes and solid fills).
 pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
-    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol)
+    entity_distance_in(d, e, &mut ViewportBounds::new(&[]), p, tol, None)
 }
 
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]).
-fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
-    let polys = hit_polylines_in(d, e, view, tol);
+fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64, aperture: Option<f64>) -> f64 {
+    // Clip pattern rows to the pick box before the renderer applies its per-family row limit.
+    // A subpixel pattern covers its interior, but never its islands.
+    let hatch_view = aperture.map(|r| Bounds2::new(p, p).expand(r));
+    if let EntityKind::Hatch(h) = &e.kind
+        && !h.solid
+        && h.gradient.is_none()
+        && hatch_view.is_some()
+        && cadcraft_render::hatch_reads_solid(d, h, tol)
+        && cadcraft_render::hatch_fill_loops(h, tol).iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1
+    {
+        return 0.0;
+    }
+    let polys = hit_polylines_in(d, e, view, tol, hatch_view);
     let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
         || matches!(e.kind, EntityKind::Tolerance(_));
@@ -418,7 +430,7 @@ fn closed(c: [Vec2; 4]) -> Vec<Vec2> {
 /// dimension, multileader or block reference, the boxes around its text (so a fence across a
 /// block's text selects it although the block also draws lines elsewhere).
 fn selection_polylines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
-    let mut polys = hit_polylines_in(d, e, view, tol);
+    let mut polys = hit_polylines_in(d, e, view, tol, None);
     if matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Insert(_) | EntityKind::MLeader(_)) {
         polys.extend(text_outlines(d, e, view));
     }
@@ -769,7 +781,7 @@ pub(crate) fn pick_scanning(
         let view = &mut *view.borrow_mut();
         selectable(d, e, frozen)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, aperture / 4.0) <= aperture
+            && entity_distance_in(d, e, view, p, aperture / 4.0, Some(aperture)) <= aperture
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -821,7 +833,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
         .filter(|(e, known)| {
             selectable(d, e, frozen)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, aperture / 4.0) <= aperture
+                && entity_distance_in(d, e, &mut view, p, aperture / 4.0, Some(aperture)) <= aperture
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -1765,6 +1777,27 @@ mod hatch_pattern_pick_tests {
         // The boundary is still pickable and a point outside is not.
         assert!(pick(&d, &Space::Model, Vec2::new(5.0, 0.0), 0.05).is_some());
         assert!(pick(&d, &Space::Model, Vec2::new(15.0, 5.0), 0.05).is_none());
+    }
+
+    #[test]
+    fn large_pattern_picks_local_strokes_at_each_scale_and_respects_holes() {
+        for scale in [1., 100., 1000.] {
+            let mut d = ansi31_hatch(vec![square(0., 500_000., true), square(200_000., 300_000., false)]);
+            let id = d.model.iter().next().unwrap().handle;
+            d.modify_entity(id, |e| {
+                if let EntityKind::Hatch(h) = &mut e.kind {
+                    h.scale = scale;
+                }
+            })
+            .unwrap();
+            for aperture in [0.1, 500.] {
+                let at = Vec2::new(100_000., 100_000.);
+                assert_eq!(pick(&d, &Space::Model, at, aperture), Some(id));
+                assert_eq!(pick_all(&d, &Space::Model, at, aperture), vec![id]);
+                assert!(pick(&d, &Space::Model, Vec2::new(250_000., 250_000.), aperture).is_none());
+            }
+            assert!(pick(&d, &Space::Model, Vec2::new(100_000., 100_000. + scale), 0.1).is_none());
+        }
     }
 
     #[test]

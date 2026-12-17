@@ -675,7 +675,7 @@ impl Interactive for SelectThen {
             return self.sel.prompt();
         }
         if self.ask_erase {
-            return Prompt::new("Erase source objects?", Accept::TEXT).kw(&["Yes", "No"]).default("No");
+            return Prompt::new("Erase source objects?", crate::cmd::curves::KW).kw(&["Yes", "No"]).default("No");
         }
         if self.ask_circle {
             return Prompt::new("Combined arc segments form a circle.  Convert to circle?", crate::cmd::curves::KW).kw(&["Yes", "No"]).default("Yes");
@@ -743,7 +743,7 @@ impl Interactive for SelectThen {
             return self.join_source_input(s, src, i);
         }
         if self.ask_erase {
-            let yes = matches!(&i, Input::Keyword(k) if k == "Yes") || matches!(&i, Input::Text(t) if t.trim().to_ascii_lowercase().starts_with('y'));
+            let yes = matches!(&i, Input::Keyword(k) if k == "Yes");
             let (a, b) = (self.pts[0], self.pts[1]);
             mirror_entities(s, &self.objs, &Mat3::mirror(a, b), !yes)?;
             s.set_selection(Vec::new());

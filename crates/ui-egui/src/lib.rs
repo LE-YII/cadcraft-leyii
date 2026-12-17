@@ -442,9 +442,13 @@ pub struct CadApp {
     pub autosave_notice: Option<autosave::AutosaveNotice>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
+    pub(crate) plot_presets: managers::PlotPresets,
     pub(crate) drafting_dlg: Option<dialogs::Drafting>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
+    /// Command number at the last dialog-driven hatch start or boundary pick.
+    hatch_repeat_at: Option<u64>,
+    hatch_defaults: hatchdlg::SessionDefaults,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Edit Attributes dialog ([`attedit`]).
@@ -530,8 +534,11 @@ impl CadApp {
             fault: fault::UiFault::default(),
             autosave_notice: None,
             alias_dlg: None,
+            plot_presets: Default::default(),
             drafting_dlg: None,
             hatch_dlg: None,
+            hatch_repeat_at: None,
+            hatch_defaults: Default::default(),
             array_dlg: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
@@ -759,12 +766,12 @@ impl CadApp {
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
-        // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
+        // window of a command that has one (arrays and hatch dialogs); every other empty submit keeps
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
             && let Some(name) = self.session.last_command.clone()
-            && arraydlg::owns_repeat(&name)
+            && (arraydlg::owns_repeat(&name) || hatchdlg::owns_repeat(self, &name))
         {
             self.start(&name);
             return None;
@@ -850,6 +857,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.plot_presets.is_empty() {
+            prefs["plotPresets"] = json!(self.plot_presets);
+        }
         if !self.ui.hatch_patterns.is_empty() {
             prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
         }
@@ -871,6 +881,9 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(presets) = v.get("plotPresets") {
+            self.plot_presets = managers::PlotPresets::restore(presets);
+        }
         if let Some(patterns) = v["hatchPatterns"].as_object() {
             for (name, text) in patterns {
                 if let Some(text) = text.as_str()

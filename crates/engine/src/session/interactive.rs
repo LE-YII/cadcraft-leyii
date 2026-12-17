@@ -329,6 +329,22 @@ impl Session {
             Input::Deferred(d) if !self.current_prompt().is_some_and(|p| p.deferred) => Input::Point(d.at),
             other => other,
         };
+        // Direct text/keyword inputs (including control clients) must behave like typed
+        // confirmations. Never treat an arbitrary string starting with y as consent.
+        let input = match input {
+            Input::Text(ref answer) | Input::Keyword(ref answer) if self.current_prompt().is_some_and(|p| p.is_confirmation()) => {
+                let word = answer.trim();
+                let word = word.strip_prefix('_').unwrap_or(word);
+                if word.eq_ignore_ascii_case("y") || word.eq_ignore_ascii_case("yes") {
+                    Input::Keyword("Yes".into())
+                } else if word.eq_ignore_ascii_case("n") || word.eq_ignore_ascii_case("no") {
+                    Input::Keyword("No".into())
+                } else {
+                    return Err(EngineError::Other("Requires Yes or No.".into()));
+                }
+            }
+            other => other,
+        };
         // Generic selection handling during "Select objects:" prompts.
         let input = self.preprocess_selection(input)?;
         match input {
@@ -794,7 +810,8 @@ impl Session {
     /// The text shown on the command line: the active prompt, or "Command:".
     pub fn prompt_text(&self) -> String {
         if let Some(p) = self.lisp_prompt() {
-            return p.display();
+            // GETFILED historically ends its generated question with a space.
+            return if p.raw { p.display() } else { format!("{} ", p.display()) };
         }
         match &self.running {
             Some(r) if self.suspended.is_some() => format!(">>{} {}", r.id.to_ascii_uppercase(), r.machine.prompt(self).display()),

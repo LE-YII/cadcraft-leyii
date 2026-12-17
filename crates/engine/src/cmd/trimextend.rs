@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use super::curves::KW;
 use super::helpers::{line, lwpoly, rect_vertices};
 use super::modify::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extend_with_edges, extended, json_pick_error, trim, trim_kind,
-    trim_with_edges, trimmed,
+    CUT_ONCE, EdgeRanges, Edges, Overlay, edge_segments_over, extend, extend_kind, extend_line_end, extend_with_edges, extended, json_pick_error,
+    preview_edges, trim, trim_kind, trim_with_edges, trimmed,
 };
 use super::{bad, point_param, points_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -378,18 +378,38 @@ pub(crate) struct TrimM {
     cut: RefCell<Option<CutCache>>,
 }
 
-/// The cutting or boundary edges of the object under the cursor, kept while the drawing, the
-/// object and the modes stay the same. The rollover highlight works a trim out at every cursor
-/// move, and in Quick mode the edges are every object in the drawing: gathering them once keeps
-/// moving the cursor along one object cheap.
+/// Reuse the space's boundaries across targets. Only the target itself is excluded;
+/// preserving edge order also keeps equal-distance picks deterministic.
 struct CutCache {
     doc: usize,
     revision: u64,
     space: cadcraft_doc::Space,
-    h: Handle,
     quick: bool,
     implied: bool,
-    cut: Vec<Segment>,
+    all: Vec<Segment>,
+    ranges: EdgeRanges,
+    h: Option<Handle>,
+    filtered: Vec<Segment>,
+    // EXTEND depends on the nearer endpoint, not the exact pixel along a line.
+    ends: [Option<Option<Vec<EntityKind>>>; 2],
+}
+
+impl CutCache {
+    fn target(&mut self, h: Handle) {
+        if self.h != Some(h) {
+            self.h = Some(h);
+            self.ends = [None, None];
+            self.filtered.clear();
+        }
+    }
+    fn segments(&mut self, h: Handle) -> &[Segment] {
+        let Some(range) = self.ranges.get(&h) else { return &self.all };
+        if self.filtered.is_empty() {
+            self.filtered.extend_from_slice(&self.all[..range.start]);
+            self.filtered.extend_from_slice(&self.all[range.end..]);
+        }
+        &self.filtered
+    }
 }
 
 impl TrimM {
@@ -406,24 +426,38 @@ impl TrimM {
         let revision = st.revision;
         let space = s.space();
         let mut cache = self.cut.borrow_mut();
-        if !cache
-            .as_ref()
-            .is_some_and(|c| c.doc == doc && c.revision == revision && c.space == space && c.h == h && c.quick == quick && c.implied == implied)
-        {
-            let cut = edge_segments(s, self.edges(quick, implied), h).ok()?;
-            *cache = Some(CutCache { doc, revision, space, h, quick, implied, cut });
+        if !cache.as_ref().is_some_and(|c| c.doc == doc && c.revision == revision && c.space == space && c.quick == quick && c.implied == implied) {
+            let mut ranges = EdgeRanges::new();
+            let all = preview_edges(s, self.edges(quick, implied), &mut ranges).ok()?;
+            *cache = Some(CutCache { doc, revision, space, quick, implied, all, ranges, h: None, filtered: Vec::new(), ends: [None, None] });
         }
-        let cut = &cache.as_ref()?.cut;
+        let cache = cache.as_mut()?;
+        cache.target(h);
         let d = s.doc().ok()?;
         let e = d.entity(h)?;
         // Half a pixel: finer than the eye can tell apart, coarse enough to stay quick.
         let tol = (s.pixel_size() / 2.0).max(1e-9);
         let extending = self.extend ^ (s.shift_down && s.person_input());
         let part = if extending {
-            let grown = Entity { kind: extended(s, h, cursor, cut).ok()?, ..(**e).clone() };
+            if let EntityKind::Line(l) = &e.kind {
+                let side = usize::from(cursor.dist(l.b.xy()) < cursor.dist(l.a.xy()));
+                if let Some(result) = &cache.ends[side] {
+                    return result.clone();
+                }
+                if super::curves::is_locked(s, h) {
+                    return None;
+                }
+                let skip = cache.ranges.get(&h).cloned().unwrap_or(0..0);
+                let edges = cache.all[..skip.start].iter().chain(&cache.all[skip.end..]);
+                let (fixed, end) = if side == 1 { (l.a.xy(), l.b.xy()) } else { (l.b.xy(), l.a.xy()) };
+                let result = extend_line_end(fixed, end, edges).map(|x| vec![if side == 1 { line(end, x) } else { line(x, end) }]);
+                cache.ends[side] = Some(result.clone());
+                return result;
+            }
+            let grown = Entity { kind: extended(s, h, cursor, cache.segments(h)).ok()?, ..(**e).clone() };
             uncovered(d, &grown, std::slice::from_ref(&e.kind), tol)
         } else {
-            match trimmed(s, h, cursor, self.edges(quick, implied), cut) {
+            match trimmed(s, h, cursor, self.edges(quick, implied), cache.segments(h)) {
                 Ok(Some(kept)) => uncovered(d, e, &kept, tol),
                 Ok(None) => return None,
                 Err(err) if quick && misses_edges(&err) => vec![e.kind.clone()],
@@ -585,7 +619,7 @@ impl Interactive for TrimM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         // Consume once. An answer can replace the picked edges or undo the preceding edit.
-        let preview = self.cut.take();
+        let mut preview = self.cut.take();
         let quick = quick_mode(s);
         let implied = edge_mode(s);
         let extending = self.extend ^ (s.shift_down && s.person_input());
@@ -700,16 +734,16 @@ impl Interactive for TrimM {
                     };
                     let st = s.state()?;
                     let cut = preview
-                        .as_ref()
+                        .as_mut()
                         .filter(|c| {
-                            c.h == h
+                            c.h == Some(h)
                                 && c.quick == quick
                                 && c.implied == implied
                                 && c.revision == st.revision
                                 && c.doc == Arc::as_ptr(&st.doc) as usize
                                 && c.space == s.space()
                         })
-                        .map(|c| c.cut.as_slice());
+                        .map(|c| c.segments(h));
                     let r = self.step(s, |m, s| apply_cached(s, h, p, extending, m.edges(quick, implied), quick, cut).map(|_| ()));
                     if let Err(e) = r {
                         s.echo(e.to_string());

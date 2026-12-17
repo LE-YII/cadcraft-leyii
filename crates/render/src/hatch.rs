@@ -528,15 +528,12 @@ fn pattern_lines_within(
         if !fam.dashes.is_empty() && !fam.dashes.iter().any(|d| *d >= 0.0) {
             continue;
         }
-        let ang = fam.angle.to_radians() + h.angle;
-        let origin = h.origin + Vec2::new(fam.origin.0, fam.origin.1).rotate(h.angle) * scale;
-        let delta = Vec2::new(fam.delta.0, fam.delta.1).rotate(ang) * scale;
-        let spacing = (Vec2::new(fam.delta.0, fam.delta.1).y * scale).abs();
-        if !spacing.is_finite() || spacing < 1e-9 {
+        let line = fam.placed(h.origin, h.angle, scale);
+        if !line.spacing.is_finite() || line.spacing < 1e-9 {
             continue;
         }
-        let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
-        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
+        Family { max_runs, origin: line.origin, ang: line.angle, delta: line.offset, spacing: line.spacing, dashes: &line.dashes }
+            .sweep(loops, px, view, cancel, &mut out, &mut work);
         if out.len() >= max_runs || work == 0 || is_set(cancel) {
             break;
         }
