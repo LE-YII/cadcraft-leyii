@@ -103,6 +103,19 @@ impl Default for Layout {
     }
 }
 impl Layout {
+    /// Single classic row for new desktop workspaces. Keep Quick docked if re-enabled.
+    pub fn classic() -> Self {
+        Self {
+            rows: vec![
+                Row { edge: AboveMenu, bars: vec![Quick], position: [0.; 2] },
+                Row { edge: BelowMenu, bars: vec![Layers, Styles, Properties], position: [0.; 2] },
+            ],
+            layers: true,
+            styles: true,
+            properties: true,
+        }
+    }
+
     /// Migrate only the old, unused factory row on desktop startup. After the
     /// first save, even a hidden user-created single row stays as arranged.
     pub fn upgrade_factory_row(&mut self) {

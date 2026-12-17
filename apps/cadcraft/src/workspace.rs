@@ -23,6 +23,18 @@ pub struct Workspace {
     last_write: Option<Instant>,
 }
 
+/// Native first launch only. Keep saved layouts and the shared web defaults independent.
+pub fn desktop_defaults() -> UiState {
+    let mut ui = UiState::default();
+    ui.toolbars = cadcraft_ui_egui::toolbars::Layout::classic();
+    ui.show_toolsets = false;
+    ui.show_palettes = false;
+    ui.show_toolbar = false;
+    ui.show_viewcube = false;
+    ui.command_line_docked = true;
+    ui
+}
+
 fn snapshot(ui: &UiState) -> Result<Value, String> {
     cadcraft_ui_egui::docking::validate(&ui.docking)?;
     if !matches!(ui.toolset_tab.as_str(), "Drafting" | "Modeling") {
@@ -148,7 +160,7 @@ impl Workspace {
         let result = path.as_deref().map(read).transpose().map(Option::flatten);
         match result {
             Ok(ui) => {
-                let initial = ui.as_ref().cloned().unwrap_or_default();
+                let initial = ui.as_ref().cloned().unwrap_or_else(desktop_defaults);
                 (Self { path, last_attempt: snapshot(&initial).ok(), read_failed: false, pending_write_error: None, last_write: None }, ui, None)
             }
             Err(error) => (
@@ -219,6 +231,33 @@ mod tests {
         assert_eq!(dir(Some("")), None);
         let (_, restored, error) = Workspace::load(dir(Some("")).as_deref());
         assert!(restored.is_none() && error.is_none(), "no settings folder, no workspace file");
+    }
+
+    #[test]
+    fn fresh_desktop_layout_survives_a_frame_and_allows_overrides() {
+        let directory = temp_dir();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::empty(), Default::default());
+        app.ui = restored.unwrap_or_else(desktop_defaults);
+        app.session.new_drawing(false);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        output.textures_delta.clear();
+        let state = snapshot(&app.ui).unwrap();
+        assert_eq!(state["docking"]["layout"]["root"]["Tabs"]["panels"], json!(["canvas"]));
+        assert_eq!(state["toolbars"]["rows"][1]["bars"], json!(["layers", "styles", "properties"]));
+        assert!(!app.ui.show_toolbar && !app.ui.show_viewcube && app.ui.command_line_docked);
+        app.ui.show_toolsets = true;
+        app.ui.command_line_docked = false;
+        store.save_on_exit(&app.ui).unwrap();
+        let (_, restored, _) = Workspace::load(Some(&directory));
+        let ui = restored.unwrap();
+        assert!(ui.show_toolsets && !ui.command_line_docked);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -766,9 +766,7 @@ fn main() -> eframe::Result {
             {
                 app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
             }
-            if let Some(ui) = restored {
-                app.ui = ui;
-            }
+            app.ui = restored.unwrap_or_else(workspace::desktop_defaults);
             app.set_system_cursor_default(vars.system_cursor == Switch::On);
             // Native Wayland answers a clipboard request asynchronously; every other backend in the
             // next frame (egui-winit).
@@ -792,6 +790,15 @@ fn main() -> eframe::Result {
             // The user profile (Options): drafting settings, selection sizes, drawing-area colours.
             if let Some(profile) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::options::PROFILE_KEY)) {
                 app.load_profile(&profile);
+            } else {
+                let settings = &mut app.session.settings;
+                settings.gridmode = false;
+                settings.cursorsize = 100.0;
+                settings.pickbox = 5.0;
+                settings.gripsize = 7.0;
+                settings.orthomode = true;
+                settings.polarmode = false;
+                settings.osmode = 16375;
             }
             if let Some(prefs) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::PREFS_KEY)) {
                 app.load_prefs(&prefs);
