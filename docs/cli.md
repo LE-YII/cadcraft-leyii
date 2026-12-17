@@ -6,7 +6,7 @@ commands, prints the command catalog and serves MCP. It follows
 
 `cadcraft-cli --help` and `cadcraft-cli help <subcommand>` (or `<subcommand> --help`) are the
 reference for every subcommand, flag and value; this page doesn't repeat them. Examples are in the
-[README](../README.md#drive-it-from-agents-mcp-and-the-cli), MCP setup in [mcp.md](mcp.md),
+[upstream README](https://github.com/storytold/cadcraft/blob/8a193eab/README.md#drive-it-from-agents-mcp-and-the-cli), MCP setup in [mcp.md](mcp.md),
 scripts and the JSON command forms in [customization.md](customization.md).
 
 ## Conventions
