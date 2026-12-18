@@ -18,6 +18,13 @@
 
 本分支从 [storytold/cadcraft](https://github.com/storytold/cadcraft) 的 `5654240` 分出，已同步至 `8a193eab`。
 
+**相对 CADCraft 0.22.1 的主要改动**
+
+- **中文界面与绘图习惯**：默认使用单行经典工具栏和底部命令行，补全浮动面板和光标提示的中文翻译。草图设置按捕捉、追踪、动态输入等分为七个选项卡。
+- **图层快捷键**：`GBTC` 关闭所选对象所在的图层，`GBQT` 关闭其他图层，`TCQK` 或 `QBDK` 打开全部图层。支持自定义别名和冲突提示。
+- **绘图与出图**：减少修剪、延伸预览时的重复计算，校准 16 种填充图案的线距，支持编辑打印样式和保存常用打印方案。
+- **开发中**：优化大图纸平移、缩放和多视口布局重绘，完善 `B` 块定义窗口、`OP` 选项和图层下拉框，降低 `SCALE` 拖动灵敏度。Windows 版在图纸被占用时可只读打开、另存副本。
+
 Copyright (c) 2026 ArtCraft Team and the CADCraft contributors.
 
 代码采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 许可，任选其一。详见 [NOTICE](NOTICE)、[素材授权与署名](ATTRIBUTION.md) 和 [品牌使用条款](docs/brand/LICENSE-brand.txt)。
