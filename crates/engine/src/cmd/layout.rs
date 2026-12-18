@@ -29,11 +29,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(prompts::LayoutM::default()))),
         CommandSpec::new("layout.new", "New Layout", run_new)
             .menu(&["Insert", "Layout", "New Layout"])
-            .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name only; LAYOUT.NEWAREA also asks the area)")
+            .params("{name?, viewport?: bool (default LAYOUTCREATEVIEWPORT or true with window), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name only; LAYOUT.NEWAREA also asks the area)")
             .interactive(|_| Ok(Box::new(NewLayoutM))),
         CommandSpec::new("layout.newarea", "New Layout from Area...", run_new)
             .menu(&["Insert", "Layout", "New Layout from Area..."])
-            .params("{name?, viewport?: bool (default true), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name, then the area)")
+            .params("{name?, viewport?: bool (default LAYOUTCREATEVIEWPORT or true with window), window?: [[x1,y1],[x2,y2]] (the model area the viewport shows; default the model extents)} → {name, viewport} (typed: asks the name, then the area)")
             .interactive(|_| Ok(Box::new(NewLayoutAreaM::default()))),
         CommandSpec::new("layout.delete", "Delete Layout", run_delete).params("{name}"),
         CommandSpec::new("layout.rename", "Rename Layout", run_rename).params("{from?: current layout, to}"),
@@ -371,7 +371,7 @@ fn window_param(p: &Value) -> Result<Option<Bounds2>> {
     }
 }
 
-/// LAYOUT.NEW from JSON: add a layout (with a viewport unless `viewport` is false), zoomed to
+/// LAYOUT.NEW from JSON: add a layout (explicit `viewport` overrides the profile), zoomed to
 /// `window` when it has one and to the model extents otherwise.
 fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     // Checked before anything is added, so a bad window leaves no layout behind.
@@ -385,7 +385,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
     s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(&name, order) });
     let mut vp = Value::Null;
-    if bool_or(p, "viewport", true) {
+    if bool_or(p, "viewport", window.is_some() || s.settings.layout_create_viewport) {
         // AutoCAD behaviour: one viewport over the printable area, zoomed to the model extents,
         // or to the `window` when it has one.
         let space = Space::Paper(name.clone());

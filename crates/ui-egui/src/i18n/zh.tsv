@@ -147,6 +147,8 @@
 	Copy with Base Point	带基点复制
 	Count	计数
 	Create Block	创建块
+	Block Definition	块定义
+	Redefine existing block	重新定义已有块
 	Creates a user parameter	创建一个用户参数
 	Ctrl+Enter to finish	Ctrl+Enter 完成
 	Current layer	当前图层
@@ -2018,6 +2020,7 @@ menu	View	视图
 	Base point	基点
 	Pick point	拾取点
 	No objects selected	未选择对象
+@plural	{n} object selected	已选择 {n} 个对象|已选择 {n} 个对象
 	Destination	目标
 	File name and path	文件名和路径
 	Write Block was opened on another drawing; open it again.	写块窗口对应另一张图形，请重新打开。
@@ -3129,3 +3132,106 @@ menu	View	视图
 	Random dot pattern	砂土
 	By layer	随层
 	By block	随块
+	Current drawing:	当前图形：
+	Window elements	窗口元素
+	File tabs	文件选项卡
+	Layout elements	布局元素
+	Display Layout and Model tabs	显示布局和模型选项卡
+	Display printable area	显示可打印区域
+	Display paper background	显示图纸背景
+	Display paper shadow	显示图纸阴影
+	Create viewport in new layouts	在新布局中创建视口
+	Drawing area colors	绘图区颜色
+	Layout surround	布局背景
+	Cursor and command line	光标与命令行
+	Display performance	显示性能
+	Display lineweights	显示线宽
+	Display object transparency	显示对象透明度
+	Screen display only. Plot settings are independent.	仅影响屏幕显示，不改变打印设置。
+	File save	文件保存
+	File safety precautions	文件安全措施
+	Write an audit report when checking drawings	检查图形时生成核查报告
+	New drawings and recovery	新建图形与恢复
+	File locations	文件位置
+	Font search folders	字体搜索路径
+	Search these folders for TrueType and SHX fonts before using system fonts.	按列表顺序查找 TrueType 和 SHX 字体，优先使用自定义文件夹中的字体。
+	Folder path	文件夹路径
+	No additional font folders.	尚未添加字体文件夹。
+	Move up	上移
+	Move down	下移
+	Rescan fonts	重新扫描字体
+	Default plot settings	默认打印设置
+	Save named setups in the Plot dialog to reuse paper size, device, scale and offsets.	在“打印”对话框中保存命名设置，即可复用纸张尺寸、设备、比例和偏移量。
+	Never plot transparency	不打印透明度
+	Use page setup	遵循页面设置
+	Always plot transparency	始终打印透明度
+	Plot tools	打印工具
+	Page Setup...	页面设置...
+	Plot...	打印...
+	Graphics performance	图形性能
+	Hardware rendering (GPU)	硬件渲染（GPU）
+	Software rendering (CPU)	软件渲染（CPU）
+	Drawing primitives	显示图元数
+	Last display list build	上次重建显示列表耗时
+	Last GPU mesh build	上次构建 GPU 网格耗时
+	Navigation	视图导航
+	Wheel zoom factor	滚轮缩放幅度
+	Reverse mouse wheel zoom	反转鼠标滚轮缩放方向
+	Show viewport controls	显示视口标签
+	AutoSnap settings	自动捕捉设置
+	Display AutoSnap marker	显示自动捕捉标记
+	Display AutoSnap aperture box	显示自动捕捉靶框
+	Snap to hatch objects	捕捉图案填充对象
+	Use current elevation for snapped points	用当前标高替换捕捉点的 Z 值
+	Grid and snap	栅格和捕捉
+	Tracking and alignment	追踪与对齐
+	Object snap tracking (F11)	对象捕捉追踪 (F11)
+	Polar angle increment	极轴角增量
+	Enable dynamic input (F12)	启用动态输入 (F12)
+	Show command prompts near the crosshair	在十字光标附近显示命令提示
+	Use Cartesian coordinates	使用直角坐标
+	Use absolute coordinates	使用绝对坐标
+	Show dynamic input hints	显示动态输入提示
+	Enlarge dynamic input text	放大动态输入文字
+	Cycle overlapping objects	启用重叠对象选择循环
+	Show selection cycling list	显示选择循环列表
+	Select Similar properties	选择相似对象时匹配的特性
+	Object style	对象样式
+	Group grips	编组夹点
+	Individual grips	仅显示各对象夹点
+	Center and bounding box	中心夹点和边界框
+	Show other scales of selected annotations	显示选中注释对象的其他比例
+	Highlight selected objects	亮显选中的对象
+	General settings	常规设置
+	Mouse actions	鼠标操作
+	Double-click to edit text and hatches	双击编辑文字和图案填充
+	Editing and insertion	编辑与插入
+	Finish COPY after one copy	复制一次后结束 COPY 命令
+	Prompt for attributes when inserting blocks	插入块时提示输入属性值
+	Edit attributes in a dialog	在对话框中编辑属性
+	Command customization	命令自定义
+	Command Aliases...	命令别名...
+	Updates	软件更新
+	Use drawing settings	使用图形中的设置
+	Files	文件
+	Plot and Publish	打印和发布
+	System	系统
+	AI Agents	AI 助手
+	Available profiles	可用配置
+	Profile name	配置名称
+	Save current settings	保存当前设置为新配置
+	Enter a name to save a copy of the current settings.	输入配置名称，即可保存当前设置的副本。
+	Update from current	用当前设置更新
+	Confirm deletion	确认删除
+	Profiles do not change file paths or the drawing's grid and snap spacing.	切换配置不会改变文件路径，也不会改变图形中的栅格和捕捉间距。
+	Display resolution	显示精度
+	Fast	快速
+	Fine	精细
+	Controls curve smoothness and pattern detail on screen only.	仅调整屏幕上的曲线平滑度和图案细节，不影响打印。
+	Drawing in use	图纸正在使用中
+	Drawing not writable	图纸不可写入
+	Owner hint: {owner}	占用信息（仅供参考）：{owner}
+	Open read-only? You can edit the drawing and save a copy, but cannot overwrite the original.	是否以只读方式打开？仍可编辑并另存副本，但不能覆盖原文件。
+	Open read-only	以只读方式打开
+	Drawing copy	副本
+	This drawing is read-only. Choose a different file name.	此图纸为只读，请选择其他文件名。

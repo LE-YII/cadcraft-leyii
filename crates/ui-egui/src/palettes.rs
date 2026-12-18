@@ -300,7 +300,7 @@ fn sorted_layers(d: &cadcraft_doc::Drawing) -> Vec<(String, bool, bool, bool, Co
 fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) -> Option<LayerEdit> {
     let t = Tokens::get();
     let mut edit = None;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 21.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, 3.0, t.control);
     if let Some(layer) = d.layer(cur).filter(|_| w >= 112.) {
@@ -311,10 +311,10 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
             if frozen { Icon::Snowflake } else { Icon::Sun },
             if locked { Icon::Lock } else { Icon::Unlock },
         ] {
-            icons::paint(p, Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(16.0, 16.0)), icon, false);
+            icons::paint(p, Rect::from_center_size(pos2(x + 8., rect.center().y), vec2(16.0, 16.0)), icon, false);
             x += 18.0;
         }
-        swatch(p, Rect::from_min_size(pos2(x + 2.0, rect.top() + 7.0), vec2(10.0, 10.0)), color);
+        swatch(p, Rect::from_center_size(pos2(x + 7., rect.center().y), vec2(12., 12.)), color);
     }
     let x = rect.left() + if w >= 112. && cur != VARIES { 80. } else { 5. };
     let name = if cur == VARIES { crate::i18n::t(cur) } else { cur };
@@ -333,10 +333,19 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
     let color_id = resp.id.with("layer-color");
     let mut open_color = None;
     let combo_focused = resp.has_focus();
-    egui::Popup::from_toggle_button_response(&resp).width(w.max(210.)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(4, 2)).corner_radius(2);
+    let width = rect.width().max(152.).min(ui.ctx().content_rect().width());
+    let popup = egui::Popup::from_toggle_button_response(&resp).frame(frame).width(width);
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        // Popup::width only seeds the first layout. Keep the outer edges aligned even for short names.
+        ui.set_width((width - frame.total_margin().sum().x).max(0.));
+        ui.spacing_mut().item_spacing = vec2(0., 0.);
+        ui.spacing_mut().button_padding = vec2(4., 0.);
+        ui.spacing_mut().interact_size.y = 18.;
         let layers = sorted_layers(d);
         // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
-        egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+        let scroll = egui::ScrollArea::vertical().id_salt("layers_current_menu").auto_shrink([false, true]).max_height(LAYER_MENU_HEIGHT);
+        scroll.show(ui, |ui| {
             let mut rows = Vec::with_capacity(layers.len());
             for (name, on, frozen, locked, color) in &layers {
                 ui.horizontal(|ui| {
@@ -359,7 +368,8 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
                         open_color = Some(name.clone());
                     }
                     sw.on_hover_text(crate::tl!("Color"));
-                    let label = ui.selectable_label(name.eq_ignore_ascii_case(cur), name);
+                    let button = egui::Button::selectable(name.eq_ignore_ascii_case(cur), (name.as_str(), egui::Atom::grow()));
+                    let label = ui.add(button.truncate().corner_radius(1).min_size(vec2(ui.available_width(), 18.)));
                     if label.clicked() {
                         edit = Some(LayerEdit::Select(name.clone()));
                     }
@@ -948,12 +958,12 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-        let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
-        let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
-        let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
-        let ml_styles: Vec<String> = d.mleader_styles.iter().map(|l| l.name.clone()).collect();
-        let tb_styles: Vec<String> = d.table_styles.iter().map(|l| l.name.clone()).collect();
+        let layers = d.layers.iter().map(|l| l.name.clone());
+        let linetypes = d.linetypes.iter().map(|l| l.name.clone());
+        let text_styles = d.text_styles.iter().map(|l| l.name.clone());
+        let dim_styles = d.dim_styles.iter().map(|l| l.name.clone());
+        let ml_styles = d.mleader_styles.iter().map(|l| l.name.clone());
+        let tb_styles = d.table_styles.iter().map(|l| l.name.clone());
         let mut action: Option<(&str, Value)> = None;
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
@@ -1001,7 +1011,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             let items = ["ByLayer", "ByBlock"]
                 .map(String::from)
                 .into_iter()
-                .chain(linetypes.into_iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
+                .chain(linetypes.filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
             if let Some(l) = pick_menu(ui, &h.str("CELTYPE", "ByLayer"), items) {
                 act("linetype", json!({ "current": l }));
             }
@@ -1128,8 +1138,6 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-    let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
     let mut custom_set: Option<Value> = None;
@@ -1159,7 +1167,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     prop_row(ui, "Layer", |ui| {
         ui.menu_button(layer.clone(), |ui| {
             egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                for l in &layers {
+                for l in d.layers.iter().map(|layer| &layer.name) {
                     if ui.button(l).clicked() {
                         set = Some(json!({ "handles": ids, "layer": l }));
                         ui.close();
@@ -1172,7 +1180,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.menu_button(if ["ByLayer", "ByBlock", "*VARIES*"].contains(&linetype.as_str()) { crate::i18n::t(&linetype) } else { &linetype }, |ui| {
             for l in std::iter::once("ByLayer".to_string())
                 .chain(std::iter::once("ByBlock".to_string()))
-                .chain(linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
+                .chain(d.linetypes.iter().map(|l| &l.name).filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
             {
                 if ui.button(if ["ByLayer", "ByBlock"].contains(&l.as_str()) { crate::i18n::t(&l) } else { &l }).clicked() {
                     set = Some(json!({ "handles": ids, "linetype": l }));

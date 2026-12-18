@@ -2,33 +2,45 @@ use super::draw::{Look, draw_highlight};
 use super::viewport::{split_viewport, stencil_clip, viewport_highlight_tolerance};
 use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content};
 
-/// Primitives of `list` sorted by entity handle, built on the first highlight after each list
-/// rebuild. Highlighting the hovered entity used to scan every primitive on every frame: ~2.5 ms
-/// per frame on a 270k-entity drawing, whether or not anything changed.
+/// One entry per contiguous run, not per primitive: a single block or hatch can produce
+/// thousands. Disjoint runs of the same handle must still be returned in drawing order.
 #[derive(Default)]
 pub(super) struct PrimIndex {
-    list_gen: Option<u64>,
-    by_handle: Vec<(Handle, usize)>,
+    runs: Vec<(Handle, u32, u32)>,
 }
 
 impl PrimIndex {
+    pub(super) fn build(list: &DisplayList) -> Self {
+        // The display-list primitive budget fits u32, including the exclusive end.
+        const _: () = assert!(cadcraft_render::MAX_DISPLAY_PRIMS <= u32::MAX as usize);
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for run in list.prims.chunk_by(|a, b| a.handle == b.handle) {
+            let Some(first) = run.first() else { continue };
+            let end = start + run.len() as u32;
+            runs.push((first.handle, start, end));
+            start = end;
+        }
+        runs.sort_unstable();
+        Self { runs }
+    }
+
     /// Indices of the primitives drawn for `handles` (in list order).
-    pub(super) fn prims(&mut self, list_gen: u64, list: &DisplayList, handles: &[Handle]) -> Vec<usize> {
-        if handles.is_empty() {
-            return Vec::new();
-        }
-        if self.list_gen != Some(list_gen) {
-            self.by_handle = list.prims.iter().enumerate().map(|(i, p)| (p.handle, i)).collect();
-            self.by_handle.sort_unstable();
-            self.list_gen = Some(list_gen);
-        }
+    pub(super) fn prims(&self, handles: &[Handle]) -> Vec<usize> {
         let mut out = Vec::new();
         for h in handles {
-            let from = self.by_handle.partition_point(|(k, _)| k < h);
-            out.extend(self.by_handle.get(from..).unwrap_or(&[]).iter().take_while(|(k, _)| k == h).map(|(_, i)| *i));
+            let from = self.runs.partition_point(|(k, ..)| k < h);
+            for &(k, start, end) in &self.runs[from..] {
+                if k != *h {
+                    break;
+                }
+                out.extend(start as usize..end as usize);
+            }
         }
-        out.sort_unstable();
-        out.dedup();
+        if handles.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
         out
     }
 }
@@ -58,12 +70,6 @@ pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIt
     cadcraft_render::build_entities(doc, ents, &preview_options(scale))
 }
 
-/// Rebuild the display list when needed. `xf`: the current view; `views`: every area on screen
-/// that shows the list (the current view, other model tiles) with its drawing units per pixel.
-///
-/// A rebuild only the view asks for (a new zoom band, a pan out of the built area) runs in the
-/// background while the current list is drawn (see [`rebuild`]); a changed drawing, or no list
-/// yet, is built at once.
 /// The font set text is drawn with: TrueType fonts (font folders, rescans) and SHX fonts
 /// (drawing folders, font folders, the search path) can each change what text looks like. Every
 /// cache of drawn geometry keys on it.
@@ -71,7 +77,61 @@ pub(super) fn font_generation() -> u64 {
     cadcraft_fonts::ttf::generation().wrapping_add(cadcraft_fonts::shx::generation() << 32)
 }
 
+/// Move (not clone) the full sheet aside during a local refinement. The GPU
+/// keeps it in its own layer. Leaving the detail window restores both in O(1).
+pub(super) struct FullSheet {
+    list: DisplayList,
+    prim_index: PrimIndex,
+    key: ListKey,
+    window: Option<Bounds2>,
+    generation: u64,
+    mesh_key: Option<u64>,
+    origin: Vec2,
+    slot: crate::gpu::MeshSlot,
+    infinite: Vec<usize>,
+}
+
+impl super::CanvasState {
+    fn save_sheet(&mut self) {
+        if self.full_sheet.is_some() {
+            return;
+        }
+        let Some(list) = self.list.take() else { return };
+        self.full_sheet = Some(Box::new(FullSheet {
+            list,
+            prim_index: std::mem::take(&mut self.prim_index),
+            key: self.key,
+            window: self.window,
+            generation: self.list_gen,
+            mesh_key: self.mesh_key,
+            origin: self.mesh_origin,
+            slot: std::mem::take(&mut self.mesh_slot),
+            infinite: std::mem::take(&mut self.infinite),
+        }));
+    }
+
+    fn restore_sheet(&mut self) {
+        let Some(sheet) = self.full_sheet.take() else { return };
+        self.list = Some(sheet.list);
+        self.prim_index = sheet.prim_index;
+        self.key = sheet.key;
+        self.window = sheet.window;
+        self.list_gen = sheet.generation;
+        self.mesh_key = sheet.mesh_key;
+        self.mesh_origin = sheet.origin;
+        self.mesh_slot = sheet.slot;
+        self.infinite = sheet.infinite;
+    }
+}
+
+/// Rebuild the display list when needed. `xf`: the current view; `views`: every area on screen
+/// that shows the list (the current view, other model tiles) with its drawing units per pixel.
+///
+/// A rebuild only the view asks for (a new zoom band, a pan out of the built area) runs in the
+/// background while the current list is drawn (see [`rebuild`]); a changed drawing, or no list
+/// yet, is built at once.
 pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::Context) {
+    app.canvas.refine_pending = false;
     let px = 1.0 / xf.scale;
     let fonts = font_generation();
     if app.canvas.font_generation != fonts {
@@ -84,7 +144,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let Ok(st) = app.session.state() else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
     // view leaves the area the list was built for.
-    let band = |px: f64| px.max(1e-300).log2().floor() as i32;
+    let band = |px: f64| app.options.detail_band(px);
     // Hatch level of detail follows the finest view showing the list.
     let lod_band = views.iter().map(|v| band(v.1)).fold(band(px), i32::min);
     // The active MSPACE viewport's contents are drawn apart (see `VpContent`), so panning and
@@ -105,8 +165,19 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
     let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view);
-    // A background build that finished: use it unless the drawing has changed since it started
-    // (or the list was dropped to force a rebuild).
+    // Returning to the installed zoom band can make a pending build obsolete too.
+    // Never swap in a stale mesh only to request the previous one again next frame.
+    let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
+    if app.canvas.list.is_none() || !same_content(&app.canvas.key, &key) {
+        app.canvas.full_sheet = None;
+    } else if let Some(full) = &app.canvas.full_sheet
+        && (app.canvas.window.is_some_and(|w| !w.contains_box(&visible)) || (full.key == key && full.window.is_none_or(|w| w.contains_box(&visible))))
+    {
+        app.canvas.restore_sheet();
+    }
+    if app.canvas.job.as_ref().is_some_and(|j| !j.serves(&key, &visible)) {
+        app.canvas.job = None;
+    }
     if let Some(job) = &app.canvas.job {
         match job.poll() {
             rebuild::Poll::Pending => {}
@@ -114,6 +185,11 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
                 let (job_key, window) = (job.key, job.window);
                 app.canvas.job = None;
                 if app.canvas.list.is_some() && same_content(&job_key, &key) {
+                    if built.local_layout {
+                        app.canvas.save_sheet();
+                    } else {
+                        app.canvas.full_sheet = None;
+                    }
                     app.canvas.install(job_key, window, *built);
                 }
             }
@@ -124,21 +200,38 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             }
         }
     }
-    let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
     let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
     if app.canvas.list.is_some() && app.canvas.key == key && inside {
         return;
     }
     // Only the view moved: keep drawing the current list and build the new one in the background.
     let view_only = app.canvas.list.is_some() && same_content(&app.canvas.key, &key);
-    if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
+    if view_only && app.canvas.job.is_some() {
+        return;
+    }
+    if view_only && app.canvas.zoom_until.is_some() {
+        app.canvas.refine_pending = true;
         return;
     }
     // A build for another view, or for a drawing that has since changed, is no longer wanted:
     // dropping it cancels it.
     app.canvas.job = None;
     let t0 = crate::now_ms();
-    let opts = cadcraft_render::Options {
+    let view = build_window(views);
+    // Only keep an extra list for a deep zoom on a dense GPU layout. The
+    // additional paper margin covers screen-width caps at the window edge.
+    let base = app.canvas.full_sheet.as_ref().map(|s| &s.list).or(app.canvas.list.as_ref());
+    let local_layout = view_only
+        && app.canvas.gpu.is_some()
+        && key != app.canvas.full_sheet.as_ref().map_or(app.canvas.key, |s| s.key)
+        && split.is_none()
+        && st.mspace.is_none()
+        && view.is_some_and(|w| {
+            base.is_some_and(|l| {
+                l.sheet.is_some() && l.prims.len() >= 50_000 && w.width().max(w.height()) * 2. < l.bounds.width().max(l.bounds.height())
+            })
+        });
+    let mut opts = cadcraft_render::Options {
         tolerance: 2f64.powi(band(px)) * 0.5,
         // Two pixels at the band's finest zoom: the list serves every zoom in the band, so its
         // level of detail must hold at the finest one.
@@ -149,7 +242,8 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         lineweights: lwdisplay,
         view_height: st.paper_view().height,
         plot_style_table: None,
-        view: build_window(views),
+        view: if local_layout { view.map(|v| v.expand(32. * px)) } else { view },
+        local_layout,
         transparency: app.session.settings.transparency_display,
         on_screen: true,
         skip_viewport: split,
@@ -157,15 +251,16 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     };
     if view_only {
         let t = Tokens::get();
+        let paper = app.options.sheet_color(t.paper);
         let mesh = app.canvas.gpu.is_some().then(|| rebuild::MeshRequest {
             view_center: xf.center,
             view_height: f64::from(xf.rect.height()) / xf.scale.max(1e-300),
             model_bg: Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()),
-            paper_bg: Rgb(t.paper.r(), t.paper.g(), t.paper.b()),
+            paper_bg: Rgb(paper.r(), paper.g(), paper.b()),
             lwdisplay,
             device: app.canvas.gpu_device.clone(),
         });
-        let window = opts.view;
+        let window = view;
         let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), opts: opts.clone(), mesh };
         if let Some(job) = rebuild::spawn(req, key, window, ctx) {
             app.canvas.job = Some(job);
@@ -173,10 +268,15 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         }
     }
     let space = st.space.clone();
-    app.canvas.list = Some(cadcraft_render::build(&st.doc, &space, &opts));
+    opts.local_layout = false;
+    let list = cadcraft_render::build(&st.doc, &space, &opts);
+    app.canvas.prim_index = PrimIndex::build(&list);
+    app.canvas.list = Some(list);
     app.canvas.key = key;
     app.canvas.window = opts.view;
-    app.canvas.list_gen = app.canvas.list_gen.wrapping_add(1);
+    app.canvas.full_sheet = None;
+    app.canvas.next_gen = app.canvas.next_gen.wrapping_add(1);
+    app.canvas.list_gen = app.canvas.next_gen;
     app.canvas.build_ms = crate::now_ms() - t0;
 }
 
@@ -271,4 +371,38 @@ fn build_window(views: &[(Bounds2, f64)]) -> Option<Bounds2> {
         w = w.union(&v.expand(side * 0.5));
     }
     (!w.is_empty()).then_some(w)
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+    use crate::canvas::CanvasState;
+    use std::sync::Arc;
+
+    #[test]
+    fn leaving_the_detail_region_restores_the_original_gpu_slot_and_pick_index() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("line", serde_json::json!({"points":[[0,0],[10,0]]})).unwrap();
+        let ctx = egui::Context::default();
+        let xf = Xf { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 200.)), center: Vec2::ZERO, scale: 1., twist: 0. };
+        let view = [(xf.world_bounds(), 1.)];
+        ensure_list(&mut app, &xf, &view, &ctx);
+        let c: &mut CanvasState = &mut app.canvas;
+        let handle = c.list.as_ref().unwrap().prims[0].handle;
+        let slot = c.mesh_slot.clone();
+        let generation = c.list_gen;
+        c.save_sheet();
+        c.list = Some(DisplayList::default());
+        c.key.2 -= 4;
+        c.window = Some(Bounds2::new(Vec2::new(500., 500.), Vec2::new(501., 501.)));
+        c.list_gen += 1;
+        let zoom = Xf { scale: 16., ..xf };
+        app.canvas.zoom_until = Some(1.);
+        ensure_list(&mut app, &zoom, &[(zoom.world_bounds(), 1. / 16.)], &ctx);
+        assert!(app.canvas.full_sheet.is_none());
+        assert!(Arc::ptr_eq(&slot, &app.canvas.mesh_slot));
+        assert_eq!(app.canvas.list_gen, generation);
+        assert_eq!(app.canvas.prim_index.prims(&[handle]), vec![0]);
+        assert!(app.canvas.refine_pending);
+    }
 }

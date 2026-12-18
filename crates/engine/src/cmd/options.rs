@@ -32,6 +32,18 @@ pub const PROFILE_VARS: &[&str] = &[
     "DYNDIVIS",
     "OSNAPHATCH",
     "LWDISPLAY",
+    "ZOOMFACTOR",
+    "TRANSPARENCYDISPLAY",
+    "PLOTTRANSPARENCYOVERRIDE",
+    "OSNAPZ",
+    "HIGHLIGHT",
+    "SELECTIONCYCLING",
+    "SELECTSIMILARMODE",
+    "GROUPDISPLAYMODE",
+    "ATTDIA",
+    "ATTREQ",
+    "AUDITCTL",
+    "LAYOUTCREATEVIEWPORT",
     "QPMODE",
     "SELECTIONEFFECT",
     "SELECTIONPREVIEW",
@@ -89,7 +101,7 @@ pub fn profile(s: &Session) -> Value {
 }
 
 /// The profile variables the drawing keeps in its header rather than in the session's settings.
-const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
+const DRAWING_VARS: [&str; 2] = ["SNAPUNIT", "GRIDUNIT"];
 
 /// Set the profile variables named in `values` (an object; other keys are refused). All or
 /// nothing: one bad name or value leaves every setting, and the drawing, as they were.
@@ -153,6 +165,19 @@ pub fn reset(s: &mut Session) {
     st.dynpi_absolute = d.dynpi_absolute;
     st.osnaphatch = d.osnaphatch;
     st.lwdisplay = d.lwdisplay;
+    st.zoomfactor = d.zoomfactor;
+    st.transparency_display = d.transparency_display;
+    st.plot_transparency_override = d.plot_transparency_override;
+    st.osnapz = d.osnapz;
+    st.highlight = d.highlight;
+    st.selection_cycling = d.selection_cycling;
+    st.selectsimilarmode = d.selectsimilarmode;
+    st.groupdisplaymode = d.groupdisplaymode;
+    st.attdia = d.attdia;
+    st.attreq = d.attreq;
+    st.auditctl = d.auditctl;
+    st.layout_create_viewport = d.layout_create_viewport;
+    st.selection_cycling_display = d.selection_cycling_display;
     st.qpmode = d.qpmode;
     st.pickbox = d.pickbox;
     st.aperture = d.aperture;
@@ -198,6 +223,9 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("options", "`reset` must be true or false")),
     };
     let values: Map<String, Value> = obj.iter().filter(|(k, _)| k.as_str() != "reset").map(|(k, v)| (k.clone(), v.clone())).collect();
+    // A profile query, a cursor slider or a paper decoration must not invalidate
+    // the whole display list. Only drawing header edits and geometry styles do.
+    let drawing_before = DRAWING_VARS.map(|key| crate::sysvars::get(s, key));
     let before = s.settings.clone();
     if reset_first {
         reset(s);
@@ -206,13 +234,29 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         s.settings = before;
         return Err(e);
     }
-    s.touch();
+    if before.lwdisplay != s.settings.lwdisplay
+        || before.transparency_display != s.settings.transparency_display
+        || drawing_before != DRAWING_VARS.map(|key| crate::sysvars::get(s, key))
+    {
+        s.touch();
+    }
     Ok(profile(s))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_cursor_preferences_does_not_invalidate_drawing_geometry() {
+        let mut s = Session::new();
+        let revision = s.state().unwrap().revision;
+        s.execute("options", &json!({})).unwrap();
+        s.execute("options", &json!({"CURSORSIZE": 83, "ZOOMFACTOR": 50})).unwrap();
+        assert_eq!(s.state().unwrap().revision, revision);
+        s.execute("options", &json!({"SNAPUNIT": [3, 5]})).unwrap();
+        assert!(s.state().unwrap().revision > revision);
+    }
 
     #[test]
     fn every_profile_var_round_trips_through_restore() {

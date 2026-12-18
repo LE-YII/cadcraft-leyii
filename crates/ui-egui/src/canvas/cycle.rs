@@ -93,7 +93,6 @@ pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<P
     }
     if let Some((_, hs, i)) = &app.canvas.hover_cycle {
         app.canvas.hover = hs.get(i % hs.len().max(1)).copied();
-        app.canvas.hover_at = None;
     }
 }
 

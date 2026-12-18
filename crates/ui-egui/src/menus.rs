@@ -436,7 +436,7 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
     }
-    if app.session.state().is_ok_and(|s| s.path.is_none()) {
+    if app.session.state().is_ok_and(|s| s.path.is_none() || s.read_only()) {
         return run_ui_command(app, "ui.saveas", &Value::Null);
     }
     if app.hold_lossy_save() {
@@ -535,10 +535,21 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Ok(format) => format,
                 Err(e) => return Some(Err(e)),
             };
-            let name = format.suggested_name(title.as_deref());
+            let mut name = format.suggested_name(title.as_deref());
+            if app.session.state().is_ok_and(|s| s.read_only())
+                && let Some(dot) = name.rfind('.')
+            {
+                name.insert_str(dot, &format!(" - {}", crate::tl!("Drawing copy")));
+            }
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
             app.pick_then(Pick::Save(name), |app, p| {
                 let params = crate::exchange::version_params(&app.ui, &p);
+                if app.session.state().is_ok_and(|s| {
+                    s.read_only()
+                        && s.path.as_deref().is_some_and(|own| crate::opening::same_path(std::path::Path::new(own), std::path::Path::new(&p)))
+                }) {
+                    return Err(crate::tl!("This drawing is read-only. Choose a different file name.").to_string());
+                }
                 // Onto the drawing's own file, which another program changed: ask first.
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
                     return Ok(Value::Null);

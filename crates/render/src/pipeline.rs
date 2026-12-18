@@ -41,6 +41,9 @@ pub struct Options {
     /// A layout viewport whose model-space contents are left out (its border is still drawn):
     /// the canvas draws the active viewport's contents itself, see [`viewport_content`].
     pub skip_viewport: Option<Handle>,
+    /// A temporary screen detail pass backed by a complete layout. Viewports
+    /// wholly outside `view` need not regenerate their model-space content.
+    pub local_layout: bool,
     /// Set from another thread to stop the build early (the canvas cancels a background
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
@@ -67,6 +70,7 @@ impl Default for Options {
             plot_style_table: None,
             view: None,
             skip_viewport: None,
+            local_layout: false,
             transparency: false,
             on_screen: false,
             cancel: None,
@@ -170,12 +174,28 @@ pub(crate) fn build_space_within(
             build_parallel(&mut b, d, store);
             return b.list;
         }
+        // The model's draw order and untransformed entity bounds are invariant for this
+        // build. Limit scratch space even for hostile files; the tail uses normal culling.
+        let mut boxes = Vec::new();
+        if paper
+            && !plotting
+            && opts.on_screen
+            && !opts.cancelled()
+            && d.model.len() >= 512
+            && store
+                .iter()
+                .filter(|e| matches!(&e.kind, EntityKind::Viewport(vp) if vp.id != 1 && vp.on && opts.skip_viewport != Some(e.handle)))
+                .nth(1)
+                .is_some()
+        {
+            boxes.resize_with(d.model.len().min(262_144), std::sync::OnceLock::new);
+        }
         let mut viewports = 0usize;
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
                     viewports += 1;
-                    viewport(&mut b, d, e, vp);
+                    viewport(&mut b, d, e, vp, &boxes);
                     if plotting {
                         take_viewport_layers(&mut b.list);
                     }

@@ -70,6 +70,7 @@ pub fn title(app: &mut CadApp, ui: &mut egui::Ui) {
         let r = ui.max_rect();
         // The window's title bar: its free area moves the window and follows the system's double-click setting.
         let title = match app.session.state() {
+            Ok(st) if !app.ui.start_tab && st.read_only() => format!("CADCraft      {} [{}]", st.title, crate::tl!("Read-only")),
             Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
             _ => format!("CADCraft      {}", crate::tl!("Start")),
         };
@@ -253,8 +254,20 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         let mut switch_to = None;
         let mut close = None;
-        let titles: Vec<(usize, String, bool, bool)> =
-            app.session.docs.iter().enumerate().map(|(i, d)| (i, d.title.clone(), d.is_dirty(), i == app.session.active)).collect();
+        let titles: Vec<(usize, String, bool, bool)> = app
+            .session
+            .docs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                (
+                    i,
+                    if d.read_only() { format!("[{}] {}", crate::tl!("Read-only"), d.title) } else { d.title.clone() },
+                    d.is_dirty(),
+                    i == app.session.active,
+                )
+            })
+            .collect();
         for (i, title, dirty, active) in titles {
             let (c, x, resp) = tab(ui, &title, dirty, active && !app.ui.start_tab, true, 170.0, ui.scope_id().with(("tab", i)));
             crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::drawing_tab_entries(app, i));
@@ -491,7 +504,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         let room = limit - x - widths.first().copied().unwrap_or(0.0) - 22.0;
         let active_layout = active_tab.and_then(|a| a.checked_sub(1));
         let mut shown = visible_tabs(layouts, active_layout, room);
-        let hidden = shown.len() < layouts.len();
+        let hidden = app.options.show_layout_tabs && shown.len() < layouts.len();
         if hidden {
             shown = visible_tabs(layouts, active_layout, room - 22.0);
         }
@@ -499,7 +512,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
         let tp = p.with_clip_rect(clip);
         let mut switch = None;
         for (i, (name, (g, cut))) in tabs.iter().zip(labels).enumerate() {
-            if i > 0 && !shown.contains(&(i - 1)) {
+            if !app.options.show_layout_tabs || (i > 0 && !shown.contains(&(i - 1))) {
                 continue;
             }
             let w = g.size().x + 26.0;

@@ -1,6 +1,5 @@
 //! The Options dialog. It reads the engine's settings and the interface state, and changes them
-//! only through the OPTIONS JSON form (`app.run("options", …)`), so the dialog, scripts and the
-//! control channel share one path. Changes apply at once.
+//! through OPTIONS, existing workspace commands and local preference editors. Changes apply at once.
 //!
 //! The open tab is part of the dialog name (`"options:selection"`), so `ui.set` can show any tab.
 
@@ -12,9 +11,12 @@ use crate::animation::AnimationPref;
 use crate::theme::{ThemePref, Tokens};
 
 /// The tabs: (id in the dialog name, label).
-pub(super) const TABS: [(&str, &str); 7] = [
+pub(super) const TABS: [(&str, &str); 10] = [
+    ("paths", "Files"),
     ("display", "Display"),
     ("files", "Open and Save"),
+    ("plot", "Plot and Publish"),
+    ("system", "System"),
     ("drafting", "Drafting"),
     ("selection", "Selection"),
     ("preferences", "User Preferences"),
@@ -22,8 +24,8 @@ pub(super) const TABS: [(&str, &str); 7] = [
     ("agents", "AI Agents"),
 ];
 
-const WIDTH: f32 = 580.0;
-const TAB_HEIGHT: f32 = 320.0;
+const WIDTH: f32 = 792.0;
+const TAB_HEIGHT: f32 = 422.0;
 
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
@@ -54,7 +56,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(center)
         .show(ctx, |ui| {
-            ui.set_width(WIDTH);
+            ui.set_width(WIDTH.min((ctx.content_rect().width() - 42.0).max(240.0)));
+            ui.spacing_mut().item_spacing = vec2(6., 4.);
+            if let Ok(st) = app.session.state() {
+                ui.horizontal(|ui| {
+                    ui.weak(crate::tl!("Current drawing:"));
+                    ui.add(egui::Label::new(&st.title).truncate());
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 for (id, label) in TABS {
                     if ui.selectable_label(tab == id, crate::i18n::t(label)).clicked() {
@@ -66,19 +75,26 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             ui.add_space(4.0);
             // Reserve the same viewport on every tab. Long content scrolls inside it;
             // neither the window nor its footer follows the content's natural height.
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
                 .id_salt(("options_tab", tab))
                 .min_scrolled_height(tab_height)
                 .max_height(tab_height)
                 .auto_shrink([false, false])
-                .show(ui, |ui| match tab {
-                    "files" => files(app, ui, &mut changes),
-                    "drafting" => drafting(app, ui, &mut changes, &mut start),
-                    "selection" => selection(app, ui, &mut changes),
-                    "preferences" => preferences(app, ui, &mut changes),
-                    "profiles" => profiles(app, ui, &mut changes),
-                    "agents" => agents(app, ui),
-                    _ => display(app, ui, &mut changes),
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 10.).max(700.));
+                    ui.spacing_mut().slider_width = 106.;
+                    match tab {
+                        "paths" => paths(app, ui, &mut changes),
+                        "plot" => plot(app, ui, &mut changes, &mut start),
+                        "system" => system(app, ui, &mut changes, &mut start),
+                        "files" => files(app, ui, &mut changes),
+                        "drafting" => drafting(app, ui, &mut changes, &mut start),
+                        "selection" => selection(app, ui, &mut changes),
+                        "preferences" => preferences(app, ui, &mut changes, &mut start),
+                        "profiles" => profiles(app, ui, &mut changes),
+                        "agents" => agents(app, ui),
+                        _ => display(app, ui, &mut changes, &mut start),
+                    }
                 });
             ui.separator();
             ui.horizontal(|ui| {
@@ -96,8 +112,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     if let Some(t) = next_tab {
         app.ui.dialog = Some(format!("options:{t}"));
     }
-    if !changes.is_empty() {
-        let _ = app.run("options", Value::Object(changes));
+    if !changes.is_empty()
+        && let Err(error) = app.run("options", Value::Object(changes))
+    {
+        app.session.echo(error);
     }
     if let Some(id) = start {
         app.start(id);
@@ -153,7 +171,7 @@ fn agents(_: &mut CadApp, ui: &mut egui::Ui) {
 const AGENTS_PAGE: &str = "agents";
 
 fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, add);
+    egui::Grid::new(id).num_columns(2).spacing(vec2(10.0, 5.0)).show(ui, add);
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
@@ -203,86 +221,346 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
     p.rect_stroke(egui::Rect::from_center_size(rect.center(), vec2(side, side)), 0.0, Stroke::new(2.0, color), egui::StrokeKind::Middle);
 }
 
-/// Display tab: interface theme, animation preference and scale, drawing-area colours, crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
-fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    grid(ui, "options_display", |ui| {
-        let theme_caption = ui.label(crate::tl!("Interface theme"));
-        let mut theme = app.ui.theme;
-        let theme_combo = egui::ComboBox::from_id_salt("options_theme").selected_text(theme_label(theme)).show_ui(ui, |ui| {
-            for t in ThemePref::ALL {
-                ui.selectable_value(&mut theme, t, theme_label(t));
-            }
-        });
-        theme_combo.response.labelled_by(theme_caption.id);
-        if theme != app.ui.theme {
-            changes.insert("theme".into(), json!(theme.as_str()));
-        }
-        ui.end_row();
+type Changes = Map<String, Value>;
 
-        let animations_caption = ui.label(crate::tl!("Animation effects"));
-        let mut animations = app.ui.animations;
-        let animations_combo = egui::ComboBox::from_id_salt("options_animations").selected_text(animations_label(animations)).show_ui(ui, |ui| {
-            for a in AnimationPref::ALL {
-                ui.selectable_value(&mut animations, a, animations_label(a));
-            }
-        });
-        animations_combo.response.labelled_by(animations_caption.id);
-        if animations != app.ui.animations {
-            changes.insert("animations".into(), json!(animations.as_str()));
-        }
-        ui.end_row();
-
-        let scale_caption = ui.label(crate::tl!("Interface scale"));
-        let scale = app.options.interface_scale;
-        let percent = |s: f32| format!("{} %", (s * 100.0).round());
-        let scale_combo = egui::ComboBox::from_id_salt("options_interface_scale").selected_text(percent(scale)).show_ui(ui, |ui| {
-            for n in [75u16, 100, 125, 150, 175, 200, 250, 300] {
-                let s = f32::from(n) / 100.0;
-                if ui.selectable_label((scale - s).abs() < 1e-4, format!("{n} %")).clicked() && (scale - s).abs() >= 1e-4 {
-                    changes.insert("interfaceScale".into(), json!(s));
-                }
-            }
-        });
-        scale_combo.response.labelled_by(scale_caption.id);
-        ui.end_row();
-
-        let background_caption = ui.label(crate::tl!("Model background"));
-        color_row(ui, app.options.model_background, Tokens::DARK.canvas, "modelBackground", changes, background_caption.id);
-        ui.end_row();
-
-        let paper_caption = ui.label(crate::tl!("Layout paper"));
-        color_row(ui, app.options.paper_background, Tokens::DARK.paper, "paperBackground", changes, paper_caption.id);
-        ui.end_row();
-
-        let crosshair_caption = ui.label(crate::tl!("Crosshair size"));
-        ui.horizontal(|ui| {
-            let mut size = app.session.settings.cursorsize;
-            // The slider's own value box is a separate spin button: name both halves with the row label.
-            let slider = ui.add(egui::Slider::new(&mut size, 1.0..=100.0).integer().show_value(false)).labelled_by(crosshair_caption.id);
-            let field = ui.add(egui::DragValue::new(&mut size).range(1.0..=100.0).max_decimals(0).suffix(" %")).labelled_by(crosshair_caption.id);
-            if slider.changed() || field.changed() {
-                changes.insert("CURSORSIZE".into(), json!(size));
-            }
-        });
-        ui.end_row();
-
-        let history_caption = ui.label(crate::tl!("Command line history"));
-        let mut lines = app.ui.history_lines;
-        if ui.add(egui::DragValue::new(&mut lines).range(0..=crate::cmdline::MAX_LINES)).labelled_by(history_caption.id).changed() {
-            changes.insert("historyLines".into(), json!(lines));
-        }
-        ui.end_row();
+fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).inner_margin(9.).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong().color(Tokens::get().text));
+        ui.add_space(2.);
+        body(ui);
     });
-    ui.add_space(6.0);
-    let mut axes = app.options.show_ucs_axes;
-    if ui.checkbox(&mut axes, crate::tl!("Show UCS axis guides")).changed() {
-        changes.insert("showUcsAxes".into(), json!(axes));
+}
+
+fn check(ui: &mut egui::Ui, changes: &mut Changes, key: &str, mut value: bool, label: &str) {
+    let sysvar = cadcraft_engine::cmd::options::is_profile_var(key);
+    let response = ui.checkbox(&mut value, label);
+    if response.changed() {
+        let value = if sysvar { json!(i32::from(value)) } else { json!(value) };
+        changes.insert(key.into(), value);
     }
-    let mut system_cursor = app.ui.system_cursor;
-    if ui.checkbox(&mut system_cursor, crate::tl!("Keep the system cursor visible over the drawing area")).changed() {
-        changes.insert("systemCursor".into(), json!(system_cursor));
+    if sysvar {
+        response.on_hover_text(key);
     }
-    hint(ui, crate::tl!("Screen magnifiers, screen readers and recorders follow the system cursor."));
+}
+
+fn action(ui: &mut egui::Ui, start: &mut Option<&'static str>, id: &'static str, label: &str) {
+    if ui.button(label).clicked() {
+        *start = Some(id);
+    }
+}
+
+fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut Option<&'static str>) {
+    let o = &app.options;
+    ui.columns(2, |cols| {
+        let [left, right] = cols else { return };
+        group(left, crate::tl!("Window elements"), |ui| {
+            grid(ui, "options_display", |ui| {
+                let theme_caption = ui.label(crate::tl!("Interface theme"));
+                let mut theme = app.ui.theme;
+                let theme_combo = egui::ComboBox::from_id_salt("options_theme").selected_text(theme_label(theme)).show_ui(ui, |ui| {
+                    for t in ThemePref::ALL {
+                        ui.selectable_value(&mut theme, t, theme_label(t));
+                    }
+                });
+                theme_combo.response.labelled_by(theme_caption.id);
+                if theme != app.ui.theme {
+                    changes.insert("theme".into(), json!(theme.as_str()));
+                }
+                ui.end_row();
+
+                let animations_caption = ui.label(crate::tl!("Animation effects"));
+                let mut animations = app.ui.animations;
+                let animations_combo =
+                    egui::ComboBox::from_id_salt("options_animations").selected_text(animations_label(animations)).show_ui(ui, |ui| {
+                        for a in AnimationPref::ALL {
+                            ui.selectable_value(&mut animations, a, animations_label(a));
+                        }
+                    });
+                animations_combo.response.labelled_by(animations_caption.id);
+                if animations != app.ui.animations {
+                    changes.insert("animations".into(), json!(animations.as_str()));
+                }
+                ui.end_row();
+
+                let scale_caption = ui.label(crate::tl!("Interface scale"));
+                let scale = app.options.interface_scale;
+                let percent = |s: f32| format!("{} %", (s * 100.0).round());
+                let scale_combo = egui::ComboBox::from_id_salt("options_interface_scale").selected_text(percent(scale)).show_ui(ui, |ui| {
+                    for n in [75u16, 100, 125, 150, 175, 200, 250, 300] {
+                        let s = f32::from(n) / 100.0;
+                        if ui.selectable_label((scale - s).abs() < 1e-4, format!("{n} %")).clicked() && (scale - s).abs() >= 1e-4 {
+                            changes.insert("interfaceScale".into(), json!(s));
+                        }
+                    }
+                });
+                scale_combo.response.labelled_by(scale_caption.id);
+                ui.end_row();
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (mut visible, id, label) in [
+                    (app.ui.show_toolbar, "ui.toggle.toolbar", crate::tl!("Tool Bar")),
+                    (app.ui.show_file_tabs, "ui.toggle.filetabs", crate::tl!("File tabs")),
+                    (app.ui.show_status_bar, "ui.toggle.statusbar", crate::tl!("Status Bar")),
+                    (app.ui.show_command_line, "ui.toggle.cmdline", crate::tl!("Command Line")),
+                ] {
+                    if ui.checkbox(&mut visible, label).changed() {
+                        *start = Some(id);
+                    }
+                }
+            });
+        });
+        group(left, crate::tl!("Layout elements"), |ui| {
+            check(ui, changes, "showLayoutTabs", o.show_layout_tabs, crate::tl!("Display Layout and Model tabs"));
+            check(ui, changes, "showPrintableArea", o.show_printable_area, crate::tl!("Display printable area"));
+            check(ui, changes, "showPaperBackground", o.show_paper_background, crate::tl!("Display paper background"));
+            ui.add_enabled_ui(o.show_paper_background, |ui| {
+                ui.indent("paper_shadow", |ui| check(ui, changes, "showPaperShadow", o.show_paper_shadow, crate::tl!("Display paper shadow")));
+            });
+            check(ui, changes, "LAYOUTCREATEVIEWPORT", app.session.settings.layout_create_viewport, crate::tl!("Create viewport in new layouts"));
+        });
+        group(left, crate::tl!("Display resolution"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (detail, label) in [(-1, crate::tl!("Fast")), (0, crate::tl!("Standard")), (1, crate::tl!("Fine"))] {
+                    if ui.radio(o.display_detail == detail, label).clicked() {
+                        changes.insert("displayDetail".into(), json!(detail));
+                    }
+                }
+            });
+            hint(ui, crate::tl!("Controls curve smoothness and pattern detail on screen only."));
+        });
+        group(right, crate::tl!("Drawing area colors"), |ui| {
+            grid(ui, "options_colors", |ui| {
+                let background_caption = ui.label(crate::tl!("Model background"));
+                color_row(ui, app.options.model_background, Tokens::DARK.canvas, "modelBackground", changes, background_caption.id);
+                ui.end_row();
+
+                let paper_caption = ui.label(crate::tl!("Layout paper"));
+                color_row(ui, app.options.paper_background, Tokens::DARK.paper, "paperBackground", changes, paper_caption.id);
+                ui.end_row();
+
+                let caption = ui.label(crate::tl!("Layout surround"));
+                color_row(ui, o.paper_surround, super::DEFAULT_SURROUND, "paperSurround", changes, caption.id);
+                ui.end_row();
+            });
+        });
+        group(right, crate::tl!("Cursor and command line"), |ui| {
+            grid(ui, "options_cursor", |ui| {
+                let crosshair_caption = ui.label(crate::tl!("Crosshair size"));
+                ui.horizontal(|ui| {
+                    let mut size = app.session.settings.cursorsize;
+                    // The slider's own value box is a separate spin button: name both halves with the row label.
+                    let slider = ui.add(egui::Slider::new(&mut size, 1.0..=100.0).integer().show_value(false)).labelled_by(crosshair_caption.id);
+                    let field =
+                        ui.add(egui::DragValue::new(&mut size).range(1.0..=100.0).max_decimals(0).suffix(" %")).labelled_by(crosshair_caption.id);
+                    if slider.changed() || field.changed() {
+                        changes.insert("CURSORSIZE".into(), json!(size));
+                    }
+                });
+                ui.end_row();
+
+                let history_caption = ui.label(crate::tl!("Command line history"));
+                let mut lines = app.ui.history_lines;
+                if ui.add(egui::DragValue::new(&mut lines).range(0..=crate::cmdline::MAX_LINES)).labelled_by(history_caption.id).changed() {
+                    changes.insert("historyLines".into(), json!(lines));
+                }
+                ui.end_row();
+            });
+            check(ui, changes, "showUcsAxes", o.show_ucs_axes, crate::tl!("Show UCS axis guides"));
+            check(ui, changes, "systemCursor", app.ui.system_cursor, crate::tl!("Keep the system cursor visible over the drawing area"));
+        });
+        group(right, crate::tl!("Display performance"), |ui| {
+            check(ui, changes, "LWDISPLAY", app.session.settings.lwdisplay, crate::tl!("Display lineweights"));
+            check(ui, changes, "TRANSPARENCYDISPLAY", app.session.settings.transparency_display, crate::tl!("Display object transparency"));
+            hint(ui, crate::tl!("Screen display only. Plot settings are independent."));
+        });
+    });
+}
+
+fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes) {
+    ui.columns(2, |cols| {
+        let [left, right] = cols else { return };
+        group(left, crate::tl!("File save"), |ui| {
+            grid(ui, "options_files", |ui| {
+                save_format_row(ui, app, changes);
+                ui.end_row();
+                save_version_row(ui, app, changes);
+                ui.end_row();
+            });
+            hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
+        });
+        group(right, crate::tl!("File safety precautions"), |ui| {
+            grid(ui, "options_safety", |ui| {
+                autosave_row(ui, changes);
+                ui.end_row();
+            });
+            let mut bak = cadcraft_engine::autosave::isavebak();
+            if ui.checkbox(&mut bak, crate::tl!("Create backup copy with each save")).changed() {
+                changes.insert("ISAVEBAK".into(), json!(i32::from(bak)));
+            }
+            check(ui, changes, "AUDITCTL", app.session.settings.auditctl, crate::tl!("Write an audit report when checking drawings"));
+        });
+    });
+    group(ui, crate::tl!("New drawings and recovery"), |ui| {
+        grid(ui, "options_new", |ui| {
+            units_row(ui, app, changes);
+            ui.end_row();
+            locations(app, ui, changes);
+        });
+        if cfg!(target_arch = "wasm32") {
+            hint(ui, crate::tl!("New and the first drawing at startup use these units."));
+        } else {
+            hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
+            hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
+        }
+        hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
+    });
+}
+
+fn locations(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes) {
+    savefile_row(ui, changes);
+    ui.end_row();
+    if !cfg!(target_arch = "wasm32") {
+        template_row(app, ui, changes);
+        ui.end_row();
+    }
+}
+
+fn paths(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes) {
+    group(ui, crate::tl!("File locations"), |ui| {
+        grid(ui, "options_paths", |ui| locations(app, ui, changes));
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    group(ui, crate::tl!("Font search folders"), font_folders);
+}
+
+/// These machine-local paths are not part of OPTIONS JSON: scripts cannot add scan roots.
+#[cfg(not(target_arch = "wasm32"))]
+fn font_folders(ui: &mut egui::Ui) {
+    use cadcraft_fonts::ttf;
+    hint(ui, crate::tl!("Search these folders for TrueType and SHX fonts before using system fonts."));
+    let id = ui.scope_id().with("cc_font_folders");
+    let (mut text, mut selected) = ui.data(|d| d.get_temp::<(String, usize)>(id)).unwrap_or_default();
+    let mut dirs = ttf::font_dirs();
+    selected = selected.min(dirs.len().saturating_sub(1));
+    let mut apply = false;
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::tl!("Folder path"));
+        ui.add(egui::TextEdit::singleline(&mut text).char_limit(1024).desired_width((ui.available_width() - 116.).max(110.))).labelled_by(label.id);
+        let path = text.trim();
+        let valid = !path.is_empty() && !path.chars().any(char::is_control) && !dirs.iter().any(|d| d == path) && dirs.len() < ttf::MAX_FONT_DIRS;
+        if ui.add_enabled(valid, egui::Button::new(crate::tl!("Add"))).clicked() {
+            selected = dirs.len();
+            dirs.push(path.to_owned());
+            text.clear();
+            apply = true;
+        }
+    });
+    ui.horizontal_top(|ui| {
+        let width = (ui.available_width() - 122.).max(140.);
+        ui.allocate_ui(vec2(width, 136.), |ui| {
+            egui::ScrollArea::vertical().id_salt("font_dirs").max_height(136.).auto_shrink([false, false]).show(ui, |ui| {
+                if dirs.is_empty() {
+                    hint(ui, crate::tl!("No additional font folders."));
+                }
+                for (i, dir) in dirs.iter().enumerate() {
+                    if ui.add(egui::Button::selectable(selected == i, dir).truncate()).on_hover_text(dir).clicked() {
+                        selected = i;
+                    }
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            if ui.add_enabled(selected > 0, egui::Button::new(crate::tl!("Move up"))).clicked() {
+                dirs.swap(selected, selected - 1);
+                selected -= 1;
+                apply = true;
+            }
+            if ui.add_enabled(selected + 1 < dirs.len(), egui::Button::new(crate::tl!("Move down"))).clicked() {
+                dirs.swap(selected, selected + 1);
+                selected += 1;
+                apply = true;
+            }
+            if ui.add_enabled(selected < dirs.len(), egui::Button::new(crate::tl!("Remove"))).clicked() {
+                dirs.remove(selected);
+                apply = true;
+            }
+            if ui.button(crate::tl!("Rescan fonts")).clicked() {
+                ttf::rescan();
+            }
+        });
+    });
+    if apply {
+        ttf::set_font_dirs(&dirs);
+    }
+    ui.data_mut(|d| d.insert_temp(id, (text, selected)));
+}
+
+fn plot(app: &mut CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut Option<&'static str>) {
+    group(ui, crate::tl!("Default plot settings"), |ui| {
+        app.plot_presets.default_picker(ui);
+        hint(ui, crate::tl!("Save named setups in the Plot dialog to reuse paper size, device, scale and offsets."));
+    });
+    group(ui, crate::tl!("Plot transparency"), |ui| {
+        for (value, label) in
+            [crate::tl!("Never plot transparency"), crate::tl!("Use page setup"), crate::tl!("Always plot transparency")].into_iter().enumerate()
+        {
+            if ui.radio(usize::from(app.session.settings.plot_transparency_override) == value, label).clicked() {
+                changes.insert("PLOTTRANSPARENCYOVERRIDE".into(), json!(value));
+            }
+        }
+    });
+    group(ui, crate::tl!("Plot tools"), |ui| {
+        ui.add_enabled_ui(app.session.doc().is_ok(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                action(ui, start, "pagesetup", crate::tl!("Page Setup..."));
+                action(ui, start, "stylesmanager", crate::tl!("Plot Style Manager..."));
+                action(ui, start, "plot", crate::tl!("Plot..."));
+            });
+        });
+    });
+}
+
+fn system(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut Option<&'static str>) {
+    group(ui, crate::tl!("Graphics performance"), |ui| {
+        ui.label(if app.canvas.gpu.is_some() { crate::tl!("Hardware rendering (GPU)") } else { crate::tl!("Software rendering (CPU)") });
+        if let Some(list) = &app.canvas.list {
+            grid(ui, "cc_graphics", |ui| {
+                ui.label(crate::tl!("Drawing primitives"));
+                ui.monospace(list.prims.len().to_string());
+                ui.end_row();
+                ui.label(crate::tl!("Last display list build"));
+                ui.monospace(format!("{:.1} ms", app.canvas.build_ms));
+                ui.end_row();
+                if app.canvas.gpu.is_some() {
+                    ui.label(crate::tl!("Last GPU mesh build"));
+                    ui.monospace(format!("{:.1} ms", app.canvas.mesh_ms));
+                    ui.end_row();
+                }
+            });
+        }
+    });
+    group(ui, crate::tl!("Navigation"), |ui| {
+        ui.horizontal(|ui| {
+            let caption = ui.label(crate::tl!("Wheel zoom factor"));
+            let mut factor = app.session.settings.zoomfactor;
+            if ui.add(egui::Slider::new(&mut factor, 3..=100).suffix(" %")).labelled_by(caption.id).changed() {
+                changes.insert("ZOOMFACTOR".into(), json!(factor));
+            }
+        });
+        check(ui, changes, "reverseWheel", app.options.reverse_wheel, crate::tl!("Reverse mouse wheel zoom"));
+        check(ui, changes, "showViewportLabel", app.options.show_viewport_label, crate::tl!("Show viewport controls"));
+        let mut cube = app.ui.show_viewcube;
+        if ui.checkbox(&mut cube, crate::tl!("ViewCube")).changed() {
+            *start = Some("ui.toggle.viewcube");
+        }
+        if app.session.doc().is_ok() {
+            let mut ucs = app.session.ucsicon_bits() & 1 != 0;
+            if ui.checkbox(&mut ucs, crate::tl!("UCS Icon")).changed() {
+                *start = Some("ui.toggle.ucsicon");
+            }
+        }
+    });
     // Only where the framework's title bar carries the window buttons (GNOME on Wayland); elsewhere
     // the desktop draws the frame. `CADCRAFT_TITLEBAR` overrides the setting, so it isn't offered then.
     if app.system_title_bar_applies() {
@@ -298,39 +576,6 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ),
         );
     }
-}
-
-/// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location; edits accumulate in `changes`.
-fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    grid(ui, "options_files", |ui| {
-        save_format_row(ui, app, changes);
-        ui.end_row();
-        save_version_row(ui, app, changes);
-        ui.end_row();
-        units_row(ui, app, changes);
-        ui.end_row();
-        autosave_row(ui, changes);
-        ui.end_row();
-        backup_row(ui, changes);
-        ui.end_row();
-        savefile_row(ui, changes);
-        ui.end_row();
-        // The web build cannot read a template path, so a bare NEW ignores the setting there: the
-        // row is only offered where it has an effect. A value in an imported profile is left as is.
-        if !cfg!(target_arch = "wasm32") {
-            template_row(app, ui, changes);
-            ui.end_row();
-        }
-    });
-    if cfg!(target_arch = "wasm32") {
-        // No template on the web: say only what is true there.
-        hint(ui, crate::tl!("New and the first drawing at startup use these units."));
-    } else {
-        hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
-        hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
-    }
-    hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
-    hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
 }
 
 fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
@@ -385,15 +630,6 @@ fn autosave_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     }
 }
 
-/// ISAVEBAK: keep the previous file as `<name>.bak` when saving over a drawing.
-fn backup_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    ui.label(crate::tl!("Backup copy"));
-    let mut bak = cadcraft_engine::autosave::isavebak();
-    if ui.checkbox(&mut bak, crate::tl!("Create backup copy with each save")).changed() {
-        changes.insert("ISAVEBAK".into(), json!(i32::from(bak)));
-    }
-}
-
 /// QNEWTEMPLATE: the drawing template New and the first drawing at startup start from.
 fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let label = ui.label(crate::tl!("Default template"));
@@ -434,38 +670,84 @@ fn savefile_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 /// Drafting tab: object-snap marker size and aperture previews plus the Drafting Settings entry; edits accumulate in `changes` and the entry may request a command through `start`.
 fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, start: &mut Option<&'static str>) {
     let t = Tokens::get();
-    grid(ui, "options_drafting", |ui| {
-        let marker_caption = ui.label(crate::tl!("Object snap marker size"));
-        ui.horizontal(|ui| {
-            let mut size = app.options.snap_marker_size;
-            let slider = ui.add(egui::Slider::new(&mut size, super::SNAP_MARKER_SIZES).integer().show_value(false)).labelled_by(marker_caption.id);
-            let field = ui.add(egui::DragValue::new(&mut size).range(super::SNAP_MARKER_SIZES).max_decimals(0)).labelled_by(marker_caption.id);
-            if slider.changed() || field.changed() {
-                changes.insert("snapMarkerSize".into(), json!(size));
-            }
-            preview_square(ui, size, t.snap);
-        });
-        ui.end_row();
+    let st = &app.session.settings;
+    ui.columns(2, |cols| {
+        let [left, right] = cols else { return };
+        group(left, crate::tl!("AutoSnap settings"), |ui| {
+            check(ui, changes, "showSnapMarker", app.options.show_snap_marker, crate::tl!("Display AutoSnap marker"));
+            check(ui, changes, "showSnapAperture", app.options.show_snap_aperture, crate::tl!("Display AutoSnap aperture box"));
+            check(ui, changes, "OSNAPHATCH", st.osnaphatch, crate::tl!("Snap to hatch objects"));
+            check(ui, changes, "OSNAPZ", st.osnapz, crate::tl!("Use current elevation for snapped points"));
+            ui.spacing_mut().slider_width = 80.;
+            grid(ui, "options_drafting", |ui| {
+                let marker_caption = ui.label(crate::tl!("Object snap marker size"));
+                ui.horizontal(|ui| {
+                    let mut size = app.options.snap_marker_size;
+                    let slider =
+                        ui.add(egui::Slider::new(&mut size, super::SNAP_MARKER_SIZES).integer().show_value(false)).labelled_by(marker_caption.id);
+                    let field =
+                        ui.add(egui::DragValue::new(&mut size).range(super::SNAP_MARKER_SIZES).max_decimals(0)).labelled_by(marker_caption.id);
+                    if slider.changed() || field.changed() {
+                        changes.insert("snapMarkerSize".into(), json!(size));
+                    }
+                    preview_square(ui, size, t.snap);
+                });
+                ui.end_row();
 
-        let aperture_caption = ui.label(crate::tl!("Object snap aperture"));
-        ui.horizontal(|ui| {
-            let mut aperture = app.session.settings.aperture;
-            let slider = ui.add(egui::Slider::new(&mut aperture, 1.0..=50.0).integer().show_value(false)).labelled_by(aperture_caption.id);
-            let field = ui.add(egui::DragValue::new(&mut aperture).range(1.0..=50.0).max_decimals(0).suffix(" px")).labelled_by(aperture_caption.id);
-            if slider.changed() || field.changed() {
-                changes.insert("APERTURE".into(), json!(aperture));
-            }
-            preview_square(ui, aperture as f32, t.crosshair);
+                let aperture_caption = ui.label(crate::tl!("Object snap aperture"));
+                ui.horizontal(|ui| {
+                    let mut aperture = app.session.settings.aperture;
+                    let slider = ui.add(egui::Slider::new(&mut aperture, 1.0..=50.0).integer().show_value(false)).labelled_by(aperture_caption.id);
+                    let field =
+                        ui.add(egui::DragValue::new(&mut aperture).range(1.0..=50.0).max_decimals(0).suffix(" px")).labelled_by(aperture_caption.id);
+                    if slider.changed() || field.changed() {
+                        changes.insert("APERTURE".into(), json!(aperture));
+                    }
+                    preview_square(ui, aperture as f32, t.crosshair);
+                });
+                ui.end_row();
+            });
+            hint(ui, crate::tl!("The aperture is how near the cursor must come to a point for an object snap to find it."));
         });
-        ui.end_row();
-    });
-    hint(ui, crate::tl!("The aperture is how near the cursor must come to a point for an object snap to find it."));
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(crate::tl!("Snap, grid, polar tracking and Dynamic Input:"));
-        if ui.button(crate::tl!("Drafting Settings...")).clicked() {
-            *start = Some("dsettings");
-        }
+        group(left, crate::tl!("Grid and snap"), |ui| {
+            check(ui, changes, "GRIDMODE", st.gridmode, crate::tl!("Grid (F7)"));
+            check(ui, changes, "SNAPMODE", st.snapmode, crate::tl!("Snap Mode (F9)"));
+            ui.horizontal(|ui| {
+                let mut n = st.gridmajor;
+                let label = ui.label(crate::tl!("Major line every"));
+                if ui.add(egui::DragValue::new(&mut n).range(1..=100)).labelled_by(label.id).changed() {
+                    changes.insert("GRIDMAJOR".into(), json!(n));
+                }
+            });
+        });
+        group(right, crate::tl!("Tracking and alignment"), |ui| {
+            check(ui, changes, "ORTHOMODE", st.orthomode, crate::tl!("Ortho Mode (F8)"));
+            // POLARMODE holds tracking flags, not the F10 switch. F10 and F11 share AUTOSNAP.
+            let (mut polar, mut track) = (st.polarmode, st.otrack);
+            ui.checkbox(&mut polar, crate::tl!("Polar Tracking (F10)"));
+            ui.checkbox(&mut track, crate::tl!("Object snap tracking (F11)"));
+            if (polar, track) != (st.polarmode, st.otrack) {
+                changes.insert("AUTOSNAP".into(), json!(37 + 8 * u32::from(polar) + 16 * u32::from(track)));
+            }
+            ui.horizontal(|ui| {
+                let mut angle = st.polarang.to_degrees();
+                let label = ui.label(crate::tl!("Polar angle increment"));
+                if ui.add(egui::DragValue::new(&mut angle).speed(1.).range(0.01..=360.).suffix("°")).labelled_by(label.id).changed() {
+                    changes.insert("POLARANG".into(), json!(angle));
+                }
+            });
+        });
+        group(right, crate::tl!("Dynamic Input"), |ui| {
+            check(ui, changes, "DYNMODE", st.dynmode, crate::tl!("Enable dynamic input (F12)"));
+            ui.add_enabled_ui(st.dynmode, |ui| {
+                check(ui, changes, "DYNPROMPT", st.dynprompt, crate::tl!("Show command prompts near the crosshair"));
+                check(ui, changes, "DYNPIFORMAT", st.dynpi_cartesian, crate::tl!("Use Cartesian coordinates"));
+                check(ui, changes, "DYNPICOORDS", st.dynpi_absolute, crate::tl!("Use absolute coordinates"));
+                check(ui, changes, "dynamicHints", app.options.dynamic_hints, crate::tl!("Show dynamic input hints"));
+                check(ui, changes, "largeDynamicText", app.options.large_dynamic_text, crate::tl!("Enlarge dynamic input text"));
+            });
+        });
+        action(right, start, "dsettings", crate::tl!("Drafting Settings..."));
     });
 }
 
@@ -513,6 +795,15 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         if left.checkbox(&mut qp, crate::tl!("Show Quick Properties for selected objects")).changed() {
             changes.insert("QPMODE".into(), json!(i32::from(qp)));
         }
+        let mut cycling = st.selection_cycling;
+        if left.checkbox(&mut cycling, crate::tl!("Cycle overlapping objects")).changed() {
+            let mode = i32::from(st.selection_cycling_display.max(1));
+            changes.insert("SELECTIONCYCLING".into(), json!(if cycling { mode } else { -mode }));
+        }
+        let mut list = st.selection_cycling_display == 2;
+        if left.add_enabled(cycling, egui::Checkbox::new(&mut list, crate::tl!("Show selection cycling list"))).changed() {
+            changes.insert("SELECTIONCYCLING".into(), json!(if list { 2 } else { 1 }));
+        }
         left.add_space(4.0);
         let selection_caption = left.label(crate::tl!("Selection effect color"));
         color_row(
@@ -524,6 +815,24 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
             selection_caption.id,
         );
 
+        heading(left, crate::tl!("Select Similar properties"));
+        left.horizontal_wrapped(|ui| {
+            for (bit, label) in [
+                (1, crate::tl!("Color")),
+                (2, crate::tl!("Layer")),
+                (4, crate::tl!("Linetype")),
+                (8, crate::tl!("Linetype scale")),
+                (16, crate::tl!("Lineweight")),
+                (32, crate::tl!("Plot style")),
+                (64, crate::tl!("Object style")),
+                (128, crate::tl!("Name")),
+            ] {
+                let mut on = st.selectsimilarmode & bit != 0;
+                if ui.checkbox(&mut on, label).changed() {
+                    changes.insert("SELECTSIMILARMODE".into(), json!(st.selectsimilarmode ^ bit));
+                }
+            }
+        });
         // Right: grips and the preview under the cursor.
         let grip_caption = heading(right, crate::tl!("Grip size"));
         right.horizontal(|ui| {
@@ -550,6 +859,22 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
             }
         });
         right.add_space(8.0);
+        right.horizontal(|ui| {
+            let label = ui.label(crate::tl!("Group grips"));
+            let choices = [crate::tl!("Individual grips"), crate::tl!("Center and bounding box"), crate::tl!("Both")];
+            egui::ComboBox::from_id_salt("cc_group_grips")
+                .selected_text(choices[usize::from(st.groupdisplaymode.min(2))])
+                .show_ui(ui, |ui| {
+                    for (i, label) in choices.into_iter().enumerate() {
+                        if ui.selectable_label(i == usize::from(st.groupdisplaymode), label).clicked() {
+                            changes.insert("GROUPDISPLAYMODE".into(), json!(i));
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+        right.add_space(5.);
         heading(right, crate::tl!("Preview"));
         right.label(crate::tl!("Selection preview"));
         let (mut asking, mut idle) = (st.selectionpreview & 2 != 0, st.selectionpreview & 1 != 0);
@@ -558,6 +883,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         if a || b {
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
         }
+        check(right, changes, "SELECTIONANNODISPLAY", st.selectionannodisplay, crate::tl!("Show other scales of selected annotations"));
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;
         }
@@ -602,6 +928,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
                     }
                 });
                 heading(left, crate::tl!("Selected Objects Effect"));
+                check(left, changes, "HIGHLIGHT", st.highlight, crate::tl!("Highlight selected objects"));
                 left.horizontal(|ui| {
                     for (v, label) in [(0u8, crate::tl!("Dashed")), (1, crate::tl!("Selection color"))] {
                         if ui.radio(st.selectioneffect == v, label).clicked() {
@@ -675,54 +1002,70 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
 }
 
 /// Preferences tab: interface language, largest-array limit, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
-fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut Option<&'static str>) {
     let mut right_click = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(RIGHT_CLICK)).unwrap_or(false));
-    grid(ui, "options_preferences", |ui| {
-        let language_caption = ui.label(crate::tl!("Interface language"));
-        let mut lang = app.ui.interface_language;
-        let language_combo = egui::ComboBox::from_id_salt("options_language").selected_text(lang.name()).show_ui(ui, |ui| {
-            for p in crate::i18n::Preference::for_picker() {
-                ui.selectable_value(&mut lang, p, p.name());
+    let st = &app.session.settings;
+    ui.columns(2, |cols| {
+        let [left, right] = cols else { return };
+        group(left, crate::tl!("General settings"), |ui| {
+            grid(ui, "options_preferences", |ui| {
+                let language_caption = ui.label(crate::tl!("Interface language"));
+                let mut lang = app.ui.interface_language;
+                let language_combo = egui::ComboBox::from_id_salt("options_language").selected_text(lang.name()).show_ui(ui, |ui| {
+                    for p in crate::i18n::Preference::for_picker() {
+                        ui.selectable_value(&mut lang, p, p.name());
+                    }
+                });
+                language_combo.response.labelled_by(language_caption.id);
+                if lang != app.ui.interface_language {
+                    changes.insert("interfaceLanguage".into(), json!(lang.code()));
+                }
+                ui.end_row();
+
+                let array_caption = ui.label(crate::tl!("Largest array"));
+                let mut max = app.session.settings.maxarray;
+                if ui
+                    .add(egui::DragValue::new(&mut max).range(100..=10_000_000).speed(1000.0).suffix(format!(" {}", crate::tl!("objects"))))
+                    .labelled_by(array_caption.id)
+                    .changed()
+                {
+                    changes.insert("MAXARRAY".into(), json!(max));
+                }
+                ui.end_row();
+            });
+            hint(ui, crate::tl!("An array that would create more objects than this is refused."));
+        });
+        group(left, crate::tl!("Mouse actions"), |ui| {
+            check(ui, changes, "doubleClickEdit", app.options.double_click_edit, crate::tl!("Double-click to edit text and hatches"));
+            let mut timed = app.options.time_sensitive_right_click;
+            if ui.checkbox(&mut timed, crate::tl!("Time-sensitive right-click: a quick click is Enter, holding opens the menu")).changed() {
+                changes.insert("timeSensitiveRightClick".into(), json!(timed));
+            }
+            hint(ui, crate::tl!("Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode."));
+            if ui.button(crate::tl!("Right-Click Customization...")).clicked() {
+                right_click = true;
             }
         });
-        language_combo.response.labelled_by(language_caption.id);
-        if lang != app.ui.interface_language {
-            changes.insert("interfaceLanguage".into(), json!(lang.code()));
+        group(right, crate::tl!("Editing and insertion"), |ui| {
+            check(ui, changes, "COPYMODE", st.copymode, crate::tl!("Finish COPY after one copy"));
+            check(ui, changes, "ATTREQ", st.attreq, crate::tl!("Prompt for attributes when inserting blocks"));
+            ui.add_enabled_ui(st.attreq, |ui| {
+                check(ui, changes, "ATTDIA", st.attdia, crate::tl!("Edit attributes in a dialog"));
+            });
+        });
+        group(right, crate::tl!("Command customization"), |ui| {
+            action(ui, start, "ui.shortcuts", crate::tl!("Keyboard Shortcuts..."));
+            action(ui, start, "aliasedit", crate::tl!("Command Aliases..."));
+        });
+        if !cfg!(target_arch = "wasm32") {
+            group(right, crate::tl!("Updates"), |ui| {
+                check(ui, changes, "checkUpdatesAtStart", app.options.check_updates_at_start, crate::tl!("Check for updates when CADCraft starts"));
+                hint(ui, crate::tl!("Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks."));
+            });
         }
-        ui.end_row();
-
-        let array_caption = ui.label(crate::tl!("Largest array"));
-        let mut max = app.session.settings.maxarray;
-        if ui
-            .add(egui::DragValue::new(&mut max).range(100..=10_000_000).speed(1000.0).suffix(format!(" {}", crate::tl!("objects"))))
-            .labelled_by(array_caption.id)
-            .changed()
-        {
-            changes.insert("MAXARRAY".into(), json!(max));
-        }
-        ui.end_row();
     });
-    hint(ui, crate::tl!("An array that would create more objects than this is refused."));
-    ui.add_space(6.0);
-    let mut timed = app.options.time_sensitive_right_click;
-    if ui.checkbox(&mut timed, crate::tl!("Time-sensitive right-click: a quick click is Enter, holding opens the menu")).changed() {
-        changes.insert("timeSensitiveRightClick".into(), json!(timed));
-    }
-    hint(ui, crate::tl!("Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode."));
-    if ui.button(crate::tl!("Right-Click Customization...")).clicked() {
-        right_click = true;
-    }
     if right_click {
         right_click_window(&app.options, ui.ctx(), &mut right_click, changes);
-    }
-    // The web build is always the latest: there is nothing to check for there.
-    if !cfg!(target_arch = "wasm32") {
-        ui.add_space(6.0);
-        let mut check = app.options.check_updates_at_start;
-        if ui.checkbox(&mut check, crate::tl!("Check for updates when CADCraft starts")).changed() {
-            changes.insert("checkUpdatesAtStart".into(), json!(check));
-        }
-        hint(ui, crate::tl!("Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks."));
     }
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(RIGHT_CLICK), right_click));
 }
@@ -820,7 +1163,82 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
     }
 }
 
-fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+fn profiles(app: &mut CadApp, ui: &mut egui::Ui, changes: &mut Changes) {
+    let id = ui.scope_id().with("named_profiles");
+    let (mut selected, mut name, mut deleting) = ui.data(|d| d.get_temp::<(String, String, bool)>(id)).unwrap_or_default();
+    group(ui, crate::tl!("Available profiles"), |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::tl!("Profile name"));
+            ui.add(egui::TextEdit::singleline(&mut name).char_limit(super::NAME_CHARS).desired_width(300.)).labelled_by(label.id);
+            let key = name.trim();
+            let unique = super::valid_name(key) && !app.option_profiles.contains_key(key);
+            if ui
+                .add_enabled(unique && app.option_profiles.len() < super::MAX_NAMED, egui::Button::new(crate::tl!("Save current settings")))
+                .clicked()
+            {
+                let snapshot = super::snapshot(app);
+                app.option_profiles.insert(key.to_owned(), snapshot);
+                selected = key.to_owned();
+                deleting = false;
+            }
+            if ui.add_enabled(unique && app.option_profiles.contains_key(&selected), egui::Button::new(crate::tl!("Rename"))).clicked()
+                && let Some(preset) = app.option_profiles.remove(&selected)
+            {
+                app.option_profiles.insert(key.to_owned(), preset);
+                selected = key.to_owned();
+                deleting = false;
+            }
+        });
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width() - 150.;
+            ui.allocate_ui(vec2(width, 152.), |ui| {
+                egui::ScrollArea::vertical().id_salt("profile_list").max_height(152.).auto_shrink([false, false]).show(ui, |ui| {
+                    if app.option_profiles.is_empty() {
+                        hint(ui, crate::tl!("Enter a name to save a copy of the current settings."));
+                    }
+                    for key in app.option_profiles.keys() {
+                        if ui.add(egui::Button::selectable(selected == *key, key).truncate()).clicked() {
+                            selected.clone_from(key);
+                            name.clone_from(key);
+                            deleting = false;
+                        }
+                    }
+                });
+            });
+            ui.vertical(|ui| {
+                ui.set_width(132.);
+                ui.add_enabled_ui(app.option_profiles.contains_key(&selected), |ui| {
+                    if ui.button(crate::tl!("Apply")).clicked()
+                        && let Some(values) = app.option_profiles.get(&selected)
+                    {
+                        changes.clone_from(values);
+                        deleting = false;
+                    }
+                    if ui.button(crate::tl!("Update from current")).clicked() {
+                        let snapshot = super::snapshot(app);
+                        app.option_profiles.insert(selected.clone(), snapshot);
+                        deleting = false;
+                    }
+                    if deleting {
+                        if ui.button(crate::tl!("Confirm deletion")).clicked() {
+                            app.option_profiles.remove(&selected);
+                            selected.clear();
+                            name.clear();
+                            deleting = false;
+                        }
+                        if ui.button(crate::tl!("Cancel")).clicked() {
+                            deleting = false;
+                        }
+                    } else if ui.button(crate::tl!("Delete")).clicked() {
+                        deleting = true;
+                    }
+                });
+            });
+        });
+        hint(ui, crate::tl!("Profiles do not change file paths or the drawing's grid and snap spacing."));
+    });
+    ui.data_mut(|d| d.insert_temp(id, (selected, name, deleting)));
+    ui.add_space(6.);
     ui.label(crate::tl!(
         "CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
     ));

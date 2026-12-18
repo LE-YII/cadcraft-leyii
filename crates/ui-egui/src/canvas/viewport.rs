@@ -29,7 +29,7 @@ const VP_SETTLE_MS: f64 = 150.0;
 /// the view it was built for, when the view leaves the area, and once a zoom comes to rest.
 #[derive(Default)]
 pub(super) struct VpContent {
-    list: DisplayList,
+    pub(super) list: DisplayList,
     /// What the list was built from: drawing, revision, document, viewport, tessellation band
     /// and lineweight display.
     pub(super) key: Option<(u64, u64, usize, Handle, i32, bool, bool)>,
@@ -100,7 +100,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         None => Bounds2::new(vp.center.xy() - half, vp.center.xy() + half),
     };
     let px = 1.0 / xf_paper.scale.max(1e-300);
-    let band = px.max(1e-300).log2().floor() as i32;
+    let band = app.options.detail_band(px);
     let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency);
     let now = crate::now_ms();
     let view = (vp.view_center, vp.view_height);
@@ -117,7 +117,16 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             if zoomed && still < VP_SETTLE_MS {
                 ctx.request_repaint_after(std::time::Duration::from_millis((VP_SETTLE_MS - still).max(1.0) as u64));
             }
-            !(0.5..2.0).contains(&k) || !c.area.contains_box(&visible) || (zoomed && still >= VP_SETTLE_MS)
+            // While zooming into a large drawing we can keep scaling the old geometry.
+            // Never delay an exposed area: it has no geometry to display yet.
+            if !c.area.contains_box(&visible) {
+                true
+            } else if k >= 2.0 && app.canvas.zoom_until.is_some() {
+                app.canvas.refine_pending = true;
+                false
+            } else {
+                !(0.5..2.0).contains(&k) || (zoomed && still >= VP_SETTLE_MS)
+            }
         }
         None => true,
     };
@@ -137,6 +146,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             plot_style_table: None,
             view: Some(area),
             skip_viewport: None,
+            local_layout: false,
             transparency,
             on_screen: true,
             cancel: None,

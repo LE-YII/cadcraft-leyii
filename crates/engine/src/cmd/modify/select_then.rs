@@ -124,7 +124,7 @@ impl SelectThen {
         let (m, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(base, c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(s, base, c)), base),
             Op::Scale => match self.scale_reference_factor(base, c) {
                 Some((f, from)) => (Mat3::scale_about(base, f), from),
                 None => return self.ref_from.map(|a| vec![line(a, c)]).unwrap_or_default(),
@@ -161,7 +161,7 @@ impl SelectThen {
         let (matrix, rubber_from) = match self.op {
             Op::Move | Op::Copy => (Mat3::translate(c - base), base),
             Op::Rotate => (Mat3::rotate_about(base, base.angle_to(c)), base),
-            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(base, c)), base),
+            Op::Scale if !self.reference => (Mat3::scale_about(base, self.preview_factor(s, base, c)), base),
             Op::Scale => {
                 let (f, from) = self.scale_reference_factor(base, c)?;
                 (Mat3::scale_about(base, f), from)
@@ -192,10 +192,19 @@ impl SelectThen {
         Some(crate::prompt::Drag { handles, matrix, extra, clipboard: false })
     }
 
-    /// SCALE: the factor a point `c` gives with the base point at `base`, dragged, picked or typed:
-    /// its distance from the base, or after reLative that distance over [`Self::point_unit`].
-    fn drag_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        scale_drag_factor(self.point_unit(base), base, c)
+    /// The selection's outer corner follows the pointer independently of drawing units.
+    /// Explicit reLative keeps its exact 1:1 semantics and its own guide circle.
+    fn drag_unit(&self, s: &Session, base: Vec2) -> Option<f64> {
+        if self.relative || !s.person_input() {
+            return self.point_unit(base);
+        }
+        let ratio = s.scale_drag_ratio.filter(|r| r.is_finite() && *r > 0.0)?;
+        let unit = scale_unit_radius(self.extents, base)? / ratio;
+        (unit.is_finite() && unit > 0.0).then_some(unit)
+    }
+
+    fn drag_factor(&self, s: &Session, base: Vec2, c: Vec2) -> f64 {
+        scale_drag_factor(self.drag_unit(s, base), base, c)
     }
 
     /// SCALE: the distance from `base` that gives a point a factor of 1, after reLative only
@@ -206,8 +215,8 @@ impl SelectThen {
 
     /// SCALE: the factor the preview and the drag are drawn at with the cursor at `c`
     /// ([`scale_preview_factor`]).
-    fn preview_factor(&self, base: Vec2, c: Vec2) -> f64 {
-        scale_preview_factor(self.point_unit(base), base, c)
+    fn preview_factor(&self, s: &Session, base: Vec2, c: Vec2) -> f64 {
+        scale_preview_factor(self.drag_unit(s, base), base, c)
     }
 
     /// SCALE: measure the extents of what the scale changes ([`selection_extents`]): the objects not
@@ -812,7 +821,7 @@ impl Interactive for SelectThen {
             }
             (Op::Scale, 1, inp @ (Input::Point(_) | Input::Text(_) | Input::Enter)) => {
                 let f = match inp {
-                    Input::Point(p) => require_length(Some(self.drag_factor(self.pts[0], p)))?,
+                    Input::Point(p) => require_length(Some(self.drag_factor(s, self.pts[0], p)))?,
                     Input::Text(t) => {
                         number(&t).filter(|f| f.is_finite() && *f > 0.0).ok_or_else(|| EngineError::Other("Requires a positive number.".into()))?
                     }
@@ -859,11 +868,11 @@ impl Interactive for SelectThen {
     /// SCALE at "Specify scale factor": the factor a pick at the cursor would apply, which is the
     /// factor the preview is drawn at. Where a pick would be refused there is none, and the preview
     /// is drawn at [`scale_preview_factor`]'s fallback.
-    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+    fn live_factor(&self, s: &Session, c: Vec2) -> Option<f64> {
         if self.op != Op::Scale || self.reference || !self.sel.done || self.pts.len() != 1 {
             return None;
         }
-        positive_length(Some(self.drag_factor(self.pts[0], c)))
+        positive_length(Some(self.drag_factor(s, self.pts[0], c)))
     }
 }
 

@@ -46,6 +46,28 @@ fn lines(h: &Harness<'_, CadApp>) -> usize {
 }
 
 #[test]
+fn middle_pan_suspends_rollover_until_release_at_the_same_pointer() {
+    let mut h = harness();
+    h.state_mut().run("line", json!({"points":[[0,50],[100,50]]})).unwrap();
+    h.run_steps(2);
+    let at = screen(&h, Vec2::new(50., 50.));
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    let hovered = h.state().canvas.hover;
+    assert!(hovered.is_some());
+    let middle = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+    h.event(middle(at, true));
+    h.run_steps(1);
+    let end = at + vec2(20., 25.);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(1);
+    assert!(h.state().canvas.hover.is_none());
+    h.event(middle(end, false));
+    h.run_steps(2);
+    assert_eq!(h.state().canvas.hover, hovered);
+}
+
+#[test]
 fn enter_mid_drag_ends_pan_and_the_release_places_no_point() {
     let mut h = harness();
     h.state_mut().start("line");

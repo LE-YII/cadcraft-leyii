@@ -36,10 +36,10 @@ pub mod control;
 pub mod credits;
 pub mod dialogs;
 pub mod docking;
-pub mod toolbars;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod toolbars;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -331,6 +331,8 @@ pub struct CadApp {
     pub ui: UiState,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
+    /// User-named snapshots, separate from the active settings and drawing.
+    option_profiles: options::NamedProfiles,
     pub services: Services,
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
@@ -470,6 +472,7 @@ impl CadApp {
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
+        session.scale_drag_ratio = Some(1.5);
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -478,6 +481,7 @@ impl CadApp {
             session,
             ui: UiState::default(),
             options: options::UiOptions::default(),
+            option_profiles: options::NamedProfiles::default(),
             services,
             file_providers: file_providers::Host::default(),
             canvas: canvas::CanvasState::default(),
@@ -771,7 +775,7 @@ impl CadApp {
         if text.trim().is_empty()
             && !self.session.prompting()
             && let Some(name) = self.session.last_command.clone()
-            && (arraydlg::owns_repeat(&name) || hatchdlg::owns_repeat(self, &name))
+            && (name == "block" || arraydlg::owns_repeat(&name) || hatchdlg::owns_repeat(self, &name))
         {
             self.start(&name);
             return None;
@@ -802,7 +806,9 @@ impl CadApp {
             } else {
                 name
             };
-            if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            // A complete BLOCK command line already supplies the name and possibly its inputs.
+            let inline_block = !alone && wblock::is_definition(&name);
+            if !first.is_empty() && !json_form && !inline_block && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
@@ -854,6 +860,16 @@ impl CadApp {
             "saveVersion": self.ui.save_version,
             "quickcalc": self.quickcalc.prefs(),
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dirs = cadcraft_fonts::ttf::font_dirs();
+            if !dirs.is_empty() {
+                prefs["fontFolders"] = json!(dirs);
+            }
+        }
+        if !self.option_profiles.is_empty() {
+            prefs["optionProfiles"] = json!(self.option_profiles);
+        }
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
@@ -881,6 +897,14 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dirs) = v["fontFolders"].as_array() {
+            let dirs: Vec<_> = dirs.iter().take(cadcraft_fonts::ttf::MAX_FONT_DIRS).filter_map(Value::as_str).collect();
+            cadcraft_fonts::ttf::set_font_dirs(&dirs);
+        }
+        if let Some(profiles) = v["optionProfiles"].as_object() {
+            self.option_profiles = options::restore_named(self, profiles);
+        }
         if let Some(presets) = v.get("plotPresets") {
             self.plot_presets = managers::PlotPresets::restore(presets);
         }
@@ -983,6 +1007,11 @@ impl CadApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            #[cfg(windows)]
+            if self.session.protect_drawings {
+                self.opening.desktop(path, false);
+                return;
+            }
             self.opening.start(path);
         }
         #[cfg(target_arch = "wasm32")]
@@ -1262,7 +1291,11 @@ impl CadApp {
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
+        self.opening.asking()
+            || self.close_prompt().is_some()
+            || self.save_loss.is_some()
+            || self.save_changed.is_some()
+            || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1466,6 +1499,8 @@ impl CadApp {
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
         save_changed::prompt(self, ui.ctx());
+        #[cfg(windows)]
+        opening::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());

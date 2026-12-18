@@ -110,6 +110,24 @@ impl PlotPresets {
         result
     }
 
+    pub(crate) fn default_picker(&mut self, ui: &mut egui::Ui) {
+        let none = crate::tl!("Use drawing settings");
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::tl!("Page setup"));
+            egui::ComboBox::from_id_salt("cc_plot_default")
+                .selected_text(self.default.as_deref().unwrap_or(none))
+                .width(230.)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.default, None, none);
+                    for name in self.named.keys() {
+                        ui.selectable_value(&mut self.default, Some(name.clone()), name);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+        });
+    }
+
     pub(super) fn record(&mut self, st: &PlotState) {
         let settings = Settings::capture(st);
         if settings.valid() {

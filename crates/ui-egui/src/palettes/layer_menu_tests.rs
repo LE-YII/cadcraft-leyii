@@ -90,6 +90,40 @@ fn last_layer_scrolls_into_view(app: CadApp, section: fn(&mut CadApp, &mut egui:
 }
 
 #[test]
+fn short_names_keep_the_layer_popup_as_wide_as_the_combo() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    for name in ["Center", "Hidden", "Outline", "Title"] {
+        app.run("layer.new", json!({"name": name})).unwrap();
+    }
+    let shot_dir = std::env::var_os("CRAFT_UI_SUITE_SHOTS").map(std::path::PathBuf::from);
+    let mut builder = Harness::builder().with_size(vec2(420., 220.));
+    if shot_dir.is_some() {
+        builder = builder.wgpu();
+    }
+    let mut h = builder.build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui_frame_begin(ui);
+            super::layer_combo(ui, app.session.doc().unwrap(), "Outline", 360.);
+        },
+        app,
+    );
+    h.run_steps(4);
+    let combo = h.get_by_label("Outline").rect();
+    h.get_by_label("Outline").click();
+    h.run_steps(4);
+    let row = h.get_by_label("Center").rect();
+    assert!((combo.right() - row.right()).abs() < 10., "{combo:?} {row:?}");
+    if let Some(directory) = shot_dir {
+        std::fs::create_dir_all(&directory).unwrap();
+        h.render().unwrap().save(directory.join("cadcraft-current-layer.png")).unwrap();
+        h.state_mut().ui.theme = crate::theme::ThemePref::Light;
+        h.run_steps(4);
+        h.render().unwrap().save(directory.join("cadcraft-current-layer-light.png")).unwrap();
+    }
+}
+
+#[test]
 fn layers_palette_current_layer_list_scrolls_to_its_last_layer() {
     // #3400: the list under the Layers palette's current layer ran off the bottom of the screen.
     let mut app = many_layers();

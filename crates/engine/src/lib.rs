@@ -108,6 +108,9 @@ pub enum Origin {
 
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
+    /// Desktop hosts opt in; short-lived headless readers do not reserve input files.
+    #[cfg(windows)]
+    pub protect_drawings: bool,
     pub docs: Vec<DocState>,
     pub active: usize,
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
@@ -187,6 +190,9 @@ pub struct Session {
     /// this to temporarily toggle the active mode, as in AutoCAD; commands should gate it through
     /// [`Session::person_input`], which is false for program-fed input.
     pub shift_down: bool,
+    /// Canvas SCALE: desired outer selection radius per unit of pointer travel. Headless
+    /// sessions use the literal pick distance unless the host opts in.
+    pub scale_drag_ratio: Option<f64>,
     /// Origin of the point currently being fed by `input_snapped`; never reused by typed points.
     picked_viewport: Option<snap::ViewportPoint>,
     /// The last drawing comparison (COMPARE), drawn over the drawing it was made for.
@@ -247,6 +253,8 @@ impl Session {
         // The user's plot style folder, read once per process (STYLESMANAGER reads it again).
         cmd::plotstyle_folder::read_once();
         Session {
+            #[cfg(windows)]
+            protect_drawings: false,
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
@@ -278,6 +286,7 @@ impl Session {
             cursor_deferred: None,
             ctrl_down: false,
             shift_down: false,
+            scale_drag_ratio: None,
             picked_viewport: None,
             compare: None,
             tracking: snap::tracking::Tracker::default(),

@@ -103,6 +103,7 @@ const SETTINGS: &[Toggle] = &[
     ("ATTDIA", |s| s.attdia, |s, v| s.attdia = v),
     ("ATTREQ", |s| s.attreq, |s, v| s.attreq = v),
     ("AUDITCTL", |s| s.auditctl, |s, v| s.auditctl = v),
+    ("LAYOUTCREATEVIEWPORT", |s| s.layout_create_viewport, |s, v| s.layout_create_viewport = v),
     ("TRANSPARENCYDISPLAY", |s| s.transparency_display, |s, v| s.transparency_display = v),
 ];
 

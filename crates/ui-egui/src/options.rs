@@ -8,6 +8,11 @@
 //!
 //! | name | value |
 //! |---|---|
+//! | `showLayoutTabs`, `showPaperBackground`, `showPaperShadow`, `showPrintableArea` | layout display switches (default on) |
+//! | `displayDetail` | on-screen curve and pattern detail: -1 fast, 0 standard, 1 fine |
+//! | `paperSurround` | colour outside the sheet, `#rrggbb` or null |
+//! | `showViewportLabel`, `showSnapMarker`, `doubleClickEdit` | viewport label, snap glyph and text/hatch double-click editing (default on) |
+//! | `showSnapAperture`, `reverseWheel` | aperture box and inverted wheel direction (default off) |
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
 //! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"` or `"fi"` |
@@ -136,6 +141,17 @@ pub struct UiOptions {
     pub model_background: Option<Color32>,
     /// The sheet colour on layout tabs; `None` is white.
     pub paper_background: Option<Color32>,
+    pub paper_surround: Option<Color32>,
+    pub display_detail: i8,
+    pub show_paper_background: bool,
+    pub show_paper_shadow: bool,
+    pub show_printable_area: bool,
+    pub show_layout_tabs: bool,
+    pub show_viewport_label: bool,
+    pub show_snap_marker: bool,
+    pub show_snap_aperture: bool,
+    pub reverse_wheel: bool,
+    pub double_click_edit: bool,
     /// UCS construction axes in the drawing viewport, independent of the grid and UCS icon.
     pub show_ucs_axes: bool,
     pub dynamic_hints: bool,
@@ -170,6 +186,17 @@ impl Default for UiOptions {
         UiOptions {
             model_background: None,
             paper_background: None,
+            paper_surround: None,
+            display_detail: 0,
+            show_paper_background: true,
+            show_paper_shadow: true,
+            show_printable_area: true,
+            show_layout_tabs: true,
+            show_viewport_label: true,
+            show_snap_marker: true,
+            show_snap_aperture: false,
+            reverse_wheel: false,
+            double_click_edit: true,
             show_ucs_axes: false,
             dynamic_hints: true,
             large_dynamic_text: false,
@@ -186,7 +213,22 @@ impl Default for UiOptions {
     }
 }
 
+pub(super) const DEFAULT_SURROUND: Color32 = Color32::from_rgb(0x50, 0x57, 0x63);
+
 impl UiOptions {
+    /// Shift the screen renderer one zoom band, never the plotter or exact picking.
+    pub(crate) fn detail_band(&self, units_per_pixel: f64) -> i32 {
+        units_per_pixel.max(1e-300).log2().floor() as i32 - i32::from(self.display_detail.clamp(-1, 1))
+    }
+
+    pub(crate) fn surround(&self) -> Color32 {
+        self.paper_surround.unwrap_or(DEFAULT_SURROUND)
+    }
+
+    pub(crate) fn sheet_color(&self, paper: Color32) -> Color32 {
+        if self.show_paper_background { paper } else { self.surround() }
+    }
+
     /// What the drawing area paints with.
     pub fn canvas(&self) -> theme::Canvas {
         theme::Canvas {
@@ -243,6 +285,9 @@ struct UiChanges {
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
+    paper_surround: Option<Option<Color32>>,
+    display_detail: Option<i8>,
+    display_switches: Vec<(Switch, bool)>,
     show_ucs_axes: Option<bool>,
     dynamic_hints: Option<bool>,
     large_dynamic_text: Option<bool>,
@@ -260,6 +305,42 @@ struct UiChanges {
     check_updates_at_start: Option<bool>,
 }
 
+// A single list for JSON validation, applying, reporting and restoring display switches.
+type Switch = fn(&mut UiOptions) -> &mut bool;
+const SWITCHES: &[(&str, Switch)] = &[
+    ("showPaperBackground", |o| &mut o.show_paper_background),
+    ("showPaperShadow", |o| &mut o.show_paper_shadow),
+    ("showPrintableArea", |o| &mut o.show_printable_area),
+    ("showLayoutTabs", |o| &mut o.show_layout_tabs),
+    ("showViewportLabel", |o| &mut o.show_viewport_label),
+    ("showSnapMarker", |o| &mut o.show_snap_marker),
+    ("showSnapAperture", |o| &mut o.show_snap_aperture),
+    ("reverseWheel", |o| &mut o.reverse_wheel),
+    ("doubleClickEdit", |o| &mut o.double_click_edit),
+];
+
+fn display_json(mut o: UiOptions) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("displayDetail".into(), json!(o.display_detail));
+    m.insert("paperSurround".into(), color_json(o.paper_surround));
+    for &(key, field) in SWITCHES {
+        m.insert(key.into(), json!(*field(&mut o)));
+    }
+    m
+}
+
+fn apply_display(o: &mut UiOptions, changes: &UiChanges) {
+    if let Some(detail) = changes.display_detail {
+        o.display_detail = detail;
+    }
+    if let Some(color) = changes.paper_surround {
+        o.paper_surround = color;
+    }
+    for &(field, value) in &changes.display_switches {
+        *field(o) = value;
+    }
+}
+
 fn color_param(key: &str, v: &Value) -> Result<Option<Color32>, String> {
     match v {
         Value::Null => Ok(None),
@@ -269,6 +350,10 @@ fn color_param(key: &str, v: &Value) -> Result<Option<Color32>, String> {
 }
 
 fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
+    if let Some(&(_, field)) = SWITCHES.iter().find(|(k, _)| *k == key) {
+        c.display_switches.push((field, v.as_bool().ok_or_else(|| format!("{key} must be true or false"))?));
+        return Ok(true);
+    }
     let text = || v.as_str().ok_or_else(|| format!("{key} must be text"));
     match key {
         "theme" => c.theme = Some(ThemePref::parse(text()?).ok_or("theme must be system, light or dark")?),
@@ -286,6 +371,11 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.history_lines = Some(n as usize);
         }
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
+        "displayDetail" => {
+            let value = v.as_i64().filter(|n| (-1..=1).contains(n)).ok_or("displayDetail must be -1, 0 or 1")?;
+            c.display_detail = Some(value as i8);
+        }
+        "paperSurround" => c.paper_surround = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
         "selectionColor" => c.selection_color = Some(color_param(key, v)?),
         "showUcsAxes" => c.show_ucs_axes = Some(v.as_bool().ok_or("showUcsAxes must be true or false")?),
@@ -340,7 +430,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
 /// The interface preferences as the JSON form reports them.
 fn ui_json(app: &CadApp) -> Map<String, Value> {
     let o = &app.options;
-    let mut m = Map::new();
+    let mut m = display_json(*o);
     m.insert("theme".into(), json!(app.ui.theme.as_str()));
     m.insert("animations".into(), json!(app.ui.animations.as_str()));
     m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
@@ -378,6 +468,49 @@ pub fn report(app: &CadApp) -> Value {
     Value::Object(m)
 }
 
+pub(crate) type NamedProfiles = std::collections::BTreeMap<String, Map<String, Value>>;
+const MAX_NAMED: usize = 32;
+const NAME_CHARS: usize = 64;
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name == name.trim() && name.chars().count() <= NAME_CHARS && !name.chars().any(char::is_control)
+}
+
+/// Don't switch drawing header values, filesystem paths or permissions with a workspace preset.
+fn snapshot(app: &CadApp) -> Map<String, Value> {
+    let Value::Object(mut values) = report(app) else { return Map::new() };
+    for key in ["SNAPUNIT", "GRIDUNIT", "SAVEFILEPATH", "QNEWTEMPLATE"] {
+        values.remove(key);
+    }
+    values
+}
+
+/// Only restore keys the editor itself saves. Values are validated together by OPTIONS on apply.
+pub(crate) fn restore_named(app: &CadApp, saved: &Map<String, Value>) -> NamedProfiles {
+    let allowed = snapshot(app);
+    let mut profiles = NamedProfiles::new();
+    for (name, entry) in saved.iter().take(MAX_NAMED) {
+        if !valid_name(name) {
+            continue;
+        }
+        let Some(values) = entry.as_object() else { continue };
+        let mut preset = Map::new();
+        for key in allowed.keys() {
+            if let Some(value) = values.get(key)
+                && !value.is_object()
+                && !value.is_array()
+                && value.as_str().is_none_or(|s| s.len() <= 4096)
+            {
+                preset.insert(key.clone(), value.clone());
+            }
+        }
+        if !preset.is_empty() {
+            profiles.insert(name.clone(), preset);
+        }
+    }
+    profiles
+}
+
 /// The OPTIONS JSON form: validate everything, then change it.
 fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     let Some(obj) = params.as_object() else { return Err("options: expected an object".into()) };
@@ -394,6 +527,7 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if reset {
         reset_ui(app);
     }
+    apply_display(&mut app.options, &ui);
     if let Some(t) = ui.theme {
         app.ui.theme = t;
     }
@@ -512,7 +646,7 @@ impl CadApp {
     /// interface preferences the interface prefs ([`CadApp::prefs_json`]) and the desktop
     /// workspace file (panels, command line) do not already keep.
     pub fn profile_json(&self) -> String {
-        json!({
+        let mut profile = json!({
             "version": 1,
             "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
             "aliases": cadcraft_engine::cmd::file::alias_profile(),
@@ -531,8 +665,11 @@ impl CadApp {
             "rightClickCommand": self.options.right_click_command.as_str(),
             "interfaceScale": self.options.interface_scale,
             "checkUpdatesAtStart": self.options.check_updates_at_start,
-        })
-        .to_string()
+        });
+        if let Some(map) = profile.as_object_mut() {
+            map.extend(display_json(self.options));
+        }
+        profile.to_string()
     }
 
     /// Restore a profile saved by [`Self::profile_json`]. Unknown, malformed or out-of-range
@@ -572,6 +709,12 @@ impl CadApp {
                 let _ = parse_ui(key, value, &mut c);
             }
         }
+        for key in SWITCHES.iter().map(|(key, _)| *key).chain(["paperSurround", "displayDetail"]) {
+            if let Some(value) = v.get(key) {
+                let _ = parse_ui(key, value, &mut c);
+            }
+        }
+        apply_display(&mut self.options, &c);
         // A saved `false` leaves the host's default (`set_system_cursor_default`) in place.
         if c.system_cursor == Some(true) {
             self.ui.system_cursor = true;

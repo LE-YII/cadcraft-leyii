@@ -176,6 +176,9 @@ fn every_tab_renders() {
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
     for (tab, label) in [
+        ("paths", "Font search folders"),
+        ("plot", "Plot transparency"),
+        ("system", "Wheel zoom factor"),
         ("display", "Crosshair size"),
         ("files", "Save new drawings as"),
         ("drafting", "Object snap aperture"),
@@ -364,4 +367,142 @@ fn the_ai_agents_tab_shows_the_launchers_switch() {
         assert!(text.contains(shown), "{shown}: {text}");
     }
     assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
+}
+
+#[test]
+fn layout_display_options_persist_and_do_not_change_the_drawing() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut a = app();
+    a.ui.dialog = Some("options:display".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1280., 800.)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(4);
+    for label in [
+        "Display paper shadow",
+        "Display paper background",
+        "Display printable area",
+        "Display Layout and Model tabs",
+        "Create viewport in new layouts",
+    ] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+    let mut b = app();
+    b.load_profile(&h.state().profile_json());
+    assert!(!b.options.show_paper_shadow && !b.options.show_paper_background && !b.options.show_printable_area && !b.options.show_layout_tabs);
+    assert!(!b.session.settings.layout_create_viewport);
+    assert!(!h.state().session.state().unwrap().is_dirty());
+    assert!(b.run("options", json!({"showPaperShadow":true, "showPrintableArea": 0})).is_err());
+    assert!(!b.options.show_paper_shadow);
+    b.run("options", json!({"reset":true})).unwrap();
+    assert!(b.options.show_paper_shadow && b.options.show_paper_background && b.options.show_printable_area && b.options.show_layout_tabs);
+}
+
+#[test]
+fn display_detail_changes_the_on_screen_curve_not_the_drawing() {
+    let mut a = app();
+    a.run("circle", json!({"center":[0,0], "radius":10})).unwrap();
+    a.run("view.set", json!({"center":[0,0], "height":30})).unwrap();
+    a.canvas.zoom_pending = false;
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let revision = a.session.state().unwrap().revision;
+    let vertices = [-1, 0, 1].map(|detail| {
+        a.run("options", json!({"displayDetail":detail})).unwrap();
+        // Force a cold list for each mode rather than race a background refinement.
+        a.canvas.list = None;
+        render(&mut a, &ctx);
+        a.canvas.list.as_ref().unwrap().verts.len()
+    });
+    assert!(vertices[0] < vertices[1] && vertices[1] < vertices[2], "{vertices:?}");
+    assert_eq!(a.session.state().unwrap().revision, revision);
+    assert!(a.run("options", json!({"displayDetail":2})).is_err());
+    let mut b = app();
+    b.load_profile(&a.profile_json());
+    assert_eq!(b.options.display_detail, 1);
+}
+
+#[test]
+fn paper_shadow_switch_controls_painted_sheet_without_rebuilding_the_drawing() {
+    let mut a = app();
+    a.session.new_drawing(true);
+    a.run("layout.set", json!({"name":"Layout1"})).unwrap();
+    a.run("view.set", json!({"center": [100, 100], "height": 400})).unwrap();
+    a.canvas.zoom_pending = false;
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    render(&mut a, &ctx);
+    let revision = a.session.state().unwrap().revision;
+    for (paper, shadow) in [(true, true), (true, false), (false, true), (true, true)] {
+        a.run("options", json!({"showPaperShadow":shadow,"showPaperBackground":paper})).unwrap();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600., 1000.))), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            a.logic(ui.ctx());
+            a.ui(ui);
+        });
+        let painted =
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == Color32::from_black_alpha(110) && r.rect.width() > 100.));
+        assert_eq!(painted, paper && shadow);
+        assert_eq!(a.session.state().unwrap().revision, revision);
+    }
+}
+
+#[test]
+fn drafting_switches_preserve_polar_flags_and_named_profiles_skip_drawing_and_paths() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+    let mut a = app();
+    a.run("options", json!({"POLARMODE":7, "AUTOSNAP":37, "showPaperShadow":false})).unwrap();
+    a.ui.dialog = Some("options:drafting".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1280., 800.)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(4);
+    for label in ["Polar Tracking (F10)", "Object snap tracking (F11)"] {
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(3);
+    }
+    h.get_by_label("Profiles").click();
+    h.run_steps(3);
+    let st = &h.state().session.settings;
+    assert!(st.polarmode && st.otrack);
+    assert_eq!(st.polar_flags, 7);
+    h.get_by_role_and_label(Role::TextInput, "Profile name").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Profile name").type_text("Paper");
+    h.run_steps(2);
+    h.get_by_label("Save current settings").click();
+    h.run_steps(3);
+    let mut prefs: Value = serde_json::from_str(&h.state().prefs_json()).unwrap();
+    let preset = &mut prefs["optionProfiles"]["Paper"];
+    assert_eq!(preset["showPaperShadow"], false);
+    assert!(preset.get("GRIDUNIT").is_none() && preset.get("SAVEFILEPATH").is_none());
+    preset["SNAPUNIT"] = json!([999, 999]);
+    preset["reset"] = json!(true);
+    let mut b = app();
+    b.load_prefs(&prefs.to_string());
+    b.ui.dialog = Some("options:profiles".into());
+    let before = b.run("options", json!({})).unwrap();
+    *h.state_mut() = b;
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Paper").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Apply").click();
+    h.run_steps(3);
+    let after = h.state_mut().run("options", json!({})).unwrap();
+    assert_eq!(after["showPaperShadow"], false);
+    assert_eq!(after["SNAPUNIT"], before["SNAPUNIT"]);
+    assert_eq!(after["AUTOSNAP"], 61);
+    assert!(!h.state().session.state().unwrap().is_dirty());
 }

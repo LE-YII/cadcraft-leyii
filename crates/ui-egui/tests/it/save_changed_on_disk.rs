@@ -204,3 +204,122 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
     assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
     assert!(dirty(&app), "the drawing keeps its changes");
 }
+
+#[cfg(windows)]
+#[test]
+fn desktop_lease_follows_atomic_saves_and_read_only_is_sticky() {
+    hooks();
+    let dir = Folder::new("desktop-lease");
+    let path = dir.file("plan.dxf", MINE);
+    let copy = dir.path_str("copy.dxf");
+    let to = copy.clone();
+    let writer = |p: &str| std::fs::OpenOptions::new().write(true).open(p);
+    let mut first = Session::empty();
+    first.protect_drawings = true;
+    dir.file("plan.dwl", b"stale hint");
+    first.execute("open", &json!({"path":path})).unwrap();
+    assert!(!first.state().unwrap().read_only());
+    assert_eq!(writer(&path).unwrap_err().raw_os_error(), Some(32));
+    first.execute("qsave", &json!({})).unwrap();
+    assert_eq!(on_disk(&path), WRITTEN);
+    assert!(writer(&path).is_err());
+    let mut second = CadApp::new(Session::empty(), Services { pick_save: Some(Box::new(move |_| Some(to.clone()))), ..Services::default() });
+    second.session.protect_drawings = true;
+    second.session.execute("open", &json!({"path":path})).unwrap();
+    assert!(second.session.state().unwrap().read_only());
+    drop(first);
+    assert!(writer(&path).is_ok());
+    second.run("line", json!({"points":[[0,0],[1,1]]})).unwrap();
+    assert!(second.session.execute("qsave", &json!({"overwrite":true})).is_err());
+    assert!(second.session.execute("saveas", &json!({"path":dir.0.join(".").join("plan.dxf"),"overwrite":true})).is_err());
+    assert!(dirty(&second));
+    menus::activate(&mut second, "qsave");
+    assert_eq!(on_disk(&copy), WRITTEN);
+    assert!(!second.session.state().unwrap().read_only());
+    assert!(writer(&copy).is_err());
+    let busy = writer(&path).unwrap();
+    assert!(second.session.execute("saveas", &json!({"path":path,"overwrite":true})).is_err());
+    assert!(writer(&copy).is_err());
+    drop(busy);
+    second.session.execute("saveas", &json!({"path":path})).unwrap();
+    assert!(writer(&copy).is_ok());
+    assert!(writer(&path).is_err());
+    drop(second);
+    assert!(writer(&path).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_busy_prompt_can_cancel_or_open_without_claiming_the_file() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        time::{Duration, Instant},
+    };
+    hooks();
+    let dir = Folder::new("desktop-busy");
+    let file = dir.file("floor.dwg", MINE);
+    let path = std::path::Path::new(&file);
+    dir.file("floor.dwl2", b"<whprops><username>Designer</username><machinename>PC-01</machinename></whprops>");
+    let _external = std::fs::OpenOptions::new().write(true).share_mode(1).open(path).unwrap();
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.session.protect_drawings = true;
+    app.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1000., 740.)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    let wait = |h: &mut Harness<'_, CadApp>| {
+        let t = Instant::now();
+        while h.state().opening.busy() && t.elapsed() < Duration::from_secs(10) {
+            h.step();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        h.run_steps(3);
+    };
+    for label in ["取消", "以只读方式打开"] {
+        h.state_mut().open_path(path);
+        wait(&mut h);
+        assert!(h.state().shows_modal());
+        assert!(h.state().session.docs.is_empty());
+        assert!(h.query_all_by_label_contains("Designer").next().is_some());
+        if let Ok(directory) = std::env::var("CRAFT_UI_VISUAL_DIR") {
+            h.render().unwrap().save(format!("{directory}/readonly.png")).unwrap();
+        }
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        wait(&mut h);
+        assert!(!h.state().shows_modal());
+        if label == "取消" {
+            assert!(h.state().session.docs.is_empty());
+        }
+    }
+    assert!(h.state().session.state().unwrap().read_only());
+    assert_eq!(on_disk(&file), MINE);
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_replacement_keeps_the_original_file_and_writer_lease() {
+    use std::os::windows::fs::OpenOptionsExt;
+    hooks();
+    let dir = Folder::new("desktop-failed-rename");
+    let path = dir.file("file.dxf", MINE);
+    let mut editor = Session::empty();
+    editor.protect_drawings = true;
+    editor.execute("open", &json!({"path":path})).unwrap();
+    editor.execute("line", &json!({"points":[[0,0],[1,1]]})).unwrap();
+    // Another reader allows normal writes but denies deletion (so rename fails).
+    let other = std::fs::OpenOptions::new().read(true).share_mode(3).open(&path).unwrap();
+    assert!(editor.execute("qsave", &json!({})).is_err());
+    assert_eq!(on_disk(&path), MINE);
+    assert!(editor.state().unwrap().is_dirty());
+    drop(other);
+    assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+    editor.execute("qsave", &json!({})).unwrap();
+    assert_eq!(on_disk(&path), WRITTEN);
+}

@@ -1,16 +1,32 @@
 //! Drawing locks: who has a drawing open (WHOHAS), for drawings shared on a network folder (#540).
 //!
-//! While a drawing opened from a file is open, the app keeps a small lock file beside it,
+//! On Windows the desktop holds a write reservation on the drawing itself (see `windows`).
+//! Separately, while a writable drawing is open, the app keeps a small lock file beside it,
 //! `.<file name>.cadcraft-lock`, holding who opened it (user, computer, app instance, when).
 //! The file's modification time is its heartbeat: the app touches it every [`HEARTBEAT_SECS`],
 //! and a lock not touched for [`STALE_SECS`] belongs to an app that is no longer running (a crash
 //! leaves it behind, and it is then ignored and taken over).
 //!
-//! A lock only informs: opening a drawing someone else has open says so on the command line and
-//! in the status bar, and the drawing opens anyway (their lock stays theirs). Only lock files of
+//! This sidecar only informs; it cannot grant or deny write access. Only lock files of
 //! this app instance are ever deleted. The format is CADCraft's own (JSON), not AutoCAD's `.dwl`.
 
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::Conflict;
+
+/// The Windows desktop lifetime lease is independent of the advisory heartbeat.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Access {
+    #[default]
+    Unmanaged,
+    #[cfg(windows)]
+    Writable(std::sync::Arc<std::fs::File>),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ReadOnly,
+}
 
 use serde::{Deserialize, Serialize};
 
@@ -123,7 +139,7 @@ mod native {
         if age >= Duration::from_secs(STALE_SECS) {
             return None;
         }
-        serde_json::from_slice(&std::fs::read(&lock).ok()?).ok()
+        serde_json::from_slice(&crate::capped_read::read_capped(&lock, MAX_LOCK_BYTES as usize).ok()?).ok()
     }
 
     /// This instance's lock contents for `drawing`, staged next to its lock file.
@@ -235,7 +251,7 @@ mod native {
         /// [`HEARTBEAT_SECS`], take over a lock its holder let go stale, and release the locks of
         /// drawings no longer open here (closed, or saved under another name).
         pub fn sync(&mut self, s: &Session, instance: &str) {
-            let open: HashSet<String> = s.docs.iter().filter_map(|d| d.path.clone()).filter(|p| lockable(p)).collect();
+            let open: HashSet<String> = s.docs.iter().filter(|d| !d.read_only()).filter_map(|d| d.path.clone()).filter(|p| lockable(p)).collect();
             let gone: Vec<String> = self.held.keys().filter(|p| !open.contains(*p)).cloned().collect();
             for p in gone {
                 release(Path::new(&p), instance);

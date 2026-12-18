@@ -584,7 +584,7 @@ fn viewport_contents_can_be_left_out_and_built_for_any_area() {
 fn viewport_contents_built_on_all_cores_match_one_thread() {
     // Enough model objects for the parallel path; plots build on one thread.
     let mut d = layout_with_viewport(vp(Vec2::new(5.0, 4.0), 8.0, 6.0, Vec2::new(30.0, 30.0), 60.0, 2));
-    for i in 0..1200 {
+    for i in 0..2400 {
         let (x, y) = (f64::from(i % 40) * 1.5, f64::from(i / 40) * 2.0);
         let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 1.0, y + 1.5, 0.0) });
         d.add(&Space::Model, Common::default(), line).unwrap();
@@ -598,6 +598,39 @@ fn viewport_contents_built_on_all_cores_match_one_thread() {
     };
     assert!(pts(&screen).len() > 1000);
     assert_eq!(pts(&screen), pts(&plot));
+    let background = Options { on_screen: true, cancel: Some(std::sync::Arc::default()), ..Options::default() };
+    assert_eq!(pts(&screen), pts(&build(&d, &paper, &background)));
+}
+
+#[test]
+fn shared_model_bounds_keep_each_viewports_window_layers_and_order() {
+    let mut d = layout_with_viewport(vp(Vec2::new(5., 4.), 8., 6., Vec2::new(20., 5.), 20., 2));
+    let paper = Space::Paper("Layout1".into());
+    let mut other = vp(Vec2::new(16., 4.), 8., 6., Vec2::new(80., 5.), 20., 3);
+    other.twist = 0.25;
+    other.frozen_layers = vec!["Hidden".into()];
+    d.add(&paper, Common::default(), EntityKind::Viewport(other)).unwrap();
+    for i in 0..1200 {
+        let x = f64::from(i % 100);
+        let y = f64::from(i / 100);
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, y, 0.), b: Vec3::new(x + 1., y, 0.) });
+        let mut common = Common::default();
+        if i % 3 == 0 {
+            common.layer = "Hidden".into();
+        }
+        d.add(&Space::Model, common, line).unwrap();
+    }
+    let reference = build(&d, &paper, &Options::default());
+    let screen = build(&d, &paper, &Options { on_screen: true, ..Default::default() });
+    let points = viewport_points(&reference);
+    assert!(points.iter().flatten().any(|p| p.x < 10.) && points.iter().flatten().any(|p| p.x > 10.));
+    assert_eq!(viewport_points(&screen), points);
+    assert_eq!(screen.prims, reference.prims);
+    let opts = Options { local_layout: true, on_screen: true, view: Some(Bounds2::new(Vec2::ZERO, Vec2::new(10., 10.))), ..Default::default() };
+    let detail = build(&d, &paper, &opts);
+    assert_eq!(viewport_points(&detail), points.into_iter().filter(|line| line[0].x < 10.).collect::<Vec<_>>());
+    let full = build(&d, &paper, &Options { local_layout: false, ..opts });
+    assert_eq!(full.prims, reference.prims);
 }
 
 #[test]

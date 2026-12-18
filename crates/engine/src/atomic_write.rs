@@ -51,6 +51,10 @@ const MAX_TRIES: u32 = 32;
 /// are written through the retained handle and flushed, and the temporary is then renamed over
 /// `path`. On any failure the temporary is removed and the original `path` is left untouched.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_replacing(path, bytes, |tmp, dest| std::fs::rename(tmp, dest))
+}
+
+fn write_replacing(path: &Path, bytes: &[u8], replace: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
     // A symlinked destination is resolved so the link stays a link and its target is replaced.
     let resolved = resolve_symlink(path)?;
     let path = resolved.as_deref().unwrap_or(path);
@@ -62,7 +66,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    write_atomic_with_locked(path, permissions, |file| file.write_all(bytes))
+    write_atomic_with_locked(path, permissions, |file| file.write_all(bytes), replace)
 }
 
 /// The topmost folder missing above `path`: what [`write_atomic_making_folders`] will create.
@@ -79,11 +83,16 @@ pub fn missing_folder(path: &Path) -> Option<PathBuf> {
 /// mistyped folder costs less than a drawing that could not be written. The caller reports
 /// [`missing_folder`], asked before this call, so the new folder is never a surprise.
 pub fn write_atomic_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_making_folders_with(path, bytes, |tmp, dest| std::fs::rename(tmp, dest))
+}
+
+/// Let a drawing lease span staging, flush and sync, yielding only for the final rename.
+pub(crate) fn write_making_folders_with(path: &Path, bytes: &[u8], replace: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
     if let Some(folder) = missing_folder(path) {
         let dir = path.parent().unwrap_or(&folder);
         std::fs::create_dir_all(dir).map_err(|e| io::Error::new(e.kind(), format!("the folder {} could not be created: {e}", dir.display())))?;
     }
-    write_atomic(path, bytes)
+    write_replacing(path, bytes, replace)
 }
 
 /// [`write_atomic`] filling the temporary file through `fill` (streamed rather than one buffer),
@@ -92,7 +101,7 @@ pub fn write_atomic_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> 
 pub fn write_atomic_with(path: &Path, permissions: Option<Permissions>, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let lock = path_lock(path);
     let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    write_atomic_with_locked(path, permissions, fill)
+    write_atomic_with_locked(path, permissions, fill, |tmp, dest| std::fs::rename(tmp, dest))
 }
 
 /// [`write_atomic_with`] with permissions derived under the same destination lock as the write.
@@ -104,10 +113,15 @@ pub fn write_atomic_with_permissions(
     let lock = path_lock(path);
     let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let permissions = permissions()?;
-    write_atomic_with_locked(path, permissions, fill)
+    write_atomic_with_locked(path, permissions, fill, |tmp, dest| std::fs::rename(tmp, dest))
 }
 
-fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+fn write_atomic_with_locked(
+    path: &Path,
+    permissions: Option<Permissions>,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let (mut file, tmp) = create_temp(&dir, permissions.as_ref())?;
     let write = (|| {
@@ -125,7 +139,7 @@ fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill:
         return Err(e);
     }
     drop(file);
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = replace(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }

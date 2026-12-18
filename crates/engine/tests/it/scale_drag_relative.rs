@@ -45,6 +45,27 @@ fn drag_scale(s: &Session, c: Vec2) -> f64 {
 }
 
 #[test]
+fn canvas_scale_tracks_the_selection_and_keeps_precise_inputs() {
+    for size in [3.0, 30000.0] {
+        let mut s = frame(size, size / 2.0);
+        s.scale_drag_ratio = Some(1.5);
+        at_plain_factor(&mut s, "0,0");
+        let c = Vec2::new(size, size / 2.0) * 0.5;
+        assert!(near(s.live_factor(c).unwrap(), 0.75));
+        assert!(near(drag_scale(&s, c), 0.75));
+        s.input(Input::Point(c)).unwrap();
+        assert!(near(lengths(&s)[0], size * 0.75));
+    }
+    for (input, factor) in [("2", 2.0), ("3,4", 5.0), ("L 3,4", 0.5), ("R 10 5", 0.5)] {
+        let mut s = frame(6.0, 8.0);
+        s.scale_drag_ratio = Some(1.5);
+        at_plain_factor(&mut s, "0,0");
+        s.cmdline(input).unwrap();
+        assert!(near(lengths(&s)[0], 6.0 * factor), "{input}: {:?}", s.log);
+    }
+}
+
+#[test]
 fn without_the_option_a_picked_or_typed_point_gives_its_distance_from_the_base_point() {
     // A pick and the same point typed at the factor prompt: both scale by the point's distance
     // from the base point, as before #3788, and no circle is offered.

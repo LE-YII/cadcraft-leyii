@@ -3,6 +3,30 @@ use super::*;
 use cadcraft_render::DPrim;
 
 #[test]
+fn wheel_bursts_coalesce_view_rebuilds_but_never_defer_edits() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let mut xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(500., 300.)), center: Vec2::ZERO, scale: 1., twist: 0. };
+    ensure_list(&mut app, &xf, &[], &ctx);
+    let initial = app.canvas.list_gen;
+    app.canvas.zoom_until = Some(1.);
+    xf.scale = 8.;
+    ensure_list(&mut app, &xf, &[], &ctx);
+    assert!(app.canvas.building());
+    assert!(app.canvas.job.is_none());
+    assert_eq!(app.canvas.list_gen, initial);
+    xf.scale = 1.;
+    ensure_list(&mut app, &xf, &[], &ctx);
+    assert!(!app.canvas.building());
+    assert_eq!(app.canvas.list_gen, initial);
+    xf.scale = 8.;
+    app.run("line", serde_json::json!({"points":[[0,0],[10,0]]})).unwrap();
+    ensure_list(&mut app, &xf, &[], &ctx);
+    assert_ne!(app.canvas.list_gen, initial);
+    assert!(!app.canvas.building());
+}
+
+#[test]
 fn selected_body_drag_observes_tolerance_and_erase_preview_is_temporary() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     for y in [0, 5] {
@@ -290,16 +314,18 @@ fn viewport_highlight_is_tessellated_once_per_selection_and_zoom_band() {
 
 #[test]
 fn prim_index_matches_a_scan_and_follows_list_rebuilds() {
-    let a = list(&[3, 1, 3, 2, 7, 3]);
-    let mut ix = PrimIndex::default();
-    assert_eq!(ix.prims(1, &a, &hs(&[3])), vec![0, 2, 5]);
-    assert_eq!(ix.prims(1, &a, &hs(&[3])), prims_of(&a, &hs(&[3])));
-    assert_eq!(ix.prims(1, &a, &hs(&[2, 1, 2])), vec![1, 3]);
-    assert!(ix.prims(1, &a, &hs(&[9])).is_empty());
-    assert!(ix.prims(1, &a, &[]).is_empty());
+    let a = list(&[3, 3, 1, 3, 2, 2, 7, 3]);
+    let ix = PrimIndex::build(&a);
+    assert_eq!(ix.prims(&hs(&[3])), vec![0, 1, 3, 7]);
+    assert_eq!(ix.prims(&hs(&[3])), prims_of(&a, &hs(&[3])));
+    assert_eq!(ix.prims(&hs(&[2, 1, 2])), vec![2, 4, 5]);
+    assert_eq!(ix.prims(&hs(&[3, 1, 3])), prims_of(&a, &hs(&[3, 1, 3])));
+    assert!(ix.prims(&hs(&[9])).is_empty());
+    assert!(ix.prims(&[]).is_empty());
+    assert!(PrimIndex::build(&list(&[])).prims(&hs(&[3])).is_empty());
     // A rebuilt list (new generation) is re-indexed.
     let b = list(&[3, 9]);
-    assert_eq!(ix.prims(2, &b, &hs(&[9, 3])), vec![0, 1]);
+    assert_eq!(PrimIndex::build(&b).prims(&hs(&[9, 3])), vec![0, 1]);
 }
 
 fn wheel(unit: egui::MouseWheelUnit, dy: f32, modifiers: egui::Modifiers) -> egui::Event {
@@ -539,6 +565,31 @@ fn lines_in_two_viewports() -> (CadApp, Handle, Handle, String, String) {
     app.session.execute("properties.set", &serde_json::json!({ "handles": [hidden.hex()], "layer": "Hidden" })).unwrap();
     assert_eq!(app.session.doc().unwrap().entity(hidden).unwrap().common.layer, "Hidden");
     (app, shown, hidden, a, b)
+}
+
+#[test]
+fn viewport_zoom_bursts_reuse_covered_geometry_until_release() {
+    let (mut app, _, _, _, b) = lines_in_two_viewports();
+    app.session.execute("mspace", &serde_json::json!({"handle": b})).unwrap();
+    let ctx = egui::Context::default();
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(400., 300.)), center: Vec2::ZERO, scale: 2., twist: 0. };
+    let st = app.session.state_mut().unwrap();
+    st.set_view_quiet(st.view());
+    let about = st.active_viewport().unwrap().1.view_center;
+    ensure_vp_content(&mut app, &xf, &ctx).unwrap();
+    let before = app.canvas.vp.builds;
+    app.canvas.zoom_until = Some(1.);
+    app.session.zoom_about(4., about).unwrap();
+    ensure_vp_content(&mut app, &xf, &ctx).unwrap();
+    assert_eq!(app.canvas.vp.builds, before);
+    assert!(app.canvas.building());
+    app.canvas.zoom_until = None;
+    ensure_vp_content(&mut app, &xf, &ctx).unwrap();
+    assert_eq!(app.canvas.vp.builds, before + 1);
+    app.canvas.zoom_until = Some(2.);
+    app.session.zoom_about(0.1, about).unwrap();
+    ensure_vp_content(&mut app, &xf, &ctx).unwrap();
+    assert_eq!(app.canvas.vp.builds, before + 2, "newly exposed content must not wait");
 }
 
 /// A hot grip whose object is on a layer frozen in the active viewport is not painted there, so

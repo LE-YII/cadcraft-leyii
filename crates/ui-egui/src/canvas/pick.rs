@@ -1,4 +1,135 @@
 use super::{CadApp, Handle, Input, Vec2};
+use cadcraft_engine::select::{HoverPicker, Rollover};
+use std::task::Poll;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Probe {
+    point: Vec2,
+    aperture: f64,
+    cycling: bool,
+}
+
+/// One worker per canvas at most. Never queue cursor positions: on completion we
+/// reuse the geometry but re-test the latest pointer if it moved in the meantime.
+#[derive(Default)]
+pub(super) struct Hover {
+    picker: HoverPicker,
+    last: Option<(Probe, Rollover)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    job: Option<std::sync::mpsc::Receiver<(HoverPicker, Probe, Rollover)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker_failed: bool,
+}
+
+impl Hover {
+    pub(super) fn clear_cache(&mut self) {
+        self.picker = HoverPicker::default();
+        self.last = None;
+    }
+
+    pub(super) fn at(
+        &mut self,
+        _ctx: &egui::Context,
+        st: &cadcraft_engine::DocState,
+        point: Vec2,
+        aperture: f64,
+        cycling: bool,
+        _large: bool,
+    ) -> Option<&Rollover> {
+        let space = st.edit_space();
+        let frozen = st.viewport_frozen();
+        let current = Probe { point, aperture, cycling };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(job) = &self.job {
+            match job.try_recv() {
+                Ok((picker, query, result)) => {
+                    self.picker = picker;
+                    self.last = Some((query, result));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) if _large => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    log::warn!("canvas: rollover worker failed; disabling background rollover");
+                    self.worker_failed = true;
+                }
+                Err(_) => {}
+            }
+            self.job = None;
+        }
+        if !self.last.as_ref().is_some_and(|(q, _)| *q == current && self.picker.matches(&st.doc, &space, frozen)) {
+            self.last = None;
+            #[cfg(target_arch = "wasm32")]
+            let cached_only = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            let cached_only = _large && !self.worker_failed;
+            let answer = self.picker.probe(&st.doc, &space, frozen, point, aperture, cycling, cached_only);
+            #[cfg(not(target_arch = "wasm32"))]
+            let answer = if answer.is_pending() {
+                let mut picker = std::mem::take(&mut self.picker);
+                let doc = st.doc.clone();
+                let layers = frozen.to_vec();
+                let editing = space.clone();
+                let ctx = _ctx.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let spawned = std::thread::Builder::new().name("cadcraft-rollover".into()).spawn(move || {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        picker.probe(&doc, &editing, &layers, point, aperture, cycling, false)
+                    }));
+                    if let Ok(Poll::Ready(result)) = outcome {
+                        let _ = tx.send((picker, current, result));
+                    }
+                    drop(tx);
+                    ctx.request_repaint();
+                });
+                match spawned {
+                    Ok(_) => {
+                        self.job = Some(rx);
+                        return None;
+                    }
+                    Err(e) => {
+                        log::warn!("canvas: could not start a rollover worker ({e}); picking synchronously");
+                        self.worker_failed = true;
+                        self.picker.probe(&st.doc, &space, frozen, point, aperture, cycling, false)
+                    }
+                }
+            } else {
+                answer
+            };
+            if let Poll::Ready(result) = answer {
+                self.last = Some((current, result));
+            }
+        }
+        self.last.as_ref().map(|(_, result)| result)
+    }
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_late_rollover_never_highlights_the_old_point_or_drawing() {
+    use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
+    use cadcraft_geom::Vec3;
+    let mut doc = Drawing::new_imperial();
+    let mut handles = Vec::new();
+    for i in 0..cadcraft_engine::spatial::MIN_INDEXED {
+        let y = i as f64;
+        let line = Line { a: Vec3::new(0., y, 0.), b: Vec3::new(5., y, 0.) };
+        handles.push(doc.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap());
+    }
+    let st = cadcraft_engine::DocState::new(doc, "test", None);
+    let ctx = egui::Context::default();
+    let mut hover = Hover::default();
+    let a = Vec2::new(1., 0.);
+    let b = Vec2::new(1., 1.);
+    assert!(hover.at(&ctx, &st, a, 0.1, true, true).is_none());
+    // Deliver a completed job deterministically after the pointer has moved.
+    let completed = hover.job.take().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(completed.2.top, Some(handles[0]));
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(completed).unwrap();
+    hover.job = Some(rx);
+    assert_eq!(hover.at(&ctx, &st, b, 0.1, true, true).unwrap().top, Some(handles[1]));
+    let empty = cadcraft_engine::DocState::new(Drawing::new_imperial(), "empty", None);
+    assert_eq!(hover.at(&ctx, &empty, b, 0.1, true, false).unwrap().top, None);
+}
 
 /// The vertical wheel scroll this frame that zooms, in points, read from the raw wheel events so
 /// each notch zooms by its whole step at once, as in standard CAD (#660). egui's smoothed delta

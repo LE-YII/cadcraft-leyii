@@ -42,8 +42,9 @@
 | 约束与自由度 | `constraints/src/`；引擎联动 `engine/src/cmd/constraints.rs` |
 | AutoLISP | `engine/src/lisp/`、`cmd/lisp.rs` |
 | 显示列表、线型、填充、文字、标注 | `render/src/pipeline.rs` 及对应模块 |
-| GPU、平移缩放、后台重建 | `ui-egui/src/gpu.rs`、`canvas/rebuild.rs`、`canvas/list.rs` |
+| GPU、平移缩放、后台重建 | `render/src/mesh.rs`、`render/src/viewports.rs`、`ui-egui/src/gpu.rs`、`gpu/pan.rs`、`canvas/rebuild.rs`、`canvas/list.rs` |
 | DXF 读写、未建模数据往返 | `io/src/dxf_read/`、`dxf_write/`、`dxf_raw.rs`、`doc/src/foreign.rs` |
+| Windows 图纸占用、只读打开、另存 | `engine/src/drawlock/windows.rs`、`engine/src/cmd/file.rs`、`ui-egui/src/opening.rs`、`ui-egui/src/menus.rs` |
 | DWG | `dwg/src/lib.rs` + `io/src/lib.rs` 的桥接；原生可用 |
 | PDF/SVG/PNG、打印样式/设备 | `io/src/{pdf,svg,plotter}.rs`、`render/src/raster.rs` |
 | 原生启动、文件/窗口服务 | `apps/cadcraft/src/main.rs`、`launch_args.rs`、`build.rs` |

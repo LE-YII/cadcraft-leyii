@@ -20,6 +20,12 @@ use crate::theme::Tokens;
 
 type Outcome = Result<ReadFile, String>;
 
+enum Message {
+    Read(Outcome),
+    #[cfg(windows)]
+    Ask(cadcraft_engine::drawlock::Conflict),
+}
+
 /// What reads a file for a job: [`read_file_with`], or a stand-in in tests.
 pub(crate) type Reader = fn(&Path, &ReadControl) -> Outcome;
 
@@ -42,7 +48,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 struct Job {
     path: PathBuf,
     started: Instant,
-    rx: Receiver<Outcome>,
+    rx: Receiver<Message>,
     control: ReadControl,
 }
 
@@ -50,6 +56,10 @@ struct Job {
 #[derive(Default)]
 pub struct Opening {
     jobs: Vec<Job>,
+    #[cfg(windows)]
+    questions: std::collections::VecDeque<(PathBuf, cadcraft_engine::drawlock::Conflict)>,
+    #[cfg(windows)]
+    read_only_title: Option<String>,
     /// What the last cancel said, and when: it stands in the card's place for [`NOTICE`].
     cancelled: Option<(String, Instant)>,
 }
@@ -65,6 +75,32 @@ impl Opening {
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
+        self.spawn(path, move |p, c| Message::Read(read(p, c)));
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn desktop(&mut self, path: &Path, read_only: bool) {
+        if self.questions.iter().any(|(p, _)| same_path(p, path)) {
+            return;
+        }
+        self.spawn(path, move |p, c| match cadcraft_engine::cmd::file::read_desktop(p, c, read_only) {
+            Ok(result) => Message::Read(result),
+            Err(conflict) => Message::Ask(conflict),
+        });
+    }
+
+    pub(crate) fn asking(&self) -> bool {
+        #[cfg(windows)]
+        {
+            !self.questions.is_empty()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn spawn(&mut self, path: &Path, read: impl FnOnce(&Path, &ReadControl) -> Message + Send + 'static) {
         // Repeated events can arrive before the first background read completes.
         if self.jobs.iter().any(|j| same_path(&j.path, path)) {
             return;
@@ -81,7 +117,7 @@ impl Opening {
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
-            let _ = tx.send(Err(format!("open: {}: could not start a reader thread", path.display())));
+            let _ = tx.send(Message::Read(Err(format!("open: {}: could not start a reader thread", path.display()))));
             self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control });
             return;
         }
@@ -115,7 +151,12 @@ impl Opening {
     pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
         let mut done = Vec::new();
         self.jobs.retain(|j| match j.rx.try_recv() {
-            Ok(r) => {
+            #[cfg(windows)]
+            Ok(Message::Ask(conflict)) => {
+                self.questions.push_back((j.path.clone(), conflict));
+                false
+            }
+            Ok(Message::Read(r)) => {
                 done.push((j.path.clone(), r));
                 false
             }
@@ -224,6 +265,58 @@ fn notice(ctx: &egui::Context, message: &str) {
             ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
         });
     });
+}
+
+#[cfg(windows)]
+pub(crate) fn prompt(app: &mut crate::CadApp, ctx: &egui::Context) {
+    let title = app
+        .session
+        .try_state()
+        .filter(|d| d.read_only() && !app.ui.start_tab)
+        .map(|d| format!("CADCraft — {} [{}]", d.title, crate::tl!("Read-only")));
+    if app.opening.read_only_title != title {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone().unwrap_or_else(|| "CADCraft".into())));
+        app.opening.read_only_title = title;
+    }
+    if app.close_prompt().is_some() || app.save_changed.is_some() || app.save_loss.is_some() || !app.recovery.items.is_empty() {
+        return;
+    }
+    let Some((path, reason)) = app.opening.questions.front() else { return };
+    let mut choice = None;
+    crate::modal::instant(ctx, egui::Id::unique("cc_readonly_open")).show(ctx, |ui| {
+        ui.set_width(420.);
+        let t = Tokens::get();
+        let title = if reason.in_use { crate::tl!("Drawing in use") } else { crate::tl!("Drawing not writable") };
+        ui.strong(title);
+        ui.add_space(4.);
+        ui.label(path.to_string_lossy().as_ref());
+        if let Some(owner) = &reason.owner {
+            ui.label(crate::tf!("Owner hint: {owner}", owner = owner));
+        }
+        if !reason.in_use {
+            ui.label(egui::RichText::new(&reason.reason).color(t.text_dim));
+        }
+        ui.add_space(6.);
+        ui.label(crate::tl!("Open read-only? You can edit the drawing and save a copy, but cannot overwrite the original."));
+        ui.add_space(10.);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let size = egui::vec2(110., 24.);
+            if ui.add(egui::Button::new(crate::tl!("Open read-only")).fill(t.accent).min_size(size)).clicked() {
+                choice = Some(true);
+            }
+            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() || crate::framework::escape_pressed(ctx) {
+                choice = Some(false);
+            }
+        });
+    });
+    if let Some(accept) = choice
+        && let Some((path, _)) = app.opening.questions.pop_front()
+    {
+        if accept && !app.select_open_drawing(&path) {
+            app.opening.desktop(&path, true);
+        }
+        ctx.request_repaint();
+    }
 }
 
 #[cfg(test)]

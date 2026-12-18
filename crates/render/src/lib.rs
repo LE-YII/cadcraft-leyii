@@ -14,6 +14,7 @@ mod hatch;
 mod linetype;
 mod linetype_text;
 mod loops;
+pub mod mesh;
 mod mline;
 mod outline;
 pub mod paper;

@@ -1,5 +1,4 @@
-//! Write Block (WBLOCK) dialog: choose source (block / objects / entire drawing), set the
-//! insertion base point and pick the destination file.
+//! Block Definition (BLOCK) and Write Block (WBLOCK) share base point and object picking.
 
 use egui::vec2;
 use serde_json::json;
@@ -26,9 +25,27 @@ pub enum Source {
     Objects,
 }
 
-/// Dialog state while WBLOCK is open.
+#[derive(Default)]
+struct Definition {
+    keep: Keep,
+    description: String,
+    edit: bool,
+    redefine: bool,
+    focus_name: bool,
+}
+
+#[derive(Default, PartialEq)]
+enum Keep {
+    Retain,
+    #[default]
+    Convert,
+    Delete,
+}
+
+/// Dialog state while BLOCK or WBLOCK is open.
 #[derive(Default)]
 pub struct State {
+    definition: Option<Definition>,
     pub source: Source,
     pub block_name: String,
     /// Base point X (typed or picked on canvas).
@@ -52,24 +69,44 @@ impl State {
     pub fn reset(&mut self) {
         *self = State::default();
     }
+
+    fn dialog_id(&self) -> &'static str {
+        if self.definition.is_some() { "block" } else { "wblock" }
+    }
+
+    fn base(&self) -> Result<[f64; 2], String> {
+        let coord = |s: &str| {
+            let s = s.trim();
+            if s.is_empty() { Some(0.0) } else { s.parse::<f64>().ok().filter(|v| v.is_finite()) }
+        };
+        let x = coord(&self.base_x).ok_or_else(|| crate::tl!("Invalid base X coordinate.").to_string())?;
+        let y = coord(&self.base_y).ok_or_else(|| crate::tl!("Invalid base Y coordinate.").to_string())?;
+        Ok([x, y])
+    }
 }
 
-/// WBLOCK typed at the command line without params → open the dialog (same pattern as BEDIT).
+pub(crate) fn is_definition(id: &str) -> bool {
+    matches!(id, "block" | "b" | "bmake")
+}
+
+/// Bare commands open a dialog. Parameterized calls and -BLOCK stay in the engine.
 pub fn route(app: &mut CadApp, id: &str, params: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
-    if !matches!(id, "wblock" | "w") || !params.is_null() {
+    let create = is_definition(id);
+    if (!create && !matches!(id, "wblock" | "w")) || !params.is_null() {
         return None;
     }
-    let has_selection = app.session.state().is_ok_and(|st| !st.shown_selection().is_empty());
+    let st = app.session.state().ok()?;
     app.wblock.reset();
-    app.wblock.uid = app.session.state().ok().map(|s| s.uid);
-    if has_selection {
+    app.wblock.uid = Some(st.uid);
+    app.wblock.picked_handles = st.shown_selection().iter().map(|h| h.hex()).collect();
+    if create || !app.wblock.picked_handles.is_empty() {
         app.wblock.source = Source::Objects;
-        // Pre-fill picked handles from current selection.
-        if let Ok(st) = app.session.state() {
-            app.wblock.picked_handles = st.shown_selection().iter().map(|h| h.hex()).collect();
-        }
     }
-    app.ui.dialog = Some("wblock".into());
+    if create {
+        app.wblock.definition = Some(Definition { focus_name: true, ..Default::default() });
+        app.session.last_command = Some("block".into());
+    }
+    app.ui.dialog = Some(app.wblock.dialog_id().into());
     Some(Ok(serde_json::Value::Null))
 }
 
@@ -102,7 +139,7 @@ pub fn resume(app: &mut CadApp) {
         // ESC / cancel: don't reopen the dialog, close the whole command.
         _ => return,
     }
-    app.ui.dialog = Some("wblock".into());
+    app.ui.dialog = Some(app.wblock.dialog_id().into());
 }
 
 /// Start a canvas pick session, hiding the dialog.
@@ -113,11 +150,14 @@ fn start_pick(app: &mut CadApp, mode: Pending) {
     app.session.wblock_picks = None;
     app.ui.dialog = None;
     app.start("wblockpick");
+    if app.wblock.definition.is_some() {
+        app.session.last_command = Some("block".into());
+    }
     if app.session.running.is_none() {
         // wblockpick failed to start: restore the dialog instead of closing silently.
         app.wblock.pending = None;
         app.wblock.pick_uid = None;
-        app.ui.dialog = Some("wblock".into());
+        app.ui.dialog = Some(app.wblock.dialog_id().into());
         return;
     }
     let kw = match mode {
@@ -132,6 +172,135 @@ fn start_pick(app: &mut CadApp, mode: Pending) {
 /// Whether the drawing shown now is the one the dialog was opened on.
 fn on_its_drawing(app: &CadApp) -> bool {
     app.wblock.uid.is_some() && app.session.state().ok().map(|s| s.uid) == app.wblock.uid
+}
+
+/// Create a definition in this drawing. The engine owns validation, conversion and undo.
+fn define(app: &mut CadApp) -> bool {
+    let state = &app.wblock;
+    let Some(def) = &state.definition else { return false };
+    let name = state.block_name.trim().to_owned();
+    if !on_its_drawing(app) || name.is_empty() || state.picked_handles.is_empty() {
+        return false;
+    }
+    if !def.redefine && app.session.doc().is_ok_and(|d| d.block(&name).is_some()) {
+        return false;
+    }
+    let base = match state.base() {
+        Ok(base) => base,
+        Err(e) => {
+            app.wblock.error = Some(e);
+            return false;
+        }
+    };
+    let keep = match def.keep {
+        Keep::Retain => "retain",
+        Keep::Convert => "convert",
+        Keep::Delete => "delete",
+    };
+    let edit = def.edit;
+    let params = json!({"name": name, "handles": state.picked_handles, "base": base, "keep": keep, "description": def.description});
+    if let Err(e) = app.run("block", params) {
+        app.wblock.error = Some(e);
+        return false;
+    }
+    if edit && let Err(e) = app.run("bedit", json!({"name": name})) {
+        app.set_status(&e);
+    }
+    true
+}
+
+pub(crate) fn definition_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    if !on_its_drawing(app) {
+        *open = false;
+        return;
+    }
+    let state = &mut app.wblock;
+    let Some(def) = &mut state.definition else {
+        *open = false;
+        return;
+    };
+    let mut pick = None;
+    let (mut ok, mut cancel) = (false, false);
+    egui::Window::new(crate::tl!("Block Definition"))
+        .id(egui::Id::unique("Block Definition"))
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            ui.set_width(416.);
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::tl!("Block name:"));
+                let name = ui.add(egui::TextEdit::singleline(&mut state.block_name).desired_width(f32::INFINITY)).labelled_by(label.id);
+                if std::mem::take(&mut def.focus_name) {
+                    name.request_focus();
+                }
+                if name.changed() {
+                    def.redefine = false;
+                    state.error = None;
+                }
+            });
+            let name = state.block_name.trim();
+            let exists = app.session.doc().is_ok_and(|d| d.block(name).is_some());
+            if exists {
+                ui.checkbox(&mut def.redefine, crate::tl!("Redefine existing block"));
+            }
+            ui.add_space(3.);
+            ui.columns(2, |cols| {
+                egui::Frame::group(cols[0].style()).show(&mut cols[0], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(137.);
+                    ui.strong(crate::tl!("Base point"));
+                    if ui.button(crate::tl!("Pick point")).clicked() {
+                        pick = Some(Pending::Base);
+                    }
+                    for (label, value) in [("X", &mut state.base_x), ("Y", &mut state.base_y)] {
+                        ui.horizontal(|ui| {
+                            let label = ui.label(label);
+                            let field = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY).hint_text("0")).labelled_by(label.id);
+                            if field.changed() {
+                                state.error = None;
+                            }
+                        });
+                    }
+                });
+                egui::Frame::group(cols[1].style()).show(&mut cols[1], |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.strong(crate::tl!("Objects"));
+                    if ui.button(crate::tl!("Select objects")).clicked() {
+                        pick = Some(Pending::Objects);
+                    }
+                    let n = state.picked_handles.len();
+                    ui.label(crate::i18n::count(n as u64, "{n} object selected", "{n} objects selected"));
+                    ui.radio_value(&mut def.keep, Keep::Retain, crate::tl!("Retain"));
+                    ui.radio_value(&mut def.keep, Keep::Convert, crate::tl!("Convert to block"));
+                    ui.radio_value(&mut def.keep, Keep::Delete, crate::tl!("Delete"));
+                });
+            });
+            let label = ui.label(crate::tl!("Description"));
+            ui.add(egui::TextEdit::singleline(&mut def.description).desired_width(f32::INFINITY)).labelled_by(label.id);
+            ui.checkbox(&mut def.edit, crate::tl!("Open in Block Editor"));
+            if let Some(e) = &state.error {
+                ui.colored_label(Tokens::get().warn, e);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let size = vec2(76., 24.);
+                    cancel = ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked();
+                    let ready = !name.is_empty() && (!exists || def.redefine) && !state.picked_handles.is_empty();
+                    ok = ui.add_enabled(ready, egui::Button::new(crate::tl!("OK")).min_size(size)).clicked();
+                });
+            });
+        });
+    if cancel || crate::dialogs::dismiss_on_escape(ctx) {
+        *open = false;
+    } else if let Some(mode) = pick {
+        start_pick(app, mode);
+    } else if ok && define(app) {
+        *open = false;
+    }
 }
 
 /// The Write Block window.
@@ -335,24 +504,10 @@ pub fn confirm(app: &mut CadApp) -> bool {
             json!({ "path": path, "name": "*" })
         }
         Source::Objects => {
-            let parse_coord = |s: &str| -> Option<f64> {
-                let s = s.trim();
-                if s.is_empty() {
-                    return Some(0.0);
-                }
-                s.parse::<f64>().ok().filter(|v| v.is_finite())
-            };
-            let bx = match parse_coord(&app.wblock.base_x) {
-                Some(v) => v,
-                None => {
-                    app.wblock.error = Some(crate::tl!("Invalid base X coordinate.").to_string());
-                    return false;
-                }
-            };
-            let by = match parse_coord(&app.wblock.base_y) {
-                Some(v) => v,
-                None => {
-                    app.wblock.error = Some(crate::tl!("Invalid base Y coordinate.").to_string());
+            let base = match app.wblock.base() {
+                Ok(base) => base,
+                Err(e) => {
+                    app.wblock.error = Some(e);
                     return false;
                 }
             };
@@ -361,7 +516,7 @@ pub fn confirm(app: &mut CadApp) -> bool {
                 return false;
             }
             let handles: Vec<serde_json::Value> = app.wblock.picked_handles.iter().map(|h| json!(h)).collect();
-            json!({ "path": path, "handles": handles, "base": [bx, by] })
+            json!({ "path": path, "handles": handles, "base": base })
         }
     };
 
@@ -398,6 +553,90 @@ mod tests {
         let h = cadcraft_doc::Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
         s.set_selection(Vec::new());
         (CadApp::new(s, Services::default()), h)
+    }
+
+    #[test]
+    fn block_window_accepts_a_name_and_converts_the_preselection() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let (mut app, h) = app_with_line();
+        app.session.set_selection(vec![h]);
+        app.ui.interface_language = crate::i18n::Preference::Chinese;
+        app.cmdline("B");
+        let shot_dir = std::env::var_os("CRAFT_UI_SUITE_SHOTS").map(std::path::PathBuf::from);
+        let mut builder = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(840., 560.));
+        if shot_dir.is_some() {
+            builder = builder.wgpu();
+        }
+        let mut window = builder.build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        window.run_steps(5);
+        window.event(egui::Event::Text("Part".into()));
+        window.run_steps(3);
+        assert_eq!(window.state().wblock.block_name, "Part");
+        if let Some(directory) = shot_dir {
+            std::fs::create_dir_all(&directory).unwrap();
+            window.render().unwrap().save(directory.join("cadcraft-block-definition.png")).unwrap();
+        }
+        let ok = crate::i18n::with_language(window.state().language(), || crate::tl!("OK"));
+        window.get_by_label(ok).click();
+        window.run_steps(3);
+        assert!(window.state().ui.dialog.is_none());
+        assert!(window.state().session.doc().unwrap().block("Part").is_some());
+    }
+
+    #[test]
+    fn block_dialog_returns_from_picks_and_creates_an_editable_block() {
+        let (mut app, h) = app_with_line();
+        assert_eq!(app.cmdline("B"), None);
+        assert_eq!(app.ui.dialog.as_deref(), Some("block"));
+        assert!(!app.session.prompting());
+        app.wblock.block_name = "Part".into();
+        start_pick(&mut app, Pending::Objects);
+        app.session.input(Input::Pick(vec![h])).unwrap();
+        app.session.input(Input::Enter).unwrap();
+        resume(&mut app);
+        assert_eq!(app.ui.dialog.as_deref(), Some("block"));
+        start_pick(&mut app, Pending::Base);
+        app.session.input(Input::Point(Vec2::new(10., 20.))).unwrap();
+        resume(&mut app);
+        assert_eq!(app.ui.dialog.as_deref(), Some("block"));
+        assert_eq!(app.wblock.base().unwrap(), [10., 20.]);
+        app.wblock.definition.as_mut().unwrap().edit = true;
+        assert!(define(&mut app), "{:?}", app.wblock.error);
+        assert_eq!(app.session.state().unwrap().block_editor(), Some("Part"));
+    }
+
+    #[test]
+    fn block_dialog_uses_preselection_and_requires_consent_to_redefine() {
+        let (mut app, h) = app_with_line();
+        app.session.set_selection(vec![h]);
+        app.start("block");
+        assert_eq!(app.wblock.picked_handles, vec![h.hex()]);
+        app.wblock.block_name = "Part".into();
+        app.wblock.definition.as_mut().unwrap().keep = Keep::Retain;
+        assert!(define(&mut app));
+        assert!(!define(&mut app));
+        app.wblock.definition.as_mut().unwrap().redefine = true;
+        assert!(define(&mut app));
+        app.session.new_drawing(true);
+        assert!(!define(&mut app));
+    }
+
+    #[test]
+    fn inline_and_dash_block_stay_on_the_command_line() {
+        for line in ["-BLOCK", "B Part", "BLOCK Part"] {
+            let (mut app, _) = app_with_line();
+            assert_eq!(app.cmdline(line), None);
+            assert_eq!(app.ui.dialog, None);
+            assert!(app.session.prompting(), "{line}");
+        }
     }
 
     #[test]

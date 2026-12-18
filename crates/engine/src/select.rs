@@ -760,6 +760,142 @@ pub(crate) fn pick_with(
     pick_scanning(d, space, ix, frozen, p, aperture, PICK_SORTED_MAX, PICK_TOP_SCAN)
 }
 
+/// A rollover can cross many overlapping inserts. Keep a bounded set of their exact
+/// geometry, never cursor results. Weak keys neither pin a closed drawing nor match an
+/// edit in place (Arc::make_mut detaches them).
+#[derive(Default)]
+pub struct HoverPicker {
+    drawing: std::sync::Weak<Drawing>,
+    space: Space,
+    index: std::sync::Weak<SpatialIndex>,
+    frozen: Vec<String>,
+    fonts: (u64, u64),
+    blocks: std::collections::VecDeque<BlockHit>,
+}
+
+struct BlockHit {
+    handle: Handle,
+    tolerance: f64,
+    paths: Box<[Vec<Vec2>]>,
+    // The lines come first; remaining paths are text boxes, picked anywhere inside.
+    line_count: usize,
+    groups: Vec<Bounds2>,
+    points: usize,
+}
+
+impl BlockHit {
+    const GROUP: usize = 16;
+
+    fn hits(&self, p: Vec2, aperture: f64) -> bool {
+        let probe = Bounds2::new(p, p).expand(aperture);
+        self.groups.iter().zip(self.paths.chunks(Self::GROUP)).enumerate().any(|(i, (bounds, paths))| {
+            bounds.intersects(&probe)
+                && paths.iter().enumerate().any(|(j, path)| {
+                    if i * Self::GROUP + j < self.line_count { dist_to_polyline(path, p) <= aperture } else { point_in_polygon(path, p) }
+                })
+        })
+    }
+}
+
+/// The topmost pick and, if requested, whether a second one is under the pick box.
+#[derive(Default, Debug, PartialEq)]
+pub struct Rollover {
+    pub top: Option<Handle>,
+    pub overlap: bool,
+}
+
+struct HoverProbe<'a> {
+    picker: &'a mut HoverPicker,
+    cached_only: bool,
+    missed: bool,
+    cycling: bool,
+    result: Rollover,
+}
+
+impl HoverPicker {
+    pub fn matches(&self, d: &std::sync::Arc<Drawing>, space: &Space, frozen: &[String]) -> bool {
+        self.drawing.as_ptr() == std::sync::Arc::as_ptr(d)
+            && &self.space == space
+            && self.frozen == frozen
+            && self.fonts == (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
+    }
+
+    /// In cached-only mode return `Pending` before building a spatial index or expanding
+    /// a cold block. A desktop host can then finish on a worker with the same snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn probe(
+        &mut self,
+        d: &std::sync::Arc<Drawing>,
+        space: &Space,
+        frozen: &[String],
+        p: Vec2,
+        aperture: f64,
+        cycling: bool,
+        cached_only: bool,
+    ) -> std::task::Poll<Rollover> {
+        use std::task::Poll;
+        if !self.matches(d, space, frozen) {
+            self.blocks.clear();
+            self.index = std::sync::Weak::new();
+            self.drawing = std::sync::Arc::downgrade(d);
+            self.space.clone_from(space);
+            self.frozen = frozen.to_vec();
+            self.fonts = (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+        }
+        let mut ix = self.index.upgrade();
+        if ix.is_none() && d.space(space).is_some_and(|s| s.len() >= spatial::MIN_INDEXED) {
+            if cached_only {
+                return Poll::Pending;
+            }
+            ix = spatial::index(d, space);
+            if let Some(index) = &ix {
+                self.index = std::sync::Arc::downgrade(index);
+            }
+        }
+        let mut probe = HoverProbe { picker: self, cached_only, missed: false, cycling, result: Rollover::default() };
+        pick_probe(d, space, &ix, frozen, p, aperture, (PICK_SORTED_MAX, PICK_TOP_SCAN), Some(&mut probe));
+        if probe.missed { Poll::Pending } else { Poll::Ready(probe.result) }
+    }
+}
+
+impl HoverProbe<'_> {
+    fn hits_block<'a>(&mut self, d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, aperture: f64) -> bool {
+        let tolerance = aperture / 4.0;
+        let blocks = &mut self.picker.blocks;
+        if let Some(block) = blocks.iter().find(|b| b.handle == e.handle && b.tolerance == tolerance) {
+            return block.hits(p, aperture);
+        }
+        if self.cached_only {
+            self.missed = true;
+            return false;
+        }
+        // INSERT geometry is independent of the cursor (only standalone hatches use a probe box).
+        let mut paths = hit_polylines_in(d, e, view, tolerance, None);
+        let line_count = paths.len();
+        paths.extend(text_outlines(d, e, view));
+        const MAX_PATHS: usize = 16_384;
+        const MAX_POINTS: usize = 131_072;
+        let points = paths.iter().map(Vec::capacity).sum::<usize>();
+        if paths.len() > MAX_PATHS || points > MAX_POINTS {
+            return paths.iter().take(line_count).any(|l| dist_to_polyline(l, p) <= aperture)
+                || paths.iter().skip(line_count).any(|o| point_in_polygon(o, p));
+        }
+        let paths = paths.into_boxed_slice();
+        let groups = paths.chunks(BlockHit::GROUP).map(|paths| Bounds2::from_points(paths.iter().flatten().copied())).collect();
+        let block = BlockHit { handle: e.handle, tolerance, paths, line_count, groups, points };
+        let hit = block.hits(p, aperture);
+        // Bound the entire FIFO, not each entry, including per-path allocations.
+        while blocks.len() >= 8
+            || blocks.iter().map(|b| b.paths.len()).sum::<usize>() + block.paths.len() > MAX_PATHS
+            || blocks.iter().map(|b| b.points).sum::<usize>() + points > MAX_POINTS
+        {
+            blocks.pop_front();
+        }
+        blocks.push_back(block);
+        hit
+    }
+}
+
 /// [`pick_with`] with its limits: up to `sorted_max` candidates are sorted, more are read topmost
 /// first, up to `budget` of them, before the rest are sorted.
 #[allow(clippy::too_many_arguments)]
@@ -773,15 +909,44 @@ pub(crate) fn pick_scanning(
     sorted_max: usize,
     budget: usize,
 ) -> Option<Handle> {
+    pick_probe(d, space, ix, frozen, p, aperture, (sorted_max, budget), None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_probe(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    p: Vec2,
+    aperture: f64,
+    (sorted_max, budget): (usize, usize),
+    hover: Option<&mut HoverProbe<'_>>,
+) -> Option<Handle> {
     let probe = Bounds2::new(p, p).expand(aperture);
     let query = probe.expand(aperture);
     // One viewport's boxes serve every candidate, from whichever of the readings below asks.
-    let view = std::cell::RefCell::new(ViewportBounds::new(frozen));
+    let state = std::cell::RefCell::new((ViewportBounds::new(frozen), hover));
     let hit = |e: &Entity, known: Option<Bounds2>| {
-        let view = &mut *view.borrow_mut();
-        selectable(d, e, frozen)
-            && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, aperture / 4.0, Some(aperture)) <= aperture
+        let (view, hover) = &mut *state.borrow_mut();
+        if !selectable(d, e, frozen) || (!is_infinite(e) && !touch_box_in(d, e, known, view).expand(aperture).intersects(&probe)) {
+            return false;
+        }
+        let matched = match (&e.kind, hover.as_deref_mut()) {
+            (EntityKind::Insert(_), Some(cache)) => cache.hits_block(d, e, view, p, aperture),
+            _ => entity_distance_in(d, e, view, p, aperture / 4.0, Some(aperture)) <= aperture,
+        };
+        let Some(hover) = hover else { return matched };
+        // Stop on a cache miss: a lower candidate must never replace a pending topmost one.
+        if hover.missed || !matched {
+            return hover.missed;
+        }
+        if hover.result.top.is_some() {
+            hover.result.overlap = true;
+            return true;
+        }
+        hover.result.top = Some(e.handle);
+        !hover.cycling
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -1538,6 +1703,53 @@ mod tests {
         };
         let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
         (d, h)
+    }
+
+    #[test]
+    fn hover_reuses_block_geometry_but_not_the_result_or_an_edited_drawing() {
+        let (d, h) = dashed_block(100.0, 1.0);
+        let mut s = crate::Session::empty();
+        s.open_drawing(d, "test", None);
+        let mut hover = HoverPicker::default();
+        let at = Vec2::new(4.0, 4.0);
+        let mut pick = |st: &crate::DocState, p, aperture| {
+            let query = |picker: &mut HoverPicker, cached| picker.probe(&st.doc, &st.edit_space(), st.viewport_frozen(), p, aperture, false, cached);
+            let result = query(&mut hover, false);
+            assert_eq!(query(&mut hover, true), result);
+            let std::task::Poll::Ready(result) = result else { panic!("sync") };
+            result.top
+        };
+        assert_eq!(pick(s.state().unwrap(), at, 0.1), Some(h));
+        assert_eq!(pick(s.state().unwrap(), Vec2::new(5.0, 4.0), 0.1), None);
+        assert_eq!(pick(s.state().unwrap(), Vec2::new(5.0, 4.0), 2.0), Some(h));
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.scale.y = 2.0;
+                }
+            })
+            .unwrap();
+        assert_eq!(pick(s.state().unwrap(), at, 2.0), Some(h));
+        assert_eq!(pick(s.state().unwrap(), Vec2::new(20.0, 20.0), 2.0), None);
+    }
+
+    #[test]
+    fn cached_rollover_preserves_draw_order_and_cycling_across_inserts() {
+        use std::{sync::Arc, task::Poll};
+        let (mut d, first) = dashed_block(100., 1.);
+        let kind = d.entity(first).unwrap().kind.clone();
+        let second = d.add(&Space::Model, Common::default(), kind).unwrap();
+        let d = Arc::new(d);
+        let mut hover = HoverPicker::default();
+        let mut check = |x, y, ap, cached| hover.probe(&d, &Space::Model, &[], Vec2::new(x, y), ap, true, cached);
+        assert_eq!(check(3., 3., 0.2, true), Poll::Pending);
+        assert_eq!(check(3., 3., 0.2, false), Poll::Ready(Rollover { top: Some(second), overlap: true }));
+        for (x, y) in [(0., 0.), (3., 3.), (90., 91.), (100.2, 100.), (99., 99.1)] {
+            let hits = pick_all(&d, &Space::Model, Vec2::new(x, y), 0.2);
+            assert_eq!(check(x, y, 0.2, true), Poll::Ready(Rollover { top: hits.first().copied(), overlap: hits.len() > 1 }));
+        }
+        assert_eq!(check(4., 4., 0.1, true), Poll::Pending);
     }
 
     /// Every mouse move over a block hit-tests what it draws. Two blocks with a fine pattern on

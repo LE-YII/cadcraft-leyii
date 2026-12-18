@@ -319,6 +319,26 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
     h.finish()
 }
 
+fn drawing_callback(c: &CanvasState, list: &DisplayList, xf: &Xf, callback: crate::gpu::CanvasCallback) -> egui::PaintCallback {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (c, list);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(target) = c.gpu
+        && c.pan_last.is_some()
+        && c.zoom_until.is_none()
+        && c.full_sheet.is_none()
+        && xf.twist == 0.
+        && list.sheet.is_some()
+        && list.images.is_empty()
+        && list.prims.len() >= 150_000
+        && list.bounds.width() * xf.scale < f64::from(xf.rect.width()) * 4.
+        && list.bounds.height() * xf.scale < f64::from(xf.rect.height()) * 4.
+    {
+        return egui_wgpu::Callback::new_paint_callback(xf.rect, crate::gpu::pan::Pan(callback, target));
+    }
+    egui_wgpu::Callback::new_paint_callback(xf.rect, callback)
+}
+
 /// Draw the display list through the GPU paint callback (uploading it when it changed), plus
 /// the infinite lines, which are clipped to the view on the CPU every frame.
 pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, lwdisplay: bool) {
@@ -341,20 +361,18 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
     }
     super::images::draw(p, xf, list);
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
-        crate::gpu::CanvasCallback {
-            key,
-            slot: c.mesh_slot.clone(),
-            offset: [(c.mesh_origin.x - xf.center.x) as f32, (c.mesh_origin.y - xf.center.y) as f32],
-            scale: xf.scale as f32,
-            center: [center.x, center.y],
-            layer: crate::gpu::LAYER_DRAWING,
-            xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
-            dash: 0.0,
-            stencil: crate::gpu::Stencil::Off,
-        },
-    ));
+    let callback = crate::gpu::CanvasCallback {
+        key,
+        slot: c.mesh_slot.clone(),
+        offset: [(c.mesh_origin.x - xf.center.x) as f32, (c.mesh_origin.y - xf.center.y) as f32],
+        scale: xf.scale as f32,
+        center: [center.x, center.y],
+        layer: if c.full_sheet.is_some() { crate::gpu::LAYER_DETAIL } else { crate::gpu::LAYER_DRAWING },
+        xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
+        dash: 0.0,
+        stencil: crate::gpu::Stencil::Off,
+    };
+    p.add(drawing_callback(c, list, xf, callback));
     let mut shapes = Vec::new();
     for prim in c.infinite.iter().filter_map(|i| list.prims.get(*i)) {
         let pts = list.points(prim);

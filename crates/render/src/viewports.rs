@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use super::display::{DImage, DPrim, DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,7 +17,7 @@ pub(crate) const MAX_VIEWPORTS: usize = 256;
 /// Viewport id 1 is the paper-space view itself and is not drawn. A clipped viewport shows
 /// model space through its clip boundary's outline (the boundary entity draws itself, so the
 /// rectangle is not drawn); a viewport turned off shows only its border.
-pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport) {
+pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport, boxes: &[OnceLock<Bounds2>]) {
     if !viewport_shown(d, e, vp) {
         return;
     }
@@ -29,10 +31,10 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
     }
     let unit_mm = paper::unit_mm_of(d, e.handle);
     match &poly {
-        Some(p) => contents(b, d, vp, p.bounds(), &Clip::Poly(p), unit_mm),
+        Some(p) => contents(b, d, vp, p.bounds(), &Clip::Poly(p), unit_mm, boxes),
         None => {
             if let Some(rect) = viewport_rect(vp) {
-                contents(b, d, vp, rect, &Clip::Rect(rect), unit_mm);
+                contents(b, d, vp, rect, &Clip::Rect(rect), unit_mm, boxes);
             }
         }
     }
@@ -89,15 +91,20 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         loops: &loops,
         fade: fade.as_ref(),
     };
-    contents(&mut b, d, vp, area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
+    contents(&mut b, d, vp, area, &Clip::Rect(area), paper::unit_mm_of(d, handle), &[]);
     b.list
 }
 
 /// Model space seen through `vp`, in paper units, appended to `b`'s list clipped to `clip`;
 /// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
 /// blocks: those that cannot reach it are not built (#1719).
-fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
-    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
+fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64, boxes: &[OnceLock<Bounds2>]) {
+    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on || b.opts.cancelled() {
+        return;
+    }
+    // A detail pass always retains the full sheet as a fallback. Only skip
+    // disjoint clips, never cut a line, hatch or glyph at the camera boundary.
+    if b.opts.local_layout && b.opts.on_screen && !b.plotting && b.opts.view.is_some_and(|w| !w.is_empty() && !w.intersects(&area)) {
         return;
     }
     // A spent build draws nothing more: once its list says so, the model is not scanned (and its
@@ -164,9 +171,15 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
             let (opts, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
                 (b.opts, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            // Leave CPU time for input and presentation during background regeneration.
+            // Group work, not geometry: preserve each chunk's cache and drawing order.
+            let chunks = ents.len().div_ceil(PARALLEL_CHUNK);
+            let min_group = if opts.on_screen && opts.cancel.is_some() { (chunks / 8).max(1) } else { 1 };
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
-                .map(|chunk| {
+                .with_min_len(min_group)
+                .enumerate()
+                .map(|(index, chunk)| {
                     let mut part = Builder {
                         list: DisplayList::default(),
                         opts,
@@ -187,19 +200,26 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
-                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
-                        entity(&mut part, &c, me);
+                    for (i, me) in chunk.iter().take_while(|_| !opts.cancelled()).enumerate() {
+                        if seen(&cull, me, &win, boxes.get(index * PARALLEL_CHUNK + i)) {
+                            entity(&mut part, &c, me);
+                        }
                     }
                     part.list
                 })
                 .collect();
+            if opts.cancelled() {
+                return;
+            }
             sub.join(parts);
         }
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
-        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
-            entity(&mut sub, &c, me);
+        for (i, me) in d.model.iter().take_while(|_| !b.opts.cancelled()).enumerate() {
+            if seen(&cull, me, &win, boxes.get(i)) {
+                entity(&mut sub, &c, me);
+            }
         }
     }
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there
@@ -237,14 +257,17 @@ fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_
 /// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
 /// a viewport, always a ray or construction line, otherwise when its box reaches the window or
 /// isn't known.
-fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
+fn seen(cull: &Cull, me: &Entity, win: &Bounds2, cached: Option<&OnceLock<Bounds2>>) -> bool {
     if matches!(me.kind, EntityKind::Viewport(_)) {
         return false;
     }
     if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
         return true;
     }
-    let eb = cull.bounds(me, 0);
+    // Only the top-level model box is shared. Each viewport still applies its own
+    // window, transforms, clipping, frozen layers and block-content culling.
+    let measure = || cull.bounds(me, 0);
+    let eb = cached.map_or_else(measure, |slot| *slot.get_or_init(measure));
     eb.is_empty() || eb.intersects(win)
 }
 
@@ -368,6 +391,17 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
 fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits) -> bool {
     let pts = src.points(p);
     let cap = limits.left(dst);
+    // A convex rectangular clip leaves an interior path intact. Append it directly:
+    // otherwise every short line allocates both a path and a list of pieces. Keep
+    // partial/budget-limited clipping and incomplete triangles on their usual paths.
+    if let Clip::Rect(rect) = clip
+        && cap.pieces > 0
+        && pts.len() <= cap.points
+        && (p.kind == Kind::Polyline || (matches!(p.kind, Kind::Tris | Kind::Mask) && pts.len().is_multiple_of(3)))
+        && pts.iter().all(|q| rect.contains(*q))
+    {
+        return push_raw(dst, p, p.kind, pts, limits);
+    }
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
         cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
     };

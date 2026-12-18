@@ -20,6 +20,16 @@ fn viewports(s: &Session, layout: &str) -> Vec<(Handle, Viewport)> {
 }
 
 #[test]
+fn new_layout_respects_viewport_preference_and_explicit_windows() {
+    let mut s = session_with_model();
+    s.execute("options", &json!({"LAYOUTCREATEVIEWPORT":0})).unwrap();
+    assert!(s.execute("layout.new", &json!({})).unwrap()["viewport"].is_null());
+    for params in [json!({"viewport": true}), json!({"window": [[0,0],[10,10]]})] {
+        assert!(s.execute("layout.new", &params).unwrap()["viewport"].is_string());
+    }
+}
+
+#[test]
 fn new_layout_gets_viewport_zoomed_to_extents() {
     let mut s = session_with_model();
     let r = s.execute("layout.new", &json!({})).unwrap();

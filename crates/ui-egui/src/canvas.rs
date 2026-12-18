@@ -118,8 +118,15 @@ pub struct CanvasState {
     /// A rebuild for a new view running on a worker thread (see [`rebuild`]); `list` is drawn
     /// meanwhile.
     job: Option<rebuild::Job>,
-    /// Bumped whenever `list` is rebuilt (identifies it for [`PrimIndex`]).
+    /// A large drawing is already resident: transform it immediately, then refine once
+    /// after wheel/pinch input stops rather than starting a worker for every notch.
+    zoom_until: Option<f64>,
+    refine_pending: bool,
+    /// Bumped whenever `list` is rebuilt (identifies it for GPU mesh caches).
     list_gen: u64,
+    next_gen: u64,
+    /// The complete drawing while a local layout detail pass is installed.
+    full_sheet: Option<Box<list::FullSheet>>,
     prim_index: PrimIndex,
     /// Set when the app runs on wgpu: entities are drawn by [`crate::gpu`]; otherwise on the CPU.
     pub gpu: Option<crate::gpu::GpuTarget>,
@@ -159,6 +166,7 @@ pub struct CanvasState {
     pub rect: Option<Rect>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
+    hover_picker: pick::Hover,
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
@@ -190,10 +198,6 @@ pub struct CanvasState {
     pub zoom_pending: bool,
     pub build_ms: f64,
     pub draw_ms: f64,
-    hover_at: Option<Pos2>,
-    /// The layers frozen in the active viewport when the object and the cycling badge under the
-    /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
-    hover_frozen: Vec<String>,
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -211,9 +215,8 @@ pub struct CanvasState {
     pub snap_cycle: Option<SnapCycle>,
     /// The selection cycling list a click over overlapping objects opened (SELECTIONCYCLING 2).
     cycle: Option<CycleList>,
-    /// Selection cycling's badge shows beside the cursor, and where it was last worked out.
+    /// Selection cycling's badge shows beside the cursor.
     cycle_badge: bool,
-    cycle_badge_at: Option<Pos2>,
     /// Shift+Space stepping the highlight through the objects under the cursor (selection
     /// cycling's temporary override): where it started, the objects, which one is highlighted.
     hover_cycle: Option<(Pos2, Vec<Handle>, usize)>,
@@ -230,6 +233,10 @@ pub struct CanvasState {
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 
 impl CanvasState {
+    fn large_list(&self) -> bool {
+        self.full_sheet.is_some() || self.list.as_ref().is_some_and(|l| l.prims.len().saturating_add(self.vp.list.prims.len()) >= 50_000)
+    }
+
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
     /// (see [`VpContent`]): where they are on paper at the viewport's current view, and how many
     /// times they have been built.
@@ -248,10 +255,9 @@ impl CanvasState {
         self.cycle.as_ref().map(|c| c.rows.iter().copied().zip(c.items.iter().map(|(h, _, _)| *h)).collect()).unwrap_or_default()
     }
 
-    /// Whether a rebuild for the current view is still running in the background (the canvas
-    /// shows the previous list until it lands).
+    /// Whether a requested refinement of the current view is pending or running.
     pub fn building(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.refine_pending
     }
 
     /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active
@@ -270,7 +276,8 @@ impl CanvasState {
 
     /// Put a finished background build in place, with its GPU vertex data when it has some.
     fn install(&mut self, key: ListKey, window: Option<Bounds2>, built: rebuild::Built) {
-        self.list_gen = self.list_gen.wrapping_add(1);
+        self.next_gen = self.next_gen.wrapping_add(1);
+        self.list_gen = self.next_gen;
         if let Some(m) = built.mesh {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
@@ -280,6 +287,7 @@ impl CanvasState {
             self.mesh_ms = m.ms;
             self.infinite = m.infinite;
         }
+        self.prim_index = built.prim_index;
         self.list = Some(built.list);
         self.key = key;
         self.window = window;
@@ -381,6 +389,16 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
+    let opts = ui.ctx().options(|o| o.input_options);
+    let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
+    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    // An unlocked viewport writes its view into the drawing. Release the hover cache's
+    // weak key before Arc::make_mut, or navigation alone can invalidate both meshes.
+    if (p.middle_down || (inside && (wheel != 0.0 || (pinch - 1.0).abs() > 1e-4 || (app.canvas.scroll_pans && p.scroll != egui::Vec2::ZERO))))
+        && app.session.state().is_ok_and(|st| st.mspace.is_some())
+    {
+        app.canvas.hover_picker.clear_cache();
+    }
     if inside
         && app.canvas.scroll_pans
         && p.scroll != egui::Vec2::ZERO
@@ -393,18 +411,16 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
             twist: view.twist,
         });
     }
-    let opts = ui.ctx().options(|o| o.input_options);
-    let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
     if inside
         && !app.canvas.scroll_pans
         && wheel != 0.0
         && let Some(at) = p.hover_pos
     {
-        let factor = app.session.wheel_zoom_factor(f64::from(wheel));
+        let delta = if app.options.reverse_wheel { -wheel } else { wheel };
+        let factor = app.session.wheel_zoom_factor(f64::from(delta));
         let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
     }
-    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
         && (pinch - 1.0).abs() > 1e-4
         && let Some(at) = p.hover_pos
@@ -600,7 +616,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         } else if let Some(h) = *hover
             && !sel.contains(&h)
         {
-            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), hover_color, hover_look);
+            draw_highlight(painter, &xf, list, &prim_index.prims(&[h]), hover_color, hover_look);
         }
         if let Some(look) = selection_look {
             if !sel.is_empty() {
@@ -609,21 +625,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             if gpu.is_some() && !sel.is_empty() {
                 let list_id = *list_gen;
                 let hl = (hl_key, &*hl_slot, hl_origin, &mut *hl_infinite);
-                draw_highlight_gpu(
-                    painter,
-                    &xf,
-                    list,
-                    list_id,
-                    || prim_index.prims(list_id, list, sel),
-                    sel,
-                    t.selection,
-                    look,
-                    hl,
-                    crate::gpu::Stencil::Off,
-                );
+                draw_highlight_gpu(painter, &xf, list, list_id, || prim_index.prims(sel), sel, t.selection, look, hl, crate::gpu::Stencil::Off);
                 draw_highlight(painter, &xf, list, hl_infinite, t.selection, look);
             } else {
-                draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, sel), t.selection, look);
+                draw_highlight(painter, &xf, list, &prim_index.prims(sel), t.selection, look);
             }
         }
     }
@@ -646,7 +651,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if app.canvas.cursor.is_some() {
         draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
     }
-    if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
+    if app.options.show_snap_marker
+        && let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor)
+    {
         draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
     }
     draw_tiles(app, ui, tiles);
@@ -663,7 +670,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if app.ui.show_viewcube && sheet.is_none() {
         draw_viewcube(app, ui, rect);
     }
-    viewport_label(painter, rect);
+    if app.options.show_viewport_label {
+        viewport_label(painter, rect);
+    }
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -685,6 +694,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             let ink = paper_rect.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(hp) { t.paper } else { surround }));
             let picking = app.session.picking_objects() && app.session.pending_window.is_none();
             draw_crosshair(app, painter, rect, hp, picking, ink);
+            if app.options.show_snap_aperture && app.session.current_prompt().as_ref().is_some_and(cadcraft_engine::pointmod::accepts) {
+                let radius = app.session.settings.aperture as f32;
+                let aperture = Rect::from_center_size(hp, egui::Vec2::splat(2.0 * radius));
+                painter.extend(dashed_rect(painter.clip_rect(), aperture, Stroke::new(1.0, ink), 2.0, 2.0));
+            }
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
@@ -813,6 +827,9 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             return None;
         }
     }
+    if !app.options.double_click_edit {
+        return Some(false);
+    }
     // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked.
     if inside
         && double
@@ -860,28 +877,25 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
     let selecting = app.session.previews_selection();
-    // What the cursor is over also depends on the layers frozen in the active viewport, and those
-    // can change while the pointer rests (VPLAYER, undo, another viewport made the active one).
-    let refrozen = match app.session.state() {
-        Ok(st) if st.viewport_frozen() != app.canvas.hover_frozen.as_slice() => {
-            app.canvas.hover_frozen = st.viewport_frozen().to_vec();
-            true
+    app.canvas.hover = None;
+    app.canvas.cycle_badge = false;
+    let settings = &app.session.settings;
+    let cycling = settings.selection_cycling && settings.selection_cycling_display >= 1 && app.session.click_picks();
+    if inside
+        && (selecting || cycling)
+        && app.session.pending_window.is_none()
+        && let (Some(w), Ok(st)) = (raw_world, app.session.state())
+    {
+        let large = app.canvas.large_list();
+        let ap = settings.pickbox.max(1.0) * 1.5 / scale;
+        if let Some(result) = app.canvas.hover_picker.at(ui.ctx(), st, w, ap, cycling, large) {
+            app.canvas.cycle_badge = result.overlap;
+            if selecting {
+                app.canvas.hover = result
+                    .top
+                    .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, settings.previewfilter)));
+            }
         }
-        _ => false,
-    };
-    if inside && selecting && app.session.pending_window.is_none() {
-        if (hover_pos != app.canvas.hover_at || refrozen)
-            && let (Some(w), Ok(st)) = (raw_world, app.session.state())
-        {
-            let filter = app.session.settings.previewfilter;
-            let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
-                .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
-            app.canvas.hover_at = hover_pos;
-        }
-    } else {
-        app.canvas.hover = None;
-        app.canvas.hover_at = None;
     }
     // An Esc while a shortcut is being recorded is the recorder's.
     if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
@@ -891,16 +905,8 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // The open selection cycling list highlights the object of the row under the pointer.
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
-        app.canvas.hover_at = None;
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
-    if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
-        app.canvas.cycle_badge = raw_world.is_some_and(|w| app.session.cycling_badge(w));
-        app.canvas.cycle_badge_at = hover_pos;
-    } else if !inside {
-        app.canvas.cycle_badge = false;
-        app.canvas.cycle_badge_at = None;
-    }
 }
 
 /// A press on a selected body can turn into one MOVE. A click stays a regular selection click.
@@ -1152,6 +1158,21 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
     let xf = Xf { rect, center: view.center, scale, twist: view.twist };
     app.canvas.xf = Some(xf);
+    // Detect actual navigation, including raw wheel events (not egui's scroll tail).
+    // Do not defer edits, clicks, or the first build of a drawing.
+    let zoomed = navigation.xf.scale != xf.scale;
+    let large = app.canvas.large_list();
+    let now = ui.input(|i| i.time);
+    if large && zoomed && now.is_finite() {
+        app.canvas.zoom_until = Some(now + 0.065);
+    }
+    if let Some(until) = app.canvas.zoom_until {
+        if !large || !now.is_finite() || now >= until || pressed_primary || pressed_secondary {
+            app.canvas.zoom_until = None;
+        } else {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - now).min(0.065)));
+        }
+    }
     // The paper (display) transform; equal to `xf` except inside an MSPACE viewport.
     let (xf_paper, active_vp) = match app.session.state() {
         Ok(st) => {
@@ -1283,7 +1304,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::context_menu::show(app, &resp);
     }
 
-    update_hover(app, ui, inside, hover_pos, raw_world, scale);
+    // A view drag cannot pick. Don't expand a complex block or collect cycling candidates
+    // under the moving crosshair. After navigation, re-test at the new world position.
+    let navigating = app.canvas.zoom_until.is_some()
+        || app.canvas.pan_last.is_some()
+        || (app.canvas.scroll_pans && pointer.scroll != egui::Vec2::ZERO)
+        || app.session.realtime_pan_active()
+        || app.session.realtime_zoom_active();
+    update_hover(app, ui, inside && !navigating, hover_pos, raw_world, scale);
 
     paint_canvas(CanvasPaint {
         app,
@@ -1466,7 +1494,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     }));
     ensure_list(app, &xf_paper, &views, ui.ctx());
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
-    let surround = Color32::from_rgb(0x50, 0x57, 0x63);
+    let surround = app.options.surround();
     let (bg, paper_rect) = match sheet {
         Some(sh) => {
             // Paper space: grey surround, the sheet with a shadow, the printable area dashed.
@@ -1474,14 +1502,21 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             let a = xf_paper.to_screen(Vec2::new(0.0, sh.size.y));
             let b = xf_paper.to_screen(Vec2::new(sh.size.x, 0.0));
             let paper = Rect::from_two_pos(a, b);
-            painter.rect_filled(paper.translate(vec2(5.0, 5.0)), 0.0, Color32::from_black_alpha(110));
-            painter.rect_filled(paper, 0.0, t.paper);
-            let pa = Rect::from_two_pos(
-                xf_paper.to_screen(Vec2::new(sh.printable.min.x, sh.printable.max.y)),
-                xf_paper.to_screen(Vec2::new(sh.printable.max.x, sh.printable.min.y)),
-            );
-            painter.extend(dashed_rect(painter.clip_rect(), pa, Stroke::new(1.0, Color32::from_gray(150)), 4.0, 4.0));
-            (Rgb(t.paper.r(), t.paper.g(), t.paper.b()), Some(paper))
+            if app.options.show_paper_background {
+                if app.options.show_paper_shadow {
+                    painter.rect_filled(paper.translate(vec2(5.0, 5.0)), 0.0, Color32::from_black_alpha(110));
+                }
+                painter.rect_filled(paper, 0.0, t.paper);
+            }
+            if app.options.show_printable_area {
+                let pa = Rect::from_two_pos(
+                    xf_paper.to_screen(Vec2::new(sh.printable.min.x, sh.printable.max.y)),
+                    xf_paper.to_screen(Vec2::new(sh.printable.max.x, sh.printable.min.y)),
+                );
+                painter.extend(dashed_rect(painter.clip_rect(), pa, Stroke::new(1.0, Color32::from_gray(150)), 4.0, 4.0));
+            }
+            let bg = app.options.sheet_color(t.paper);
+            (Rgb(bg.r(), bg.g(), bg.b()), Some(if app.options.show_paper_background { paper } else { Rect::NOTHING }))
         }
         None => {
             blockedit::wash(app, painter, rect);
@@ -1551,7 +1586,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&[], 0), bg, app.session.settings.transparency_display);
         } else if let Some(list) = &app.canvas.list {
             let moved = Xf { center: xf.center - delta, ..xf };
-            let prims = app.canvas.prim_index.prims(app.canvas.list_gen, list, &d.handles);
+            let prims = app.canvas.prim_index.prims(&d.handles);
             draw_highlight(painter, &moved, list, &prims, t.selection, Look { width: 1., dashed: false });
         }
     }
@@ -1623,7 +1658,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                     );
                     draw_highlight(&painter.with_clip_rect(clip.intersect(rect)), &xf, list, &(0..list.prims.len()).collect::<Vec<_>>(), fade, look);
                 } else if let Some(list) = &app.canvas.list {
-                    let prims = app.canvas.prim_index.prims(app.canvas.list_gen, list, &pending);
+                    let prims = app.canvas.prim_index.prims(&pending);
                     draw_highlight(painter, &xf, list, &prims, fade, look);
                 }
             }

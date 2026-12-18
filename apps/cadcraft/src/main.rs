@@ -786,6 +786,10 @@ fn main() -> eframe::Result {
                 eprintln!("CADCraft workspace: {error}");
                 app.set_status(error);
             }
+            #[cfg(windows)]
+            {
+                app.session.protect_drawings = true;
+            }
             app.system_languages = vars.locale.map(|s| vec![s]).unwrap_or_else(|| sys_locale::get_locales().collect());
             // The user profile (Options): drafting settings, selection sizes, drawing-area colours.
             if let Some(profile) = cc.storage.and_then(|s| s.get_string(cadcraft_ui_egui::options::PROFILE_KEY)) {

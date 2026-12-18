@@ -505,6 +505,31 @@ pub struct ReadFile {
     name: String,
     path: Option<String>,
     disk: Option<crate::disk_stamp::DiskStamp>,
+    access: crate::drawlock::Access,
+}
+
+/// Desktop background open: ask before decoding a busy drawing, and keep the
+/// reservation with the result until the UI installs it or cancels the job.
+#[cfg(windows)]
+pub fn read_desktop(
+    path: &std::path::Path,
+    control: &ReadControl,
+    read_only: bool,
+) -> std::result::Result<std::result::Result<ReadFile, String>, crate::drawlock::Conflict> {
+    use crate::drawlock::Access;
+    let access = if read_only {
+        Access::ReadOnly
+    } else if is_drawing_file(path) {
+        Access::for_open(path)?
+    } else {
+        Access::Unmanaged
+    };
+    Ok(read_file_with(path, control).map(|mut f| {
+        if f.path.is_some() {
+            f.access = access;
+        }
+        f
+    }))
 }
 
 /// Read and decode `path` (the slow half of `OPEN {path}`). Needs no session; runs anywhere.
@@ -553,8 +578,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 
 /// Add a [`read_file`] result to the session as the active drawing: the fast half of OPEN.
 pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
-    let ReadFile { drawing, binary_dxf, name, path, disk } = f;
-    let i = add_read(s, drawing, binary_dxf, &name, path, disk);
+    let i = add_read(s, f);
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
     Ok(opened(s, i, true))
@@ -606,23 +630,26 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         }
     }
     let disk = path.as_ref().map(|_| crate::disk_stamp::DiskStamp::of(bytes));
-    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path, disk })
+    Ok(ReadFile { drawing, binary_dxf: craft_dxf::is_binary(bytes), name: name.to_string(), path, disk, access: Default::default() })
 }
 
-fn add_read(
-    s: &mut Session,
-    drawing: Drawing,
-    binary_dxf: bool,
-    name: &str,
-    path: Option<String>,
-    disk: Option<crate::disk_stamp::DiskStamp>,
-) -> usize {
+fn add_read(s: &mut Session, f: ReadFile) -> usize {
+    let ReadFile { drawing, binary_dxf, name, path, disk, access } = f;
+    // Synchronous OPEN (scripts/control) never asks a question.
+    #[cfg(windows)]
+    let access = match &path {
+        Some(p) if s.protect_drawings && matches!(access, crate::drawlock::Access::Unmanaged) => {
+            crate::drawlock::Access::for_open(std::path::Path::new(p)).unwrap_or(crate::drawlock::Access::ReadOnly)
+        }
+        _ => access,
+    };
     let notes = drawing.read_notes.clone();
-    let i = s.open_drawing(drawing, &file_name(name), path);
+    let i = s.open_drawing(drawing, &file_name(&name), path);
     if let Some(st) = s.docs.get_mut(i) {
         // QSAVE keeps a binary DXF binary.
         st.binary_dxf = binary_dxf;
         st.disk = disk;
+        st.access = access;
     }
     for note in notes {
         s.echo(note);
@@ -631,14 +658,16 @@ fn add_read(
 }
 
 pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option<String>) -> Result<usize> {
-    let ReadFile { drawing, binary_dxf, name, path, disk } = read_bytes(bytes, name, path)?;
-    Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
+    Ok(add_read(s, read_bytes(bytes, name, path)?))
 }
 
 /// OPEN's reply: the drawing's index and what reading it left out.
 fn opened(s: &Session, i: usize, entities: bool) -> Value {
     let d = s.docs.get(i).map(|st| &st.doc);
-    let warnings = d.map(|d| d.read_notes.clone()).unwrap_or_default();
+    let mut warnings = d.map(|d| d.read_notes.clone()).unwrap_or_default();
+    if s.docs.get(i).is_some_and(|st| st.read_only()) {
+        warnings.push("Opened read-only; use SAVEAS to keep changes.".to_string());
+    }
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
     let saved_view = d.is_some_and(|d| crate::view::saved_view(d).is_some());
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
@@ -820,6 +849,20 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
+    #[cfg(windows)]
+    let protected = is_drawing_file(path) && (s.protect_drawings || !matches!(s.state()?.access, crate::drawlock::Access::Unmanaged));
+    #[cfg(windows)]
+    let own = if protected {
+        crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+        let st = s.state()?;
+        let own = st.path.as_deref().is_some_and(|p| same_file(p, path));
+        if own && st.read_only() {
+            return Err(bad(cmd, "Drawing is read-only; use SAVEAS with a different file name."));
+        }
+        own
+    } else {
+        false
+    };
     check_disk(s, cmd, path, overwrite)?;
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
@@ -830,6 +873,30 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
+    #[cfg(windows)]
+    let n = if protected {
+        use crate::drawlock::Access;
+        let mut lease = if own && s.state()?.access.writable() {
+            std::mem::replace(&mut s.state_mut()?.access, Access::ReadOnly)
+        } else {
+            match Access::acquire(std::path::Path::new(path)) {
+                Ok(access) => access,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Access::Unmanaged,
+                Err(e) => return Err(bad(cmd, format!("{path}: {e}"))),
+            }
+        };
+        let result = commit_save(s, path, &bytes, |p, b| store(p, b, Some(&mut lease)));
+        if own || result.is_ok() {
+            s.state_mut()?.access = lease;
+            if s.state()?.read_only() {
+                s.echo("Could not renew the drawing lock. This tab is now read-only; use SAVEAS.");
+            }
+        }
+        result?
+    } else {
+        commit_save(s, path, &bytes, |p, b| store(p, b, None))?
+    };
+    #[cfg(not(windows))]
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -851,7 +918,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
 /// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
-fn store(path: &str, bytes: &[u8]) -> Result<()> {
+fn store(path: &str, bytes: &[u8], #[cfg(windows)] lease: Option<&mut crate::drawlock::Access>) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
@@ -862,6 +929,11 @@ fn store(path: &str, bytes: &[u8]) -> Result<()> {
         }
         // Exclusively create a fresh temporary file and rename it over `path`, so a planted
         // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
+        #[cfg(windows)]
+        if let Some(lease) = lease {
+            return crate::atomic_write::write_making_folders_with(std::path::Path::new(path), bytes, |tmp, dest| lease.replace(tmp, dest))
+                .map_err(|e| bad("save", format!("{path}: {e}")));
+        }
         crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]

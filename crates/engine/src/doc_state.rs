@@ -51,6 +51,7 @@ pub struct DocState {
     /// What the drawing's file held when it was read or last saved here: a save over it checks
     /// that nobody else wrote it in between ([`crate::disk_stamp`]).
     pub disk: Option<crate::disk_stamp::DiskStamp>,
+    pub(crate) access: crate::drawlock::Access,
     /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
     pub ucs_tilted_noted: bool,
     /// What the last erase removed, for OOPS.
@@ -73,6 +74,10 @@ pub struct DocState {
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocState {
+    pub fn read_only(&self) -> bool {
+        matches!(self.access, crate::drawlock::Access::ReadOnly)
+    }
+
     pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
         // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
         // of its own: new handles in one don't move the other's.
@@ -99,6 +104,7 @@ impl DocState {
             binary_dxf: false,
             block_edit: None,
             disk: None,
+            access: Default::default(),
             ucs_tilted_noted: false,
             erased: Default::default(),
             fonts_noted: String::new(),

@@ -45,7 +45,9 @@ pub(super) struct MeshRequest {
 
 /// A finished build.
 pub(super) struct Built {
+    pub local_layout: bool,
     pub list: DisplayList,
+    pub prim_index: super::PrimIndex,
     pub build_ms: f64,
     pub mesh: Option<BuiltMesh>,
 }
@@ -113,6 +115,8 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
     if cancelled(&req.opts) {
         return None;
     }
+    // Install the index with its list. Sorting on the first hover after each zoom stalls input.
+    let prim_index = super::PrimIndex::build(&list);
     let build_ms = crate::now_ms() - t0;
     let mesh = match req.mesh {
         None => None,
@@ -132,7 +136,7 @@ fn run_until(req: Request, mut cancelled: impl FnMut(&Options) -> bool) -> Optio
             Some(BuiltMesh { data, origin, bg, lwdisplay: m.lwdisplay, infinite, ms: crate::now_ms() - t1 })
         }
     };
-    Some(Built { list, build_ms, mesh })
+    Some(Built { local_layout: req.opts.local_layout, list, prim_index, build_ms, mesh })
 }
 
 /// Start building `req` on a worker thread for `key` / `window`; the worker asks `ctx` for a
@@ -210,6 +214,8 @@ mod tests {
         };
         assert_eq!(built.list.prims.len(), sync.prims.len());
         assert_eq!(built.list.verts, sync.verts);
+        let handles: Vec<_> = sync.prims.iter().map(|p| p.handle).collect();
+        assert_eq!(built.prim_index.prims(&handles), (0..sync.prims.len()).collect::<Vec<_>>());
         let Some(mesh) = built.mesh else { panic!("no mesh") };
         assert_eq!(mesh.bg, Rgb(0, 0, 0));
         assert!(mesh.data.line_vertices() >= 2);

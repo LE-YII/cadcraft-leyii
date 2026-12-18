@@ -116,7 +116,13 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     let copy = bool_or(p, "copy", false);
     let i = s.open_drawing_unsaid(d, &title, if copy { None } else { path });
     let px = s.viewport_px;
+    #[cfg(windows)]
+    let protect = s.protect_drawings;
     let st = s.state_mut()?;
+    #[cfg(windows)]
+    if protect && let Some(file) = &st.path {
+        st.access = crate::drawlock::Access::for_open(std::path::Path::new(file)).unwrap_or(crate::drawlock::Access::ReadOnly);
+    }
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
     // OPEN fitted the drawing as read, junk included (a zero-length line far away keeps its
     // point in the extents). Too large then, but not after the repair: fit it again (#3812).

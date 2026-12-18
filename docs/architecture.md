@@ -56,8 +56,16 @@ channel and MCP all reach the same commands. JSON calls never open dialogs.
 
 ## Rendering
 
-`render::build` turns a space into a display list once per change; the UI uploads it to wgpu in
-batches (`gpu.rs`). Tessellation tolerance follows the view. The R-tree (`spatial.rs`) is patched
+`render::build` turns a space into a display list. A multi-viewport screen build shares
+model-space entity bounds within that build, but clips and styles each viewport separately.
+`render::mesh` packs the vertex streams and indexes consecutive groups in draw order. The
+UI (`gpu.rs`) uploads the buffers once and submits visible ranges when panning and zooming;
+rotations and transformed previews use the full buffers. During middle-button drags of dense
+layout overviews the native renderer can translate a bounded, device-resolution texture by
+whole pixels. Release restores direct vector rendering. Deep zoom keeps the complete sheet
+resident while a separate screen-only detail pass omits off-screen viewport contents.
+Leaving its padded window immediately restores the complete sheet and its picking index.
+Tessellation tolerance follows the view. The R-tree (`spatial.rs`) is patched
 per changed store chunk after an edit, so picking stays near 0.001 ms at 200k entities. PNG, PDF,
 SVG and plot preview reuse the same display list through the CPU rasteriser or vector writers.
 
@@ -79,6 +87,14 @@ necessarily R2000. DWG defaults to at least 2004 to retain true colours, transpa
 styles and gradients; an explicit save version can still request 2000. CADCraft-only data
 (constraints, associativity details, table flags) travels in xdata under our own application
 name. Detail and gaps: [file-format-parity.md](file-format-parity.md).
+
+The Windows desktop reserves writable drawings using Windows file sharing. A sharing
+conflict or denied write access offers a read-only tab; QSAVE in the UI requests a copy,
+and the engine refuses an overwrite of the original even with `overwrite: true`. The
+reservation is released for atomic rename and reacquired afterwards, including on failure.
+The existing disk-change check remains independent. CADCraft heartbeats and DWL/DWL2
+information are owner hints, not authority to write. Headless sessions do not reserve
+inputs by default.
 
 ## Agent control
 

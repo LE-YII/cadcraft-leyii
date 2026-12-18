@@ -163,7 +163,10 @@ impl Session {
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 self.point_z = p.z;
+                // An explicit coordinate is a measurement, not a drag on the canvas.
+                let drag_ratio = self.scale_drag_ratio.take();
                 let r = self.input(Input::Point(p.xy()));
+                self.scale_drag_ratio = drag_ratio;
                 self.point_z = 0.0;
                 return r;
             }

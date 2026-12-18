@@ -1,6 +1,8 @@
 //! Cursor command entry shares the command bar's keyboard handling and completion order.
 use super::{CadApp, Pos2, Rect, Sense, Stroke, Tokens, pos2, suggestions_in, vec2};
 
+const SUGGESTION_WIDTH: f32 = 208.;
+
 pub(super) fn at_cursor(app: &CadApp) -> bool {
     let s = &app.session.settings;
     s.dynmode
@@ -46,7 +48,7 @@ pub(crate) fn show(app: &mut CadApp, ui: &mut egui::Ui, bounds: Rect, hover: Opt
     app.cmd.cursor_anchor = Some(at);
     let rows = suggestions_in(&app.session, &app.cmd.buffer);
     let row_h = 23.;
-    let width = if rows.is_empty() { 176.0_f32 } else { 310.0_f32 };
+    let width = if rows.is_empty() { 176. } else { SUGGESTION_WIDTH };
     // If neither side is wide enough, keep the list above or below the crosshair.
     // Scroll its visible slice with the keyboard selection in short drawing areas.
     let width = width.min(bounds.width());
@@ -82,17 +84,25 @@ pub(crate) fn show(app: &mut CadApp, ui: &mut egui::Ui, bounds: Rect, hover: Opt
             .find(|(_, id, _)| id.eq_ignore_ascii_case(&s.id))
             .map_or(crate::icons::Icon::Gear, |item| item.0);
         crate::icons::paint(&p, Rect::from_center_size(pos2(row.left() + 14., row.center().y), vec2(17., 17.)), icon, false);
-        let name = p.text(pos2(row.left() + 29., row.center().y), egui::Align2::LEFT_CENTER, &s.display, crate::theme::body(), t.text);
-        if name.right() < row.right() - 10. {
-            let label = Rect::from_min_max(pos2(name.right() + 6., row.top()), row.max);
-            p.with_clip_rect(label.intersect(p.clip_rect())).text(
-                pos2(row.right() - 7., row.center().y),
-                egui::Align2::RIGHT_CENTER,
-                crate::i18n::t(s.label),
-                crate::theme::small(),
-                t.text_dim,
-            );
+        // Keep the command readable first. Elide long translations at the end, not the beginning.
+        let text = |value: &str, font, color, width: f32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(value.to_owned(), font, color);
+            job.wrap.max_width = width.max(0.);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            p.layout_job(job)
+        };
+        let left = row.left() + 29.;
+        let right = row.right() - 7.;
+        let name = text(&s.display, crate::theme::body(), t.text, right - left);
+        let room = right - left - name.size().x - 8.;
+        p.galley(pos2(left, row.center().y - name.size().y / 2.), name, t.text);
+        let label = crate::i18n::t(s.label);
+        if room >= 24. {
+            let hint = text(label, crate::theme::small(), t.text_dim, room);
+            p.galley(pos2(right - hint.size().x, row.center().y - hint.size().y / 2.), hint, t.text_dim);
         }
+        let resp = resp.on_hover_text(format!("{} — {label}", s.display));
         if resp.clicked() {
             app.cmd.suggestion = Some((app.cmd.buffer.clone(), i));
             super::submit(app);
@@ -108,7 +118,7 @@ mod tests {
     fn avoids_corners_and_crosshair() {
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(800., 550.));
         for anchor in [bounds.min, bounds.max, bounds.left_bottom(), bounds.right_top(), bounds.center()] {
-            let r = beside(bounds, anchor, vec2(310., 210.));
+            let r = beside(bounds, anchor, vec2(SUGGESTION_WIDTH, 210.));
             assert!(bounds.contains_rect(r) && !r.contains(anchor));
         }
     }
