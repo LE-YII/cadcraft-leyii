@@ -4,28 +4,19 @@
 //! Save, Save As onto the same file, Save in the close prompt and Save Anyway in the lossy-save
 //! warning ask instead.
 
+use crate::file_fixture::{WRITTEN, install};
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, EntityKind, RawTag, Space, Unknown};
 use cadcraft_ui_egui::save_changed::Choice;
 use cadcraft_ui_egui::{CadApp, Services, closing, menus, save_loss};
 use serde_json::json;
 
-/// The same hooks the other modules of this binary install, so whichever runs first, reading and
-/// writing work the same. The Save dialog passes the default version, so SAVEAS needs the writer
-/// for options too; it writes the same bytes.
-fn hooks() {
-    set_io(IoHooks { read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()), write: |_, _| Ok(WRITTEN.to_vec()), plot: None });
-    set_write_as(|_, _, _| Ok(WRITTEN.to_vec()));
-}
-
-const WRITTEN: &[u8] = b"0\nSECTION\n0\nENDSEC\n0\nEOF\n";
 const MINE: &[u8] = b"what was opened";
 const THEIRS: &[u8] = b"what another program saved";
 
 /// `name` opened from a file in `dir` and edited, with `services`.
 fn opened(dir: &Folder, name: &str, services: Services) -> (CadApp, String) {
-    hooks();
+    install();
     let path = dir.file(name, MINE);
     let mut app = CadApp::new(Session::empty(), services);
     app.session.execute("open", &json!({ "path": path })).expect("open");
@@ -208,7 +199,7 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
 #[cfg(windows)]
 #[test]
 fn desktop_lease_follows_atomic_saves_and_read_only_is_sticky() {
-    hooks();
+    install();
     let dir = Folder::new("desktop-lease");
     let path = dir.file("plan.dxf", MINE);
     let copy = dir.path_str("copy.dxf");
@@ -233,6 +224,25 @@ fn desktop_lease_follows_atomic_saves_and_read_only_is_sticky() {
     assert!(second.session.execute("qsave", &json!({"overwrite":true})).is_err());
     assert!(second.session.execute("saveas", &json!({"path":dir.0.join(".").join("plan.dxf"),"overwrite":true})).is_err());
     assert!(dirty(&second));
+    std::fs::write(&path, THEIRS).unwrap();
+    let handle = second.session.doc().unwrap().model.iter().next().unwrap().handle;
+    second.session.execute("layout.new", &json!({"name":"Protected", "viewport":false})).unwrap();
+    for (cmd, params) in [
+        ("wblock", json!({"path":path,"name":"*"})),
+        ("-wblock", json!({"path":path,"handles":[handle.hex()]})),
+        ("export", json!({"path":path,"format":"dxf"})),
+        ("export", json!({"path":dir.0.join(".").join("plan.dxf"),"format":"svg"})),
+        ("layout.saveas", json!({"name":"Protected","path":path})),
+    ] {
+        let error = second.session.execute(cmd, &params).unwrap_err().to_string();
+        assert!(error.contains("read-only"), "{cmd}: {error}");
+        assert_eq!(on_disk(&path), THEIRS);
+        assert!(second.session.doc().unwrap().entity(handle).is_some(), "a refused -WBLOCK must not erase the selection");
+    }
+    let exported = dir.path_str("export.dxf");
+    second.session.execute("export", &json!({"path":exported})).unwrap();
+    assert_eq!(on_disk(&exported), WRITTEN);
+    assert!(second.session.state().unwrap().read_only());
     menus::activate(&mut second, "qsave");
     assert_eq!(on_disk(&copy), WRITTEN);
     assert!(!second.session.state().unwrap().read_only());
@@ -256,7 +266,7 @@ fn desktop_busy_prompt_can_cancel_or_open_without_claiming_the_file() {
         os::windows::fs::OpenOptionsExt,
         time::{Duration, Instant},
     };
-    hooks();
+    install();
     let dir = Folder::new("desktop-busy");
     let file = dir.file("floor.dwg", MINE);
     let path = std::path::Path::new(&file);
@@ -306,7 +316,7 @@ fn desktop_busy_prompt_can_cancel_or_open_without_claiming_the_file() {
 #[test]
 fn failed_replacement_keeps_the_original_file_and_writer_lease() {
     use std::os::windows::fs::OpenOptionsExt;
-    hooks();
+    install();
     let dir = Folder::new("desktop-failed-rename");
     let path = dir.file("file.dxf", MINE);
     let mut editor = Session::empty();

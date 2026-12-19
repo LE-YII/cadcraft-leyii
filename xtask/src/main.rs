@@ -4,6 +4,10 @@
 //! invoked through `std::process::Command`.
 
 mod assets;
+// Cargo builds the plain xtask binary for integration tests. On Windows that
+// would replace the running xtask.exe during `cargo xtask ci`.
+#[cfg(test)]
+mod dwg_dependency_targets;
 mod ico;
 mod layers;
 mod parity;
@@ -19,8 +23,8 @@ usage: cargo xtask <command>
 commands:
   assets          check that every icon/image/font/asset is attributed in ATTRIBUTION.md
   layers          enforce the crate dependency layering (docs/architecture.md)
-  wasm            cargo check --target wasm32-unknown-unknown for the wasm-safe crates
-  test            cargo nextest run (cargo test without nextest) plus the doctests
+  wasm            cargo check --locked --target wasm32-unknown-unknown for the wasm-safe crates
+  test            locked cargo test (unit, integration and doc tests)
   i18n            print the strings each interface language shows in English (never fails)
   ci              fmt --check, clippy -D warnings, test, i18n, assets, layers, wasm (stops at first failure)
   corpus [DIR] [--out DIR] [--keep-saved] [--same-format]
@@ -93,7 +97,7 @@ fn run(mut cmd: Command, what: &str) -> Result<(), String> {
 }
 
 pub fn metadata() -> Result<serde_json::Value, String> {
-    let out = cargo().args(["metadata", "--format-version", "1", "--no-deps"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
+    let out = cargo().args(["metadata", "--locked", "--format-version", "1", "--no-deps"]).output().map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!("cargo metadata failed:\n{}", String::from_utf8_lossy(&out.stderr)));
     }
@@ -134,53 +138,41 @@ fn cmd_layers() -> Result<(), String> {
     }
 }
 
-/// Workspace packages that must build for wasm32: all L0–L5 crates plus
-/// the egui shell.
+/// Include the actual browser binary: native --all-targets sees only its stub.
+fn wasm_package(name: &str) -> bool {
+    matches!(layers::classify(name), Some(layers::Class::Layer(0..=4) | layers::Class::Standalone))
+        || matches!(name, "cadcraft-ui-egui" | "cadcraft-host" | "cadcraft-web")
+}
+
 fn wasm_set() -> Result<Vec<String>, String> {
     let crates = layers::from_metadata(&metadata()?)?;
-    Ok(crates
-        .into_iter()
-        .filter(|c| match layers::classify(&c.name) {
-            Some(layers::Class::Layer(l)) => l <= 4 || layers::short_name(&c.name) == "ui-egui",
-            Some(layers::Class::Standalone) => true,
-            _ => false,
-        })
-        .map(|c| c.name)
-        .collect())
+    let set: Vec<_> = crates.into_iter().map(|c| c.name).filter(|name| wasm_package(name)).collect();
+    if !set.iter().any(|name| name == "cadcraft-web") {
+        return Err("missing cadcraft-web browser target".into());
+    }
+    Ok(set)
 }
 
 fn cmd_wasm() -> Result<(), String> {
     let set = wasm_set()?;
     let mut c = cargo();
-    c.args(["check", "--target", "wasm32-unknown-unknown", "--keep-going"]);
+    c.args(["check", "--locked", "--target", "wasm32-unknown-unknown", "--keep-going"]);
     for pkg in &set {
         c.args(["-p", pkg]);
     }
-    run(c, &format!("cargo check --target wasm32-unknown-unknown --keep-going ({} crates)", set.len())).map_err(|e| format!("wasm check failed: {e}"))
+    run(c, &format!("cargo check --locked --target wasm32-unknown-unknown --keep-going ({} crates)", set.len()))
+        .map_err(|e| format!("wasm check failed: {e}"))
 }
 
-/// Whether `cargo nextest` is installed.
-fn has_nextest() -> bool {
-    let mut c = cargo();
-    c.args(["nextest", "--version"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    c.status().is_ok_and(|s| s.success())
-}
-
-/// Unit and integration tests (examples are not built) with nextest, or `cargo test` when
-/// nextest is missing, then the doctests, which nextest does not run.
+/// Use libtest everywhere, even when nextest happens to be on PATH. Shared
+/// process tests must work without nextest's per-test process isolation.
 fn cmd_test() -> Result<(), String> {
-    let mut c = cargo();
-    if has_nextest() {
-        c.args(["nextest", "run", "--workspace", "--lib", "--bins", "--tests"]);
-        run(c, "cargo nextest run --workspace --lib --bins --tests")?;
-    } else {
-        eprintln!("note: cargo-nextest is not installed (cargo install cargo-nextest --locked); running cargo test");
-        c.args(["test", "--workspace", "--lib", "--bins", "--tests"]);
-        run(c, "cargo test --workspace --lib --bins --tests")?;
+    for targets in [&["--lib", "--bins", "--tests"][..], &["--doc"]] {
+        let mut c = cargo();
+        c.args(["test", "--locked", "--workspace", "--no-fail-fast"]).args(targets);
+        run(c, &format!("cargo test --locked --workspace --no-fail-fast {}", targets.join(" ")))?;
     }
-    let mut c = cargo();
-    c.args(["test", "--workspace", "--doc"]);
-    run(c, "cargo test --workspace --doc")
+    Ok(())
 }
 
 /// The translation gap report (`cadcraft-ui-egui`'s ignored `i18n::tests::translation_gaps`).
@@ -188,14 +180,36 @@ fn cmd_test() -> Result<(), String> {
 fn cmd_i18n() -> Result<(), String> {
     let mut c = cargo();
     // `--workspace` builds the same test binaries as the test step; `-p` alone would rebuild them.
-    c.args(["test", "--workspace", "--lib", "-q", "--", "--ignored", "--exact", "i18n::tests::translation_gaps", "--nocapture"]);
-    if let Err(e) = run(c, "cargo test --workspace --lib -q -- --ignored --exact i18n::tests::translation_gaps --nocapture") {
+    c.args(["test", "--locked", "--workspace", "--lib", "-q", "--", "--ignored", "--exact", "i18n::tests::translation_gaps", "--nocapture"]);
+    if let Err(e) = run(c, "cargo test --locked --workspace --lib -q -- --ignored --exact i18n::tests::translation_gaps --nocapture") {
         eprintln!("note: the translation gap report did not run: {e}");
     }
     Ok(())
 }
 
+/// A green local build may depend on files absent from a patch or commit -am.
+/// This is advisory: source archives and in-progress worktrees are valid CI inputs.
+fn report_untracked_sources() {
+    let root = root();
+    if !root.join(".git").exists() {
+        return;
+    }
+    let files = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "--others", "--exclude-standard", "--", "*.rs", "Cargo.toml", "*/Cargo.toml", "rust-toolchain.toml"])
+        .output();
+    match files {
+        Ok(out) if out.status.success() => {
+            if !out.stdout.is_empty() {
+                eprintln!("note: untracked build inputs (not included by git diff or commit -am):\n{}", String::from_utf8_lossy(&out.stdout));
+            }
+        }
+        _ => eprintln!("note: could not check for untracked build inputs"),
+    }
+}
+
 fn cmd_ci() -> Result<(), String> {
+    report_untracked_sources();
     type Step = (&'static str, Box<dyn Fn() -> Result<(), String>>);
     let steps: Vec<Step> = vec![
         (
@@ -210,8 +224,8 @@ fn cmd_ci() -> Result<(), String> {
             "clippy",
             Box::new(|| {
                 let mut c = cargo();
-                c.args(["clippy", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"]);
-                run(c, "cargo clippy --workspace --all-targets --keep-going -- -D warnings")
+                c.args(["clippy", "--locked", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"]);
+                run(c, "cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings")
             }),
         ),
         ("test", Box::new(cmd_test)),
@@ -288,6 +302,16 @@ fn cmd_corpus(args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod root_tests {
     use super::*;
+
+    #[test]
+    fn browser_gate_includes_the_host_but_not_native_apps() {
+        for name in ["cadcraft-engine", "cadcraft-ui-egui", "cadcraft-host", "cadcraft-web"] {
+            assert!(wasm_package(name), "{name}");
+        }
+        for name in ["cadcraft", "cadcraft-cli", "cadcraft-mcp", "xtask"] {
+            assert!(!wasm_package(name), "{name}");
+        }
+    }
 
     fn checkout() -> PathBuf {
         workspace_root_from(Path::new(env!("CARGO_MANIFEST_DIR"))).expect("test is built in a workspace")

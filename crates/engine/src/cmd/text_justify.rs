@@ -384,7 +384,7 @@ fn scale_text(d: &Drawing, t: &mut Text, base: Just, size: Size) -> bool {
         Size::Height(h) => h / t.height,
         Size::Factor(k) => k,
     };
-    if !(k.is_finite() && k > 0.0) || !at.x.is_finite() || !at.y.is_finite() || t.height <= 0.0 {
+    if !k.is_finite() || k <= 0.0 || !at.is_finite() || t.height <= 0.0 {
         return false;
     }
     let mut k3 = EntityKind::Text(t.clone());

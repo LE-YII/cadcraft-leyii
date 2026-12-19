@@ -22,6 +22,15 @@ pub(super) fn stencil_clip(app: &CadApp) -> bool {
 /// rebuilt at the exact view (dash lengths and curve detail follow the viewport's scale).
 const VP_SETTLE_MS: f64 = 150.0;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ViewportKey {
+    geometry: super::GeometryKey,
+    viewport: Handle,
+    band: i32,
+    lwdisplay: bool,
+    transparency: bool,
+}
+
 /// Model space seen through the active MSPACE viewport, drawn apart from the layout's list. It is
 /// built for an area around the viewport at one view and drawn clipped to the viewport, moved
 /// and scaled to the current view, so panning and zooming inside the viewport redraw without
@@ -32,7 +41,7 @@ pub(super) struct VpContent {
     pub(super) list: DisplayList,
     /// What the list was built from: drawing, revision, document, viewport, tessellation band
     /// and lineweight display.
-    pub(super) key: Option<(u64, u64, usize, Handle, i32, bool, bool)>,
+    pub(super) key: Option<ViewportKey>,
     /// The viewport's view (centre, height) the list was built for, and the paper area it covers.
     view: (Vec2, f64),
     /// The view twist it was built for: [`vp_motion`] moves and scales a list, it can't turn it.
@@ -101,7 +110,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     };
     let px = 1.0 / xf_paper.scale.max(1e-300);
     let band = app.options.detail_band(px);
-    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency);
+    let key = ViewportKey { geometry: super::GeometryKey::new(st), viewport: h, band, lwdisplay, transparency };
     let now = crate::now_ms();
     let view = (vp.view_center, vp.view_height);
     if view != c.last_view {
@@ -307,8 +316,7 @@ impl VpHighlight {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
-                .hash(&mut h);
+            (super::GeometryKey::new(st), tolerance.to_bits(), handles, frozen).hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
@@ -346,22 +354,11 @@ impl HoverPart {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            let doc = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize);
+            let doc = super::GeometryKey::new(st);
             // Every answer the running command is given counts, not only those that change the
             // prompt: a fence point taken back with Undo leaves the same prompt but a shorter fence.
             let answers = (session.commands_started, session.inputs);
-            (
-                hover,
-                c.x.to_bits(),
-                c.y.to_bits(),
-                scale.to_bits(),
-                doc,
-                answers,
-                session.shift_down,
-                session.ctrl_down,
-                session.prompt_text(),
-                super::list::font_generation(),
-            )
+            (hover, c.x.to_bits(), c.y.to_bits(), scale.to_bits(), doc, answers, session.shift_down, session.ctrl_down, session.prompt_text())
                 .hash(&mut hs);
             hs.finish()
         };

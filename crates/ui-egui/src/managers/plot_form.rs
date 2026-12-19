@@ -1,5 +1,8 @@
 //! Compact grouped plot form. The footer lives outside the scroll area on small displays.
-use super::*;
+use super::{
+    EDIT_TABLE, MODEL_AREAS, NEW_TABLE, PageChange, PageChoices, PlotPresets, PlotState, RichText, Stroke, Tokens, apply_page_change, area_label,
+    device_label, device_selector, expr_field, paper_selector, parse_ratio, sheet_sketch, style_selector, vec2,
+};
 
 const LEFT: f32 = 516.;
 const RIGHT: f32 = 246.;

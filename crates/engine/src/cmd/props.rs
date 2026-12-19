@@ -16,6 +16,7 @@ use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Lineweight, Transparency};
 use serde_json::{Value, json};
 
+use super::resources;
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -521,39 +522,61 @@ fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
-/// Text style names used by entities (in model, paper spaces and blocks), dimension,
-/// multileader and table styles (their cell styles), and the text of complex linetypes.
-pub(super) fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
-    let mut out: Vec<String> = d.dim_styles.iter().map(|s| s.text_style.clone()).collect();
-    out.extend(d.mleader_styles.iter().map(|s| s.text_style.clone()));
-    out.extend(d.table_styles.iter().flat_map(|s| s.cell_styles.iter().map(|c| c.text_style.clone())));
-    out.extend(d.linetypes.iter().flat_map(|lt| lt.pattern.iter().filter_map(|el| el.style.clone())));
-    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
-    for st in stores {
-        for e in st.iter() {
-            out.extend(super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles));
-            match &e.kind {
-                EntityKind::Text(t) => out.push(t.style.clone()),
-                EntityKind::MText(t) => out.push(t.style.clone()),
-                EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
-                EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
-                // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
-                EntityKind::Dimension(dm) => out.extend(
-                    dm.overrides
-                        .iter()
-                        .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
-                        .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
-                ),
-                _ => {}
-            }
-        }
+/// Named resources that reference text styles, also used by the USAGE report.
+pub(super) fn table_text_styles(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &str> {
+    d.dim_styles
+        .iter()
+        .map(|s| s.text_style.as_str())
+        .chain(d.mleader_styles.iter().map(|s| s.text_style.as_str()))
+        .chain(d.table_styles.iter().flat_map(|s| s.cell_styles.iter().map(|c| c.text_style.as_str())))
+        .chain(d.linetypes.iter().flat_map(|lt| lt.pattern.iter().filter_map(|el| el.style.as_deref())))
+}
+
+/// Store one key per distinct style rather than a copy per occurrence.
+pub(super) fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
+    let mut out: std::collections::HashSet<_> = table_text_styles(d).map(str::to_ascii_lowercase).collect();
+    for e in resources::all_entities(d) {
+        visit_text_styles(e, |name| {
+            out.insert(name.to_ascii_lowercase());
+        });
     }
     out
 }
 
-/// The text styles of an attribute or attribute definition, its multiline text included.
-fn attrib_text_styles(a: &cadcraft_doc::Attrib) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(a.text.style.clone()).chain(a.multiline.iter().map(|m| m.mtext.style.clone()))
+/// Deletion, purge and rename must agree on which entities reference a style. Scan borrowed
+/// entities first so renaming an unused style doesn't copy any store chunks or blocks.
+pub(super) fn visit_text_styles(e: &cadcraft_doc::Entity, mut visit: impl FnMut(&str)) {
+    let definition = match &e.kind {
+        EntityKind::AttDef(a) => Some(a),
+        _ => None,
+    };
+    for a in definition.into_iter().chain(super::blocks::object_attribs(e)) {
+        visit(&a.text.style);
+        if let Some(m) = &a.multiline {
+            visit(&m.mtext.style);
+        }
+    }
+    match &e.kind {
+        EntityKind::Text(t) => visit(&t.style),
+        EntityKind::MText(t) => visit(&t.style),
+        EntityKind::MLeader(m) => {
+            if let Some(t) = &m.text {
+                visit(&t.style);
+            }
+        }
+        EntityKind::Dimension(dm) => {
+            for (k, v) in &dm.overrides {
+                if let Some(name) = text_style_override(k, v) {
+                    visit(&name);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn text_style_override(k: &str, v: &Value) -> Option<String> {
+    if cadcraft_doc::DimStyle::field_name(k) == Some("textStyle") { resources::override_name(v) } else { None }
 }
 
 fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
@@ -580,60 +603,69 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     d.dim_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
     d.mleader_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
-    let uses = |k: &EntityKind| match k {
-        EntityKind::Text(t) => t.style.eq_ignore_ascii_case(&from),
-        EntityKind::MText(t) => t.style.eq_ignore_ascii_case(&from),
-        EntityKind::AttDef(a) => a.text.style.eq_ignore_ascii_case(&from),
-        EntityKind::Insert(i) => i.attribs.iter().any(|a| a.text.style.eq_ignore_ascii_case(&from)),
-        EntityKind::MLeader(m) => m.text.iter().any(|t| t.style.eq_ignore_ascii_case(&from)),
-        EntityKind::Dimension(dm) => dm.overrides.iter().any(|(k, v)| is_text_style_override(k, v, &from)),
-        _ => false,
+    for table in &mut d.table_styles {
+        for cell in &mut table.cell_styles {
+            fix(&mut cell.text_style);
+        }
+    }
+    for lt in &mut d.linetypes {
+        lt.pattern.iter_mut().filter_map(|el| el.style.as_mut()).for_each(fix);
+    }
+    let uses = |e: &cadcraft_doc::Entity| {
+        let mut found = false;
+        visit_text_styles(e, |name| found |= name.eq_ignore_ascii_case(&from));
+        found
+    };
+    let fix_attr = |a: &mut cadcraft_doc::Attrib| {
+        fix(&mut a.text.style);
+        if let Some(m) = &mut a.multiline {
+            fix(&mut m.mtext.style);
+        }
     };
     let repoint = |k: &mut EntityKind| match k {
         EntityKind::Text(t) => fix(&mut t.style),
         EntityKind::MText(t) => fix(&mut t.style),
-        EntityKind::AttDef(a) => fix(&mut a.text.style),
-        EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| fix(&mut a.text.style)),
-        EntityKind::MLeader(m) => m.text.iter_mut().for_each(|t| fix(&mut t.style)),
-        // A dimension's own text style (a DIMTXSTY override).
-        EntityKind::Dimension(dm) => dm.overrides.iter_mut().filter(|(k, v)| is_text_style_override(k, v, &from)).for_each(|(_, v)| *v = json!(to)),
-        _ => {}
-    };
-    let mut hs: Vec<cadcraft_doc::Handle> = d.model.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect();
-    hs.extend(d.layouts.iter().flat_map(|l| l.entities.iter().filter(|e| uses(&e.kind)).map(|e| e.handle)));
-    for h in hs {
-        d.modify_entity(h, |e| repoint(&mut e.kind))?;
-    }
-    // Block definitions too, so their text keeps resolving to the renamed style.
-    for block in d.blocks.values_mut() {
-        let hs: Vec<cadcraft_doc::Handle> = block.entities.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect();
-        if !hs.is_empty() {
-            let b = std::sync::Arc::make_mut(block);
-            for h in hs {
-                b.entities.modify(h, |e| repoint(&mut e.kind));
+        EntityKind::AttDef(a) => fix_attr(a),
+        EntityKind::Insert(i) => i.attribs.iter_mut().for_each(fix_attr),
+        EntityKind::MLeader(m) => {
+            if let Some(t) = &mut m.text {
+                fix(&mut t.style);
+            }
+            if let Some(i) = &mut m.block {
+                i.attribs.iter_mut().for_each(fix_attr);
             }
         }
-    }
+        EntityKind::Dimension(dm) => {
+            for (k, v) in &mut dm.overrides {
+                if text_style_override(k, v).is_some_and(|name| name.eq_ignore_ascii_case(&from)) {
+                    *v = json!(to);
+                }
+            }
+        }
+        _ => {}
+    };
+    resources::repoint(d, &uses, &|e| repoint(&mut e.kind))?;
     Ok(styles_json(d))
 }
 
 fn run_style_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.delete", "`name` is required"))?.to_string();
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     if name.eq_ignore_ascii_case("Standard") {
         return Err(bad("style.delete", "the Standard style cannot be deleted"));
     }
     if d.header.str("TEXTSTYLE", "Standard").eq_ignore_ascii_case(&name) {
         return Err(bad("style.delete", "the current text style cannot be deleted"));
     }
-    if text_styles_in_use(d).iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+    if text_styles_in_use(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("style.delete", format!("text style `{name}` is in use")));
     }
-    let before = d.text_styles.len();
-    d.text_styles.retain(|t| !t.name.eq_ignore_ascii_case(&name));
-    if d.text_styles.len() == before {
+    if d.text_style(&name).is_none() {
         return Err(bad("style.delete", format!("no text style `{name}`")));
     }
+    // A refusal must not create an undo step or discard redo history.
+    let d = s.doc_mut()?;
+    d.text_styles.retain(|t| !t.name.eq_ignore_ascii_case(&name));
     Ok(styles_json(d))
 }
 
@@ -726,72 +758,14 @@ pub(super) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_
             dm.block = None;
         }
     };
-    let mut hs: Vec<cadcraft_doc::Handle> = d.model.iter().filter(|e| stale(e)).map(|e| e.handle).collect();
-    hs.extend(d.layouts.iter().flat_map(|l| l.entities.iter().filter(|e| stale(e)).map(|e| e.handle)));
-    for h in hs {
-        d.modify_entity(h, regen)?;
-    }
-    for block in d.blocks.values_mut() {
-        let hs: Vec<cadcraft_doc::Handle> = block.entities.iter().filter(|e| stale(e)).map(|e| e.handle).collect();
-        if !hs.is_empty() {
-            let b = std::sync::Arc::make_mut(block);
-            for h in hs {
-                b.entities.modify(h, regen);
-            }
-        }
-    }
-    Ok(())
+    resources::repoint(d, &stale, &regen)
 }
 
 /// The text style a dimension's text is drawn with: its DIMTXSTY override, else its style's
 /// (`text_style_of`: lower-case dimension style name → text style).
 fn dim_text_style(dm: &cadcraft_doc::Dimension, text_style_of: &std::collections::HashMap<String, String>) -> String {
-    let own = dm.overrides.iter().find(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle")).and_then(|(_, v)| v.as_str());
-    own.map(str::to_string).or_else(|| text_style_of.get(&dm.style.to_ascii_lowercase()).cloned()).unwrap_or_else(|| "Standard".into())
-}
-
-/// Whether a dimension override `k: v` names text style `style`.
-fn is_text_style_override(k: &str, v: &Value, style: &str) -> bool {
-    cadcraft_doc::DimStyle::field_name(k) == Some("textStyle") && v.as_str().is_some_and(|n| n.eq_ignore_ascii_case(style))
-}
-
-fn dims_using(d: &cadcraft_doc::Drawing, name: &str) -> Vec<(cadcraft_doc::Space, cadcraft_doc::Handle)> {
-    let mut out = Vec::new();
-    for space in std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))) {
-        if let Some(st) = d.space(&space) {
-            for e in st.iter() {
-                let uses = match &e.kind {
-                    EntityKind::Dimension(dm) => dm.style.eq_ignore_ascii_case(name),
-                    EntityKind::Leader(l) => l.style.eq_ignore_ascii_case(name),
-                    EntityKind::Tolerance(t) => t.style.eq_ignore_ascii_case(name),
-                    _ => false,
-                };
-                if uses {
-                    out.push((space.clone(), e.handle));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Dimensions and leaders inside block definitions that use the style (block name, entity handle).
-fn block_dims_using(d: &cadcraft_doc::Drawing, name: &str) -> Vec<(String, cadcraft_doc::Handle)> {
-    let mut out = Vec::new();
-    for (bname, b) in &d.blocks {
-        for e in b.entities.iter() {
-            let uses = match &e.kind {
-                EntityKind::Dimension(dm) => dm.style.eq_ignore_ascii_case(name),
-                EntityKind::Leader(l) => l.style.eq_ignore_ascii_case(name),
-                EntityKind::Tolerance(t) => t.style.eq_ignore_ascii_case(name),
-                _ => false,
-            };
-            if uses {
-                out.push((bname.clone(), e.handle));
-            }
-        }
-    }
-    out
+    let own = dm.overrides.iter().find_map(|(k, v)| text_style_override(k, v));
+    own.or_else(|| text_style_of.get(&dm.style.to_ascii_lowercase()).cloned()).unwrap_or_else(|| "Standard".into())
 }
 
 fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
@@ -811,43 +785,27 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(&from) {
         d.header.set_str("DIMSTYLE", &to);
     }
-    for (_, h) in dims_using(d, &from) {
-        d.modify_entity(h, |e| match &mut e.kind {
-            EntityKind::Dimension(dm) => dm.style = to.clone(),
-            EntityKind::Leader(l) => l.style = to.clone(),
-            EntityKind::Tolerance(t) => t.style = to.clone(),
-            _ => {}
-        })?;
-    }
-    for (bname, h) in block_dims_using(d, &from) {
-        if let Some(b) = d.blocks.get_mut(&bname) {
-            std::sync::Arc::make_mut(b).entities.modify(h, |e| match &mut e.kind {
-                EntityKind::Dimension(dm) => dm.style = to.clone(),
-                EntityKind::Leader(l) => l.style = to.clone(),
-                _ => {}
-            });
-        }
-    }
+    resources::rename_dim_style(d, &from, &to)?;
     Ok(dimstyles_json(d))
 }
 
 fn run_dimstyle_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("dimstyle.delete", "`name` is required"))?.to_string();
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     if name.eq_ignore_ascii_case("Standard") {
         return Err(bad("dimstyle.delete", "the Standard style cannot be deleted"));
     }
     if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(&name) {
         return Err(bad("dimstyle.delete", "the current dimension style cannot be deleted"));
     }
-    if !dims_using(d, &name).is_empty() || !block_dims_using(d, &name).is_empty() {
+    if resources::all_entities(d).any(|e| resources::dim_style(&e.kind).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
         return Err(bad("dimstyle.delete", format!("dimension style `{name}` is in use")));
     }
-    let before = d.dim_styles.len();
-    d.dim_styles.retain(|t| !t.name.eq_ignore_ascii_case(&name));
-    if d.dim_styles.len() == before {
+    if d.dim_style(&name).is_none() {
         return Err(bad("dimstyle.delete", format!("no dimension style `{name}`")));
     }
+    let d = s.doc_mut()?;
+    d.dim_styles.retain(|t| !t.name.eq_ignore_ascii_case(&name));
     Ok(dimstyles_json(d))
 }
 
@@ -1032,34 +990,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
             cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
-            // References follow the new name.
-            let fix = |n: &mut String| {
-                if n.eq_ignore_ascii_case(&from) {
-                    *n = to.clone();
-                }
-            };
-            d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
-            if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
-                d.header.set_str("CELTYPE", &to);
-            }
-            let users = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
-                st.iter().filter(|e| e.common.linetype.eq_ignore_ascii_case(&from)).map(|e| e.handle).collect()
-            };
-            let mut hs = users(&d.model);
-            hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities)));
-            for h in hs {
-                d.modify_entity(h, |e| fix(&mut e.common.linetype))?;
-            }
-            for block in d.blocks.values_mut() {
-                let hs = users(&block.entities);
-                if !hs.is_empty() {
-                    let b = std::sync::Arc::make_mut(block);
-                    for h in hs {
-                        b.entities.modify(h, |e| fix(&mut e.common.linetype));
-                    }
-                }
-            }
-            d.rename_proxy_linetype(&from, &to);
+            resources::rename_linetype(d, &from, &to)?;
         }
         _ => return Err(bad("rename", "unsupported table")),
     }

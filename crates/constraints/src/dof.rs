@@ -12,7 +12,7 @@ use cadcraft_doc::{Constraint, Drawing, Handle};
 use serde::Serialize;
 
 use crate::model::{Model, Prep};
-use crate::{Comp, MAX_CONSTRAINTS, MAX_EVAL_WORK, SolveError, SolveOptions, build_with, lm};
+use crate::{Comp, MAX_EVAL_WORK, SolveError, SolveOptions, build_with, lm};
 
 /// Most free parameters for which per-object freedom is analysed (null-space basis size).
 const MAX_NULL_COLS: usize = 600;
@@ -135,7 +135,8 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// Degrees of freedom of the constrained geometry (`handles` empty), or of the given objects
 /// (constrained or not) and the constraint components they belong to.
 pub fn dof(d: &Drawing, handles: &[Handle]) -> Result<DofReport, SolveError> {
-    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    crate::check_constraint_limit(d)?;
+    let cons: Vec<&Constraint> = d.constraints.iter().collect();
     let mut prep = Prep::new(crate::model::MAX_RIGID_WORK);
     let (comps, _) = build_with(d, &cons, &SolveOptions::default(), &mut prep)?;
     // The selection as a set, built once: a scan of the list per slot multiplied the two sizes.

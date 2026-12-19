@@ -271,10 +271,10 @@ fn csv(columns: &[String], rows: &[Vec<Cell>], sep: char) -> String {
 }
 
 /// Write the extracted table to `path`, held to the automation roots.
-fn write_file(path: &str, text: &str) -> Result<()> {
+fn write_file(_s: &Session, path: &str, text: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::file_access::check_write(path).map_err(EngineError::Other)?;
+        crate::cmd::file::check_output(_s, "dataextraction", path)?;
         std::fs::write(path, text).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
@@ -319,7 +319,7 @@ fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Opti
     }
     if let Some(path) = file {
         let tab = o.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        write_file(path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
+        write_file(s, path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
         r["file"] = json!(path);
     }
     if let Some(at) = at {

@@ -1024,14 +1024,19 @@ impl Interactive for InferM {
 fn run_inspect(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let dof = cs::dof(d, &[]).ok().map(|r| json!({ "dof": r.dof, "status": r.status, "redundant": r.redundant, "message": r.message }));
-    Ok(json!({
+    let mut result = json!({
         "constraints": d.constraints,
         "glyphs": cs::glyphs(d),
         "parameters": cs::parameter_table(d),
         "settings": d.parametric.settings,
         "satisfied": cs::all_satisfied(d),
         "dof": dof,
-    }))
+    });
+    if let Err(e) = cs::check_constraint_limit(d) {
+        result["truncated"] = json!(true);
+        result["message"] = json!(format!("{e}; glyph preview only, satisfaction not verified"));
+    }
+    Ok(result)
 }
 
 /// `constraints.dof`: remaining degrees of freedom of the given objects (default: the selection),
@@ -1158,7 +1163,9 @@ pub fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, ok: bool) {
     if !purged.is_empty() {
         msg.push(format!("{} constraint(s) removed with their objects.", purged.len()));
     }
-    if !satisfied {
+    if let Err(e) = cs::check_constraint_limit(&d) {
+        msg.push(format!("Constraints not solved: {e}"));
+    } else if !satisfied {
         let mut keep: Vec<Handle> = Vec::new();
         for h in d.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)) {
             let changed = match (before.entity(h), d.entity(h)) {

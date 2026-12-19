@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
-use super::super::{bad, find_command, str_param};
+use super::super::{bad, find_command, resources, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
@@ -86,7 +86,7 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, mut f: impl FnMut(&mut
 }
 
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
-    store.iter().filter(|e| set.contains(&e.common.layer.to_ascii_lowercase())).map(|e| e.handle)
+    store.iter().filter(|e| resources::editable_layers(e).any(|n| set.contains(&n.to_ascii_lowercase()))).map(|e| e.handle)
 }
 
 /// Drop the removed layers from every layout viewport's frozen list and colour overrides.
@@ -169,10 +169,18 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let moved = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
-        for h in &hs {
-            store.modify(*h, |e| e.common.layer = target.clone());
+        let matches = |n: &str| set.contains(&n.to_ascii_lowercase());
+        let mut moved = 0;
+        for h in hs {
+            store.modify(h, |e| {
+                if matches(&e.common.layer) {
+                    e.common.layer.clone_from(&target);
+                    moved += 1;
+                }
+                resources::remap_attrib_layers(&mut e.kind, matches, Some(&target));
+            });
         }
-        hs.len()
+        moved
     });
     forget_in_viewports(d, &set);
     // Proxy graphics drawn on a merged layer move to the target, as its objects do.
@@ -200,10 +208,18 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let erased = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
-        for h in &hs {
-            store.remove(*h);
+        let matches = |n: &str| set.contains(&n.to_ascii_lowercase());
+        let mut erased = 0;
+        for h in hs {
+            if store.get(h).is_some_and(|e| matches(&e.common.layer)) {
+                store.remove(h);
+                erased += 1;
+            } else {
+                // Keep the owner on its own layer; the attribute inherits its definition again.
+                store.modify(h, |e| resources::remap_attrib_layers(&mut e.kind, matches, None));
+            }
         }
-        hs.len()
+        erased
     });
     forget_in_viewports(d, &set);
     // A proxy isn't deleted for drawing on a deleted layer (its parts can't be); they fall back

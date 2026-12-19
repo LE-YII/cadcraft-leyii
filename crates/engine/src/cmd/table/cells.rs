@@ -511,10 +511,10 @@ pub(crate) fn table_csv(t: &Table, sep: char) -> String {
 }
 
 /// Write `text` to `path`: natively the file, on the web a download through the host.
-fn write_text(path: &str, text: &str) -> Result<()> {
+fn write_text(_s: &Session, path: &str, text: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::file_access::check_write(path).map_err(|e| bad("tableexport", e))?;
+        crate::cmd::file::check_output(_s, "tableexport", path)?;
         std::fs::write(path, text).map_err(|e| bad("tableexport", format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
@@ -541,7 +541,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     let csv = table_csv(&t, sep);
     let mut r = json!({ "handle": h.hex(), "rows": t.cells.len(), "cols": t.col_widths.len(), "csv": csv });
     if let Some(path) = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()) {
-        write_text(path, &csv)?;
+        write_text(s, path, &csv)?;
         r["path"] = json!(path);
         r["message"] = json!(format!("Table exported to {path}."));
     }

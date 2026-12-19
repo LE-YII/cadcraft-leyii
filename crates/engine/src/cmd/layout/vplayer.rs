@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::find_command;
 use super::super::qselect::wildcard;
+use super::viewport_ops::{layout_viewports, run_viewport_set};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 const OPTIONS: &[&str] = &["?", "Color", "Freeze", "Thaw", "Reset", "Newfrz", "Vpvisdflt"];
@@ -112,7 +113,7 @@ fn viewport_at(s: &Session, p: Vec2) -> Option<Handle> {
         Some((_, vp)) => vp.model_to_paper(p),
         None => p,
     };
-    super::viewports::viewport_at(s, at)
+    super::viewport_ops::viewport_at(s, at)
 }
 
 fn active(s: &Session) -> Option<Handle> {
@@ -141,12 +142,15 @@ impl VplayerM {
     }
 
     fn list(s: &mut Session, h: Handle) {
-        let Some(v) = super::try_layout_viewports(s).and_then(|vs| vs.into_iter().find(|(x, _)| *x == h)).map(|(_, v)| v) else { return };
-        s.echo(format!("Layers currently frozen in viewport {}:", v.id));
-        if v.frozen_layers.is_empty() {
+        let Some((id, layers)) = layout_viewports(s).ok().and_then(|mut vs| vs.find(|(x, _)| *x == h)).map(|(_, v)| (v.id, v.frozen_layers.clone()))
+        else {
+            return;
+        };
+        s.echo(format!("Layers currently frozen in viewport {id}:"));
+        if layers.is_empty() {
             s.echo("  (none)");
         }
-        for l in v.frozen_layers {
+        for l in layers {
             s.echo(format!("  {l}"));
         }
     }
@@ -172,7 +176,7 @@ impl VplayerM {
             }
         }
         for p in calls {
-            if let Err(e) = super::run_viewport_set(s, &p) {
+            if let Err(e) = run_viewport_set(s, &p) {
                 s.echo(message(&e));
             }
         }
@@ -238,11 +242,11 @@ impl VplayerM {
                         return Err(retry("Invalid option keyword."));
                     }
                 };
-                let all: Vec<Handle> = super::try_layout_viewports(s).map(|v| v.into_iter().map(|(h, _)| h).collect()).unwrap_or_default();
+                let all = |s: &Session| -> Vec<Handle> { layout_viewports(s).map(|v| v.map(|(h, _)| h).collect()).unwrap_or_default() };
                 match k {
                     "Select" => Stage::Select(change, layers, Vec::new()),
                     "All" => {
-                        Self::apply(s, &change, &layers, &all);
+                        Self::apply(s, &change, &layers, &all(s));
                         Stage::Option
                     }
                     "Current" => {
@@ -250,7 +254,7 @@ impl VplayerM {
                         Stage::Option
                     }
                     _ => {
-                        let others: Vec<Handle> = all.into_iter().filter(|h| Some(*h) != in_vp).collect();
+                        let others: Vec<Handle> = all(s).into_iter().filter(|h| Some(*h) != in_vp).collect();
                         Self::apply(s, &change, &layers, &others);
                         Stage::Option
                     }

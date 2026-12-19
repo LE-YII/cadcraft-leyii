@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::super::plotters::{
     device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
 };
-use super::prompts::current_layout;
+use super::params::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// The Model tab's name, as a layout answer and in the default file name.
@@ -718,7 +718,7 @@ impl PlotM {
                 o.insert("scale".into(), json!(r * self.unit_mm(s) / sheet));
             }
         }
-        let r = super::run_plot(s, &opts, "plot")?;
+        let r = super::plot::run_prepared(s, opts, "plot")?;
         if let (Some(printer), Some(job)) = (r.get("printer").and_then(Value::as_str), r.get("job").and_then(Value::as_str)) {
             return Ok(format!("Sent {tab} to {printer} (job {job})"));
         }
@@ -738,7 +738,7 @@ impl PlotM {
             }
         }
         if self.form == Form::PageSetup || self.a.save {
-            match super::run_pagesetup(s, &self.setup_params(s)) {
+            match super::pagesetup::run_pagesetup(s, &self.setup_params(s)) {
                 Ok(_) => s.echo(format!("Page setup of layout \"{tab}\" saved.")),
                 Err(e) => s.echo(told(e)),
             }
@@ -949,7 +949,7 @@ impl Interactive for PlotM {
                     // The limits or the view (also Enter's) may have no area: `plot` refuses
                     // that at the end, so it is told here.
                     let (area, name) = if k == Some("Limits") { (Area::Limits, "limits") } else { (Area::Display, "display") };
-                    super::plot_window(s, &json!({ "plotArea": name }), "plot", &Space::Model).map_err(|e| refuse(told(e)))?;
+                    super::plot::plot_window(s, &json!({ "plotArea": name }), "plot", &Space::Model).map_err(|e| refuse(told(e)))?;
                     if k.is_some() {
                         self.a.area = Some(area);
                     }

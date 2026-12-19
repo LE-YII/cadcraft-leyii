@@ -44,6 +44,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("engine", Class::Layer(4)),
     ("ui-egui", Class::Layer(5)),
     ("mcp", Class::Layer(5)),
+    ("host", Class::Layer(5)),
     ("testkit", Class::Testkit),
     // apps and tooling
     ("cadcraft", Class::Exempt),
@@ -114,7 +115,8 @@ pub enum Violation {
     Upward { krate: String, dep: String, from: u8, to: u8, kind: DepKind },
     StandaloneHasWorkspaceDep { krate: String, dep: String },
     TestkitAsNormalDep { krate: String },
-    UiBelowL6 { krate: String, dep: String, layer: u8 },
+    EngineIo { kind: DepKind },
+    UiBelowL5 { krate: String, dep: String, layer: u8 },
 }
 
 impl std::fmt::Display for Violation {
@@ -129,11 +131,14 @@ impl std::fmt::Display for Violation {
             Violation::StandaloneHasWorkspaceDep { krate, dep } => {
                 write!(f, "{krate}: standalone crate must not depend on workspace crate {dep}")
             }
+            Violation::EngineIo { kind } => {
+                write!(f, "cadcraft-engine -> cadcraft-io [{kind:?}]: only dev-dependencies are allowed; install adapters in cadcraft-host")
+            }
             Violation::TestkitAsNormalDep { krate } => {
                 write!(f, "{krate}: cadcraft-testkit may only be a dev-dependency")
             }
-            Violation::UiBelowL6 { krate, dep, layer } => {
-                write!(f, "{krate} (L{layer}) depends on UI crate `{dep}`; UI toolkits are only allowed in L6+")
+            Violation::UiBelowL5 { krate, dep, layer } => {
+                write!(f, "{krate} (L{layer}) depends on UI crate `{dep}`; UI toolkits are only allowed in L5+")
             }
         }
     }
@@ -154,6 +159,10 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
         for d in &c.deps {
             // Self dev-dependencies (e.g. to enable features in tests) are fine.
             if d.name == c.name {
+                continue;
+            }
+            if short_name(&c.name) == "engine" && d.name == "cadcraft-io" && d.kind != DepKind::Dev {
+                out.push(Violation::EngineIo { kind: d.kind });
                 continue;
             }
             if d.workspace {
@@ -183,7 +192,7 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
                     }
                 }
             } else if layer < UI_MIN_LAYER && is_ui_crate(&d.name) {
-                out.push(Violation::UiBelowL6 { krate: c.name.clone(), dep: d.name.clone(), layer });
+                out.push(Violation::UiBelowL5 { krate: c.name.clone(), dep: d.name.clone(), layer });
             }
         }
     }
@@ -248,6 +257,16 @@ mod tests {
     }
 
     #[test]
+    fn only_tests_may_link_the_engine_to_io() {
+        let graph = |kind| [c("cadcraft-engine", &[("cadcraft-io", kind, true)])];
+        assert!(check(&graph(Dev)).is_empty());
+        for kind in [Normal, Build] {
+            assert_eq!(check(&graph(kind)), [Violation::EngineIo { kind }]);
+        }
+        assert!(check(&[c("cadcraft-host", &[("cadcraft-engine", Normal, true), ("cadcraft-io", Normal, true)])]).is_empty());
+    }
+
+    #[test]
     fn upward_dependency_flagged() {
         let v = check(&[c("cadcraft-doc", &[("cadcraft-engine", Normal, true)])]);
         assert!(matches!(v[..], [Violation::Upward { from: 1, to: 4, .. }]));
@@ -278,10 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn ui_crates_below_l6_flagged() {
+    fn ui_crates_below_l5_flagged() {
         for dep in ["craft-ui", "egui", "eframe", "winit", "egui_kittest", "rfd", "bevy_ecs", "bevy"] {
             let v = check(&[c("cadcraft-engine", &[(dep, Normal, false)])]);
-            assert!(matches!(v[..], [Violation::UiBelowL6 { layer: 4, .. }]), "{dep}");
+            assert!(matches!(v[..], [Violation::UiBelowL5 { layer: 4, .. }]), "{dep}");
         }
         assert!(check(&[c("cadcraft-engine", &[("egui_extras_not", Normal, false)])]).is_empty());
         assert!(check(&[c("cadcraft-mcp", &[("winit", Normal, false)])]).is_empty());

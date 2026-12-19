@@ -130,3 +130,22 @@ fn a_double_click_opens_the_row_without_pressing_a_button() {
     // selection follows the double click, which is the part the dialog owns.
     assert_eq!(h.state().recovery.selected, 1, "the double-clicked row is the selected one");
 }
+
+#[test]
+fn recovery_defers_a_close_question_without_losing_it() {
+    let mut app = app_with(vec![item("Bracket")]);
+    app.session.execute("circle", &serde_json::json!({"center":[0,0],"radius":2})).unwrap();
+    app.request_close(None);
+    assert!(app.close_prompt().is_some());
+    let mut h = harness(app);
+    assert!(h.state().shows_modal());
+    assert!(h.query_all_by_label("Don't Save").next().is_none());
+    h.get_by_label("Later").click();
+    h.run_steps(4);
+    assert!(h.state().shows_modal());
+    assert!(h.query_all_by_label("Later").next().is_none());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!h.state().shows_modal());
+    assert!(h.state().session.state().unwrap().is_dirty());
+}

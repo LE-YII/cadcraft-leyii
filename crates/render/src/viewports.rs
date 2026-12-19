@@ -241,8 +241,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
     pen::apply_within(&mut sub.list, unit_mm, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
-    b.list.truncated |= sub.list.truncated;
-    b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
+    b.list.merge_diagnostics(&sub.list);
     if !append_clipped(&mut b.list, &sub.list, clip, limits) {
         b.spend();
     }
@@ -284,7 +283,8 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
 /// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
+    let mut out = DisplayList { expanded: list.expanded, ..DisplayList::default() };
+    out.merge_diagnostics(list);
     append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
     out
 }
@@ -308,7 +308,7 @@ impl Limits {
     pub(crate) fn room(self, list: &mut DisplayList, n: usize) -> bool {
         let ok = list.prims.len() < self.prims && list.verts.len().saturating_add(list.tris.len()).saturating_add(n) <= self.points;
         if !ok {
-            list.truncated = true;
+            list.mark_omitted();
         }
         ok
     }
@@ -324,7 +324,7 @@ impl Limits {
 /// `whole`, marking `list` truncated when it is false (a clip stopped at the room `list` had).
 fn whole(list: &mut DisplayList, whole: bool) -> bool {
     if !whole {
-        list.truncated = true;
+        list.mark_omitted();
     }
     whole
 }
@@ -400,7 +400,18 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         && (p.kind == Kind::Polyline || (matches!(p.kind, Kind::Tris | Kind::Mask) && pts.len().is_multiple_of(3)))
         && pts.iter().all(|q| rect.contains(*q))
     {
-        return push_raw(dst, p, p.kind, pts, limits);
+        let start = dst.verts.len();
+        let fits = push_raw(dst, p, p.kind, pts, limits);
+        if fits
+            && let Some(c) = src.circle(p)
+            && rect.contains(c.bounds().min)
+            && rect.contains(c.bounds().max)
+            && let Ok(start) = u32::try_from(start)
+        {
+            dst.circles.push((start, c));
+            dst.bounds = dst.bounds.union(&c.bounds());
+        }
+        return fits;
     }
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
         cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
@@ -413,7 +424,9 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
-            dst.truncated |= c.may_leave_out(pts);
+            if c.may_leave_out(pts) {
+                dst.mark_omitted();
+            }
             fill(dst, c.clip_triangles_within(pts, cap.points))
         }
         (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),

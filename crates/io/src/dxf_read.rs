@@ -254,6 +254,9 @@ fn read_budgeted(
 ) -> Result<Drawing> {
     // Splitting the text into groups (craft-dxf) has no check inside; it is checked around.
     control.stage(ReadStage::ParsingDxf);
+    #[cfg(not(target_arch = "wasm32"))]
+    let parsed = super::desktop_read::parse_large(bytes, control).map_or_else(|| craft_dxf::parse(bytes), Ok);
+    #[cfg(target_arch = "wasm32")]
     let parsed = craft_dxf::parse(bytes);
     #[cfg(test)]
     if CANCEL_IN_PARSE.with(std::cell::Cell::get) {
@@ -292,8 +295,10 @@ fn read_budgeted(
     // assigns one to a block entity. This preserves top-level references while letting block
     // handles be repaired before their deferred fixups are recorded.
     let mut reserved_entity_handles: HashSet<Handle> = HashSet::new();
-    let entity_records = secs.iter().filter(|s| s.name == "ENTITIES").flat_map(|s| record_slices(s.tags));
-    for h in entity_records.filter_map(|(_, tags)| tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex)) {
+    // This pass only needs the first handle after each group 0, not a copy of
+    // every record name or a table of record offsets. Ignore any preamble.
+    let entity_records = secs.iter().filter(|s| s.name == "ENTITIES").flat_map(|s| s.tags.split(|t| t.code == 0).skip(1));
+    for h in entity_records.filter_map(|tags| tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex)) {
         reserved_entity_handles.try_reserve(1).map_err(|_| out_of_memory(reserved_entity_handles.len().saturating_add(1), "entity handles"))?;
         reserved_entity_handles.insert(h);
     }

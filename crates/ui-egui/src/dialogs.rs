@@ -92,8 +92,7 @@ fn ucs_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 icon.request_focus();
             }
             // Enter confirms the existing setting even when egui also activates the checkbox.
-            let confirm = ctx.memory(|m| m.areas().visible_last_frame(&ui.layer_id()))
-                && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+            let confirm = ctx.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) && ctx.input(|i| i.key_pressed(egui::Key::Enter));
             changed = icon.changed() && !confirm;
             close = confirm;
             ui.add_space(8.0);

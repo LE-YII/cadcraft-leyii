@@ -340,7 +340,7 @@ impl Session {
                 } else if word.eq_ignore_ascii_case("n") || word.eq_ignore_ascii_case("no") {
                     Input::Keyword("No".into())
                 } else {
-                    return Err(EngineError::Other("Requires Yes or No.".into()));
+                    return Err(EngineError::InvalidConfirmation);
                 }
             }
             other => other,

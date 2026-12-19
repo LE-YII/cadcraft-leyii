@@ -26,6 +26,8 @@ const TARGET2: Vec2 = Vec2::new(10_000_620.0, 20_000_020.0);
 
 struct PixelStats {
     lit: usize,
+    partial: usize,
+    radii: [f32; 2],
     centroid: Pos2,
 }
 
@@ -130,20 +132,27 @@ fn render_callbacks_and_measure(
     let mut sum_x = 0.0_f64;
     let mut sum_y = 0.0_f64;
     let mut lit = 0usize;
+    let mut partial = 0;
+    let mut radii = [f32::INFINITY, 0.0];
     for y in y0..y1 {
         let base = (y * WIDTH) as usize * 4;
         for x in x0..x1 {
             let i = base + (x as usize) * 4;
             let peak = pixels[i].max(pixels[i + 1]).max(pixels[i + 2]);
+            if (1..255).contains(&pixels[i + 3]) {
+                partial += 1;
+            }
             if peak > 20 {
                 sum_x += f64::from(x) + 0.5;
                 sum_y += f64::from(y) + 0.5;
                 lit += 1;
+                let r = pos2(x as f32 + 0.5, y as f32 + 0.5).distance(canvas_rect.center());
+                radii = [radii[0].min(r), radii[1].max(r)];
             }
         }
     }
     let centroid = if lit > 0 { pos2((sum_x / lit as f64) as f32, (sum_y / lit as f64) as f32) } else { Pos2::ZERO };
-    PixelStats { lit, centroid }
+    PixelStats { lit, partial, centroid, radii }
 }
 
 /// The app driven through the standard headless UI runtime, as `file_tab_titles.rs` drives it.
@@ -197,6 +206,45 @@ fn assert_aligned(app: &CadApp, r: &FrameRender, target: Vec2, label: &str) {
     assert!(r.draw.centroid.distance(expected) <= 1.5, "{label}: draw {:?} vs expected {expected:?}", r.draw.centroid);
     assert!(r.hl.centroid.distance(expected) <= 1.5, "{label}: hl {:?} vs expected {expected:?}", r.hl.centroid);
     assert!(r.draw.centroid.distance(r.hl.centroid) <= 1.0, "{label}: draw {:?} vs hl {:?}", r.draw.centroid, r.hl.centroid);
+}
+
+#[test]
+fn subpixel_ring_is_round_at_both_symbol_and_detail_sizes() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let id = d.add(&Space::Model, Common::default(), EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 1. })).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "circle", None);
+    session.set_selection(vec![id]);
+    let mut app = CadApp::new(session, Services::default());
+    app.set_wgpu(&rs, None);
+    app.canvas.zoom_pending = false;
+    let mut h = harness(app);
+    for height in [30., 6., 3.] {
+        h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::ZERO, height, twist: 0. });
+        let _ = step_and_render(&mut h, &rs, 0);
+        let frame = step_and_render(&mut h, &rs, 0);
+        let expected = h.state().canvas.xf.unwrap().scale as f32;
+        let [lo, hi] = frame.draw.radii;
+        assert!(frame.draw.partial as f32 > expected * 4., "not enough ring coverage");
+        assert!(lo >= expected - 1.01 && hi <= expected + 1.01, "{lo}..{hi} expected {expected}");
+    }
+}
+
+#[test]
+fn settled_diagonal_has_subpixel_coverage() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let id = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0., 0., 0.), b: Vec3::new(10., 4., 0.) })).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "diagonal", None);
+    session.set_selection(vec![id]);
+    let mut app = CadApp::new(session, Services::default());
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let _ = step_and_render(&mut h, &rs, 0);
+    let frame = step_and_render(&mut h, &rs, 0);
+    assert!(frame.draw.partial > 20, "a diagonal should cover some pixels partly");
 }
 
 #[test]

@@ -49,3 +49,36 @@ fn purge_keeps_the_arrowhead_block_a_leaders_override_names() {
     assert_eq!(r["purged"]["blocks"], json!(["Unused"]), "{r}");
     assert!(s.doc().unwrap().block("MyArrow").is_some());
 }
+
+/// RENAME, USAGE and PURGE must agree on indirect references, including numeric overrides.
+#[test]
+fn rename_keeps_style_and_entity_arrow_targets_reachable() {
+    use cadcraft_engine::doc::{Common, Leader, Space};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    for name in ["45", "Unused"] {
+        d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+    }
+    d.dim_styles.push(DimStyle { name: "Dots".into(), leader_arrow_block: " 45 ".into(), ..Default::default() });
+    let leader = Leader {
+        vertices: vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: [("DIMLDRBLK".into(), json!(45))].into_iter().collect(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
+    let before = d.clone();
+    s.execute("rename", &json!({"table":"block", "from":"45", "to":"Pointer"})).unwrap();
+    let report = s.execute("usage", &json!({"type":"blocks"})).unwrap();
+    let pointer = report["items"].as_array().unwrap().iter().find(|row| row["name"] == "Pointer").unwrap();
+    assert_eq!(pointer["entities"], 1);
+    assert_eq!(pointer["references"], 1);
+    assert_eq!(pointer["used"], true);
+    assert_eq!(pointer["empty"], false);
+    let purged = s.execute("purge", &json!({"type":"blocks"})).unwrap();
+    assert_eq!(purged["purged"]["blocks"], json!(["Unused"]));
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap(), &before);
+}

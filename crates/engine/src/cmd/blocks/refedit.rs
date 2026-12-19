@@ -608,6 +608,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
                 ));
             }
             // The file first: when it can't be written the edit stays open (Discard ends it).
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::cmd::file::check_output(s, "refclose", &x.real)?;
             written = Some(write_back(&nd, &r, x)?);
         }
     }

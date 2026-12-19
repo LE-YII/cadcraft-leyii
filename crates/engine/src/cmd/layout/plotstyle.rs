@@ -15,8 +15,9 @@
 use cadcraft_doc::{Drawing, PlotStyle, PlotStyleKind, PlotStyleTable};
 use serde_json::{Value, json};
 
-use super::super::targets;
-use super::{CommandSpec, Result, Session, bad, str_param};
+use super::super::{CommandSpec, bad, str_param, targets};
+use crate::cmd::plotstyle_folder::{in_drawing, missing_folder_table};
+use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -100,10 +101,6 @@ fn run_plotstyle(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------- STYLESMANAGER ----------
 
-fn in_drawing(d: &Drawing, name: &str) -> bool {
-    d.plot_style_tables.iter().any(|x| x.name.eq_ignore_ascii_case(name.trim()))
-}
-
 fn in_folder(name: &str) -> bool {
     cadcraft_doc::plot_style_folder_table(name).is_some()
 }
@@ -178,23 +175,9 @@ fn write_folder(cmd: &str, t: &PlotStyleTable) -> Result<()> {
 /// whatever later happens to the file. A table the drawing already has is left as it is.
 /// Returns whether a copy was taken.
 pub(super) fn keep_folder_copy(d: &mut Drawing, name: &str) -> bool {
-    let name = name.trim();
-    if !needs_folder_copy(d, name) {
-        return false;
-    }
-    match cadcraft_doc::plot_style_folder_table(name) {
-        Some(t) => {
-            store(d, t);
-            true
-        }
-        None => false,
-    }
-}
-
-/// Whether the drawing lacks the folder table `name`, which `keep_folder_copy` would copy in.
-fn needs_folder_copy(d: &Drawing, name: &str) -> bool {
-    let name = name.trim();
-    !cadcraft_doc::no_plot_style_table(name) && !in_drawing(d, name) && cadcraft_doc::plot_style_folder_table(name).is_some()
+    let Some(table) = missing_folder_table(d, name) else { return false };
+    d.plot_style_tables.push(table);
+    true
 }
 
 /// `name` as Model's page setup keeps it: empty for no table.
@@ -211,14 +194,14 @@ fn model_differs(d: &Drawing, name: &str) -> bool {
 
 /// Whether choosing `name` would change `d`: Model's table (`model`), or a folder copy the
 /// drawing lacks. Read first, as changing the drawing copies it and records an undo step.
-pub(crate) fn table_choice_changes(d: &Drawing, name: &str, model: bool) -> bool {
-    (model && model_differs(d, &model_name(name))) || needs_folder_copy(d, name)
+pub(super) fn table_choice_changes(d: &Drawing, name: &str, model: bool) -> bool {
+    (model && model_differs(d, &model_name(name))) || missing_folder_table(d, name).is_some()
 }
 
 /// Remember `name` as Model's plot style table. Model keeps no other page settings here, so its
 /// page setup is the one the DXF writer gives it otherwise, with this table; `"None"` or an empty
 /// name clears it. A folder table is copied into the drawing. Returns whether anything changed.
-pub(crate) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
+pub(super) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
     let name = model_name(name);
     let changed = model_differs(d, &name);
     if changed {
@@ -227,19 +210,6 @@ pub(crate) fn set_model_table(d: &mut Drawing, name: &str) -> bool {
             .plot_style_table = name.clone();
     }
     keep_folder_copy(d, &name) || changed
-}
-
-/// Copy into `d` every folder table its page setups (each layout's and Model's) use that it
-/// doesn't have yet, so a saved drawing carries all its plot style tables (like the built-in
-/// ones, it then plots the same on a computer without the files). Returns whether anything was
-/// copied.
-pub(crate) fn keep_used_folder_copies(d: &mut Drawing) -> bool {
-    let used: Vec<String> = d.layouts.iter().map(|l| &l.page).chain(d.model_page.as_ref()).map(|page| page.plot_style_table.clone()).collect();
-    let mut copied = false;
-    for name in used {
-        copied |= keep_folder_copy(d, &name);
-    }
-    copied
 }
 
 /// Which table `name` an action works on: `where` when given, else the drawing's (the one its
@@ -549,7 +519,7 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(_path) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        crate::file_access::check_write(_path).map_err(|e| bad(cmd, e))?;
+                        crate::cmd::file::check_output(s, cmd, _path)?;
                         crate::atomic_write::write_atomic(std::path::Path::new(_path), text.as_bytes())
                             .map_err(|e| bad(cmd, format!("{_path}: {e}")))?;
                         Ok(json!({ "name": name, "path": _path, "bytes": text.len() }))

@@ -34,7 +34,10 @@ use pen::Pen;
 
 pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
 pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe, reads_solid as hatch_reads_solid};
+pub use hatch::{
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe,
+    reads_solid as hatch_reads_solid,
+};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 
@@ -523,7 +526,9 @@ impl<'a> Builder<'a> {
     /// marking the list truncated when a cap left part of the region out of them (#3636).
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
-        self.list.truncated |= !whole;
+        if !whole {
+            self.list.mark_omitted();
+        }
         tris
     }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
@@ -657,7 +662,7 @@ impl<'a> Builder<'a> {
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
             };
         if !ok {
-            self.list.truncated = true;
+            self.list.mark_omitted();
         }
         ok
     }
@@ -676,7 +681,7 @@ impl<'a> Builder<'a> {
     /// be refused.
     fn spend(&mut self) {
         self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
-        self.list.truncated = true;
+        self.list.mark_omitted();
     }
     /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
     /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
@@ -693,7 +698,7 @@ impl<'a> Builder<'a> {
             && self.points.fetch_add(n, Relaxed).saturating_add(n) <= self.max_points
             && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
-            self.list.truncated = true;
+            self.list.mark_omitted();
         }
         ok
     }

@@ -16,8 +16,9 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use self::load::{Outcome, Sym};
-use super::{InsStage, InsertM, insert_with, valid_block_name};
-use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_param, point_value, str_param};
+use super::insert::{InsertM, scale_param};
+use super::{insert_with, valid_block_name};
+use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_param, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -181,21 +182,6 @@ fn attach(s: &mut Session, name: &str, path: &str, overlay: bool) -> Result<Stri
     *s.doc_mut()? = d;
     echo_all(s, &out);
     Ok(name.to_string())
-}
-
-/// The X/Y scale factors of a JSON `scale` (a number or [x, y]).
-fn scale_param(cmd: &str, p: &Value) -> Result<Vec2> {
-    let scale = match p.get("scale") {
-        Some(v) if v.is_array() => point_value(v).ok_or_else(|| bad(cmd, "`scale` must be a number or [x, y]"))?,
-        _ => {
-            let f = f64_or(p, "scale", 1.0);
-            Vec2::new(f, f)
-        }
-    };
-    if scale.x == 0.0 || scale.y == 0.0 || !scale.x.is_finite() || !scale.y.is_finite() {
-        return Err(bad(cmd, "scale must be a non-zero number"));
-    }
-    Ok(scale)
 }
 
 fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
@@ -597,7 +583,7 @@ impl Interactive for XrefM {
                         return Ok(Step::Continue);
                     }
                 };
-                self.stage = XStage::Insert(Box::new(InsertM { name: Some(key), stage: InsStage::Point, ..InsertM::default() }));
+                self.stage = XStage::Insert(Box::new(InsertM::for_xref(key)));
                 Ok(Step::Continue)
             }
             XStage::Insert(m) => m.input(s, i),

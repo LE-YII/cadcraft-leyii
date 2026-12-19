@@ -781,7 +781,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
-                let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
+                let ready = valid && !(st.edit.is_empty() && st.points.is_empty() && st.handles.is_empty());
                 if ui.add_sized([85., 25.], egui::Button::new(crate::tl!("Cancel"))).clicked() {
                     action = Action::Cancel;
                 }

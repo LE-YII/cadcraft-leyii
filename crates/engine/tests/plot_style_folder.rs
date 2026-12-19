@@ -189,16 +189,22 @@ fn reload_reads_files_added_outside_and_skips_bad_ones() {
 /// File hooks for the tests that save or plot (the hooks are process-wide, so both share one set).
 /// The writer refuses a drawing whose layout names a table the drawing doesn't carry.
 fn with_io() -> Session {
-    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
-        read: |_, _| Err("no reader in this test".into()),
-        write: |d, _| {
-            let missing = d.layouts.iter().any(|l| {
-                let n = l.page.plot_style_table.trim();
-                n.eq_ignore_ascii_case("carried.ctb") && !d.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(n))
-            });
-            if missing { Err("the layout's table is not in the drawing".into()) } else { Ok(b"0\nEOF\n".to_vec()) }
-        },
-        plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        assert!(cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+            read: |_, _| Err("no reader in this test".into()),
+            write: |d, path| {
+                if path.ends_with("reject-encoding.dxf") {
+                    return Err("test encoder refused".into());
+                }
+                let missing = d.layouts.iter().any(|l| {
+                    let n = l.page.plot_style_table.trim();
+                    n.eq_ignore_ascii_case("carried.ctb") && !d.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(n))
+                });
+                if missing { Err("the layout's table is not in the drawing".into()) } else { Ok(b"0\nEOF\n".to_vec()) }
+            },
+            plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+        }))
     });
     session()
 }
@@ -346,4 +352,31 @@ fn a_folder_rename_that_cant_remove_the_old_file_keeps_one_copy() {
     assert!(s.execute("stylesmanager", &json!({"action": "rename", "name": "stuck.ctb", "to": "freed", "where": "folder"})).is_err());
     assert_eq!(source(&mut s, "stuck.ctb").as_deref(), Some("folder"), "the table keeps its old name");
     assert!(source(&mut s, "freed.ctb").is_none(), "and isn't held twice");
+}
+
+#[test]
+fn failed_save_does_not_commit_staged_plot_tables() {
+    let mut s = with_io();
+    let dir = TempDir::new("staged-table");
+    s.execute("pagesetup", &json!({"layout":"Layout1", "plotStyleTable":"staged.ctb"})).unwrap();
+    s.execute("stylesmanager", &json!({"action":"new", "name":"staged.ctb", "where":"folder"})).unwrap();
+    let st = s.state().unwrap();
+    let (original, saved, title, undo) = (st.doc.clone(), st.saved.clone(), st.title.clone(), st.undo.len());
+    assert!(original.plot_style_tables.is_empty());
+    dir.file("not-a-directory", b"obstruction");
+    for (cmd, name) in [("saveas", "reject-encoding.dxf"), ("qsave", "not-a-directory/output.dxf")] {
+        let err = s.execute(cmd, &json!({"path":dir.path_str(name)})).unwrap_err();
+        if cmd == "saveas" {
+            assert!(err.to_string().contains("test encoder refused"), "{err}");
+        }
+        let st = s.state().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&st.doc, &original));
+        assert!(std::sync::Arc::ptr_eq(&st.saved, &saved));
+        assert!(st.path.is_none() && st.is_dirty());
+        assert_eq!(st.title, title);
+        assert_eq!(st.undo.len(), undo);
+    }
+    s.execute("saveas", &json!({"path":dir.path_str("good.dxf")})).unwrap();
+    assert_eq!(source(&mut s, "staged.ctb").as_deref(), Some("drawing"));
+    assert!(!s.state().unwrap().is_dirty());
 }

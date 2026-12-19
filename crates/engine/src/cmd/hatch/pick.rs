@@ -6,7 +6,8 @@ use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, closed_loop, loops_at, loops_from_handles};
+use super::settings::HatchSettings;
+use super::trace::{closed_loop, loops_at, loops_from_handles};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -79,7 +80,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         for h in hs {
             match d.entity(h) {
-                Some(e) if closed_loop(d, e).is_some() => picks.handles.push(h),
+                Some(e) if closed_loop(e).is_some() => picks.handles.push(h),
                 _ => return Err(bad("hatchpick", format!("{} is not a closed object", h.hex()))),
             }
         }
@@ -119,7 +120,7 @@ impl Session {
             settings.lines = pattern.lines;
         }
         let picker = HatchPickM { mode: Some(mode), picks: Vec::new(), preview_settings: Some(settings) };
-        self.launch_interactive("hatchpick", super::has_doc, Box::new(picker))
+        self.launch_interactive("hatchpick", crate::cmd::has_doc, Box::new(picker))
     }
 }
 
@@ -213,7 +214,7 @@ impl Interactive for HatchPickM {
                 let room = MAX_PICKS.saturating_sub(self.count());
                 let closed: Vec<Handle> = {
                     let d = s.doc()?;
-                    hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| closed_loop(d, e).is_some())).take(room).collect()
+                    hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| closed_loop(e).is_some())).take(room).collect()
                 };
                 let others = hs.len().saturating_sub(closed.len());
                 if !closed.is_empty() {

@@ -1,4 +1,8 @@
-use super::*;
+use cadcraft_doc::{EntityKind, Handle, Space, Viewport};
+use cadcraft_geom::{Bounds2, Vec2};
+use serde_json::{Value, json};
+
+use crate::Session;
 
 fn session_with_model() -> Session {
     let mut s = Session::new();
@@ -355,6 +359,21 @@ fn pagesetup_device_paper_sets_the_layout_paper_units() {
 }
 
 #[test]
+fn pagesetup_rejects_malformed_margins_without_changing_the_layout() {
+    let mut s = Session::new();
+    let query = json!({"layout": "Layout1"});
+    let before = s.execute("pagesetup", &query).unwrap();
+    let undo = s.state().unwrap().undo.len();
+    for margins in [json!([1, 2, null, 3, 4]), json!(["bad", 1, 2, 3, 4]), json!([1, 2, 3, 1001])] {
+        let params = json!({"layout": "Layout1", "paper": "A3", "margins": margins});
+        let err = s.execute("pagesetup", &params).unwrap_err();
+        assert!(err.to_string().contains("margins"), "{err}");
+        assert_eq!(s.execute("pagesetup", &query).unwrap(), before);
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+    }
+}
+
+#[test]
 fn pagesetup_paper_table() {
     let mut s = Session::new();
     let r = s.execute("pagesetup", &json!({"layout": "Layout1", "paper": "A3", "landscape": true, "margins": [5, 5, 5, 5]})).unwrap();
@@ -430,22 +449,10 @@ fn pagesetup_same_paper_keeps_explicit_paper_units() {
     assert_eq!(units(&s), Some(true), "a different paper still sets the units");
 }
 
-fn fake_plot(d: &Drawing, space: &Space, opts: &Value) -> std::result::Result<Vec<u8>, String> {
-    let _ = d;
-    Ok(format!("%PDF-1.4 fake {space:?} {opts}").into_bytes())
-}
-
 #[test]
 fn plot_goes_through_the_hook() {
-    super::super::file::set_io(super::super::file::IoHooks {
-        read: |_, _| Err("no reader in tests".into()),
-        write: |_, _| Err("no writer in tests".into()),
-        plot: Some(fake_plot),
-    });
+    super::super::file::install_test_io();
     let mut s = session_with_model();
-    if io().and_then(|h| h.plot).is_none() {
-        return; // another test installed hooks without a plotter first
-    }
     let r = s.execute("plot", &json!({"layout": "Layout1", "paper": "A4"})).unwrap();
     let data = super::super::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
     let text = String::from_utf8(data).unwrap();
@@ -521,6 +528,23 @@ fn hostile_layout_params() {
 }
 
 #[test]
+fn mspace_picks_the_topmost_active_viewport_unless_given_a_handle() {
+    let mut s = Session::new();
+    s.execute("layout.new", &json!({"name": "Overlap", "viewport": false})).unwrap();
+    s.execute("layout.set", &json!({"name": "Overlap"})).unwrap();
+    let rect = json!({"p1": [0, 0], "p2": [100, 100]});
+    let bottom = s.execute("mview", &rect).unwrap()["viewports"][0].clone();
+    let top = s.execute("mview", &rect).unwrap()["viewports"][0].clone();
+    let at = json!({"at": [50, 50]});
+    assert_eq!(s.execute("mspace", &at).unwrap()["viewport"], top);
+    s.execute("pspace", &json!({})).unwrap();
+    assert_eq!(s.execute("mspace", &json!({"handle": bottom, "at": [50, 50]})).unwrap()["viewport"], bottom);
+    s.execute("pspace", &json!({})).unwrap();
+    s.execute("mview", &json!({"option": "off", "handles": [top]})).unwrap();
+    assert_eq!(s.execute("mspace", &at).unwrap()["viewport"], bottom);
+}
+
+#[test]
 fn mspace_edits_model_through_viewport() {
     let mut s = session_with_model();
     let before = s.doc().unwrap().model.len();
@@ -572,14 +596,7 @@ fn plot_help_names_the_device_and_the_built_in_devices() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn plot_path_extension_picks_the_format_like_export() {
-    super::super::file::set_io(super::super::file::IoHooks {
-        read: |_, _| Err("no reader in tests".into()),
-        write: |_, _| Err("no writer in tests".into()),
-        plot: Some(fake_plot),
-    });
-    if io().and_then(|h| h.plot).is_none() {
-        return; // another test installed hooks without a plotter first
-    }
+    super::super::file::install_test_io();
     let mut s = session_with_model();
     let dir = std::env::temp_dir().join(format!("cadcraft-plot-ext-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -785,4 +802,45 @@ fn layout_set_falls_back_to_sheet_when_all_layers_hidden() {
     assert!((v.center.x - expected_center.x).abs() < 1e-6, "center.x={}", v.center.x);
     assert!((v.center.y - expected_center.y).abs() < 1e-6, "center.y={}", v.center.y);
     assert!((v.height - expected_height).abs() < 1e-6, "height={}", v.height);
+}
+
+#[test]
+fn locked_viewport_rejects_the_whole_batch_in_either_order() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let h = s.execute("mview", &json!({"p1":[1,1], "p2":[100,50], "count":2})).unwrap()["viewports"].clone();
+    s.execute("viewport.set", &json!({"handle":h[1], "locked":true})).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let undo = s.state().unwrap().undo.len();
+    for handles in [h.clone(), json!([h[1], h[0]])] {
+        let err = s.execute("viewport.set", &json!({"handles": handles, "center":[123,456]})).unwrap_err();
+        assert!(err.to_string().contains("locked"));
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+    }
+    let r = s.execute("viewport.set", &json!({"handles": h, "center":[123,456], "locked":false})).unwrap();
+    for v in r.as_array().unwrap() {
+        assert_eq!(v["viewCenter"], json!([123.0, 456.0]));
+        assert_eq!(v["locked"], false);
+    }
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.undo().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
+}
+
+#[test]
+fn viewport_queries_and_unchanged_properties_leave_no_undo_step() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let h = s.execute("mview", &json!({"p1":[1,1], "p2":[100,50]})).unwrap()["viewports"][0].clone();
+    let before = s.state().unwrap().doc.clone();
+    let undo = s.state().unwrap().undo.len();
+    let revision = s.state().unwrap().revision;
+    let props = s.execute("viewport.set", &json!({"handle":h})).unwrap();
+    assert!(props[0]["locked"].is_boolean());
+    let again = s.execute("viewport.set", &json!({"handle":h,"locked":props[0]["locked"]})).unwrap();
+    assert_eq!(props, again);
+    let st = s.state().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+    assert_eq!((st.undo.len(), st.revision), (undo, revision));
 }

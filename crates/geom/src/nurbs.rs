@@ -594,7 +594,7 @@ impl Spline {
     /// span, as for the arc length). From the start point, a whole spline's term is the area it
     /// encloses with the chord back from its end.
     pub fn area_term_between(&self, a: f64, b: f64, origin: Vec2) -> f64 {
-        if !self.is_valid() || !(a.is_finite() && b.is_finite() && origin.x.is_finite() && origin.y.is_finite()) {
+        if !(self.is_valid() && a.is_finite() && b.is_finite() && origin.is_finite()) {
             return 0.0;
         }
         let (lo, hi) = self.domain();

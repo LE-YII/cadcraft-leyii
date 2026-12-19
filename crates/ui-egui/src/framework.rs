@@ -81,16 +81,14 @@ pub fn install_headless(ctx: &egui::Context) {
 
 /// Who CADCraft is to the framework's dock and dialogs (the update dialogs show its name and icon).
 pub(crate) fn host() -> Arc<Host> {
-    host_for_language("en")
+    host_for_language(None)
 }
 
-fn host_for_language(language: &str) -> Arc<Host> {
+fn host_for_language(language: Option<&crate::i18n::FrameworkLanguage>) -> Arc<Host> {
     let mut builder = Host::builder(AppInfo { id: "cadcraft", name: "CADCraft", version: env!("CARGO_PKG_VERSION") })
         .icon_png(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png"));
-    if language == "zh" {
-        let catalog = crate::i18n::framework_chinese();
-        let lang = catalog.from_code("zh").expect("Chinese is offered");
-        builder = builder.i18n(catalog).lang(lang);
+    if let Some((catalog, lang)) = language {
+        builder = builder.i18n(Arc::clone(catalog)).lang(*lang);
     }
     Arc::new(builder.build())
 }
@@ -148,8 +146,9 @@ impl CadApp {
     /// warning, Drawing Recovery, an egui modal), the runtime blocks the panels floated into windows of their own.
     fn frame_input(&mut self, ctx: &egui::Context, output: FrameOutput) -> FrameInput {
         self.queue_fired_edits(ctx, &output.fired);
-        let language = if self.language() == "zh" { "zh" } else { "en" };
-        if self.framework_host.language_code() != language {
+        let language = if self.language() == "zh" { crate::i18n::framework_chinese() } else { None };
+        let code = if language.is_some() { "zh" } else { "en" };
+        if self.framework_host.language_code() != code {
             self.framework_host = host_for_language(language);
         }
         let mode = match self.ui.theme.resolve(ctx.system_theme()) {
@@ -157,7 +156,7 @@ impl CadApp {
             egui::Theme::Dark => craft_theme::Mode::Dark,
         };
         let mut root = RootEnv::new().mode(mode).scale(Scale::new(self.options.interface_scale));
-        if language == "zh" {
+        if language.is_some() {
             // Short command names are hard-coded; the panel names use the host's translated DockCommandWords.
             root.values.set(craft_ui::docking::DockCommandNames::Panel);
         }

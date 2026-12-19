@@ -4,8 +4,9 @@ mod matching;
 mod prompts;
 mod state_prompts;
 
+use super::resources;
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Layer, Lineweight};
+use cadcraft_doc::{Layer, Lineweight};
 use serde_json::{Value, json};
 
 use super::machines::SelectRun;
@@ -114,21 +115,7 @@ fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {
 /// Lower-case names of layers that have objects on them (model, layouts and block definitions),
 /// or that proxy graphics draw on: AutoCAD keeps those too.
 pub fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
-    let mut set = std::collections::HashSet::new();
-    let ents = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
-    for e in ents.take(5_000_000) {
-        if !set.contains(&e.common.layer.to_ascii_lowercase()) {
-            set.insert(e.common.layer.to_ascii_lowercase());
-        }
-        // An attribute can sit on a layer of its own.
-        for layer in super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_ref()) {
-            set.insert(layer.to_ascii_lowercase());
-        }
-        if let EntityKind::Unknown(u) = &e.kind {
-            set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
-        }
-    }
-    set
+    resources::all_entities(d).take(resources::MAX_SCAN).flat_map(resources::layers).map(str::to_ascii_lowercase).collect()
 }
 
 pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {
@@ -262,30 +249,13 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(nn) = new_name {
         l.name = nn.clone();
         cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LAYER"], &old, &nn);
-        // Re-point entities in model space, every layout and every block definition.
-        repoint(&mut d.model, &old, &nn);
-        for layout in &mut d.layouts {
-            repoint(&mut layout.entities, &old, &nn);
-        }
-        for block in d.blocks.values_mut() {
-            if block.entities.iter().any(|e| e.common.layer.eq_ignore_ascii_case(&old)) {
-                repoint(&mut std::sync::Arc::make_mut(block).entities, &old, &nn);
-            }
-        }
+        resources::rename_layer(d, &old, &nn)?;
         merge::rename_in_viewports(d, &old, &nn);
-        d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
     }
     ok()
-}
-
-fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
-    let hs: Vec<_> = store.iter().filter(|e| e.common.layer.eq_ignore_ascii_case(old)).map(|e| e.handle).collect();
-    for h in hs {
-        store.modify(h, |e| e.common.layer = new.to_string());
-    }
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
@@ -314,13 +284,14 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
-    if used_layers(d).contains(&name.to_ascii_lowercase()) {
+    if resources::all_entities(d).flat_map(resources::layers).any(|n| n.eq_ignore_ascii_case(&name)) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
+    let d = s.doc_mut()?;
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
     ok()

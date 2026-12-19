@@ -892,7 +892,7 @@ fn changed() {
 }
 
 /// The generation now, taken before a lookup whose answer [`keep`] may cache.
-fn lookup_generation() -> u64 {
+pub(crate) fn lookup_generation() -> u64 {
     LOOKUP_GENERATION.load(Ordering::Acquire)
 }
 

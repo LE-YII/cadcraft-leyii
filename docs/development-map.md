@@ -1,6 +1,5 @@
 # CADCraft 开发地图
 
-> 更新：2026-10-28。功能基线 `main@07c6238f`，包含本次工作流/构建修订。
 > 本文负责快速定位；架构事实见 [architecture.md](architecture.md)，
 > 按改动选择检查见 [development-workflow.md](development-workflow.md)。
 > 不再要求 Agent 在每个任务开始时通读整套文档。
@@ -11,12 +10,6 @@
 的 `56542407292b911ad30523cfcfa987923fe2f8e2`（0.13.0）独立开发。
 它通过镜像建立，不是 GitHub fork 关系。
 
-截至功能基线，本方已有 8 个提交：开发文档、简体中文补全、
-隐藏菜单栏恢复入口、恢复对话框排版/双击交互、默认布局名显示修正，
-以及移除 GitHub Actions。旧版“代码零修改、差异仅为文档”的描述已失效。
-
-工作副本的 `origin` 是相邻本地裸仓库 `../cadcraft.git`；
-2026-10-28 已修复搬迁前的失效绝对路径。裸仓库有独立的上游 fetch 与本方 push URL。
 用 `git remote -v` 确认当前配置，不要把 upstream 和本方仓库混淆。
 常规开发不使用 `push --mirror`；同步/提交/推送需用户明确请求。
 
@@ -32,23 +25,41 @@
 | 代码绘制图标 | `ui-egui/src/icons.rs` |
 | 中文与其他语言 | `ui-egui/src/i18n.rs`、`i18n/*.tsv`；中文 `i18n/zh.tsv` |
 | 命令行输入体验 | `ui-egui/src/cmdline.rs` + `engine/src/session/cmdline.rs` |
-| 新命令、已有绘图命令行为 | `engine/src/cmd/<分类>.rs`；注册入口 `cmd::command_specs()` |
-| 逐点/关键词交互流程 | 对应命令的 Interactive 实现 + `engine/src/prompt.rs`、`session/interactive.rs` |
+| 新命令、已有绘图命令行为 | `engine/src/cmd/` 分类模块；注册入口 `engine/src/cmd.rs` 的 `command_specs()` |
+| 逐点/关键词交互流程 | 对应命令的 Interactive 实现 + `engine/src/prompt.rs`、`engine/src/session/interactive.rs` |
+| 填充、渐变、边界与面域 | `engine/src/cmd/hatch.rs` 注册命令；`hatch/{create,settings,interactive}.rs` 负责创建、参数及提示；`hatch/patfile.rs` 管理共享图案（显式加载立即生效，随 HATCH 传入的定义在创建成功后共享），`hatch/boundary.rs` 处理 BOUNDARY 和 REGION |
+| 填充边界追踪与关联更新 | `engine/src/cmd/hatch/trace.rs` 共用曲线展开、吸附与圆弧还原；`assoc.rs` 负责关联更新，`edit.rs` 和 `pick.rs` 分别处理编辑和拾取 |
 | 对象捕捉、极轴、追踪 | `engine/src/snap.rs`、`snap/` |
-| 选择、夹点 | `engine/src/select.rs`、`grips.rs`；前端 `ui-egui/src/canvas/` |
+| 选择、夹点 | `engine/src/select.rs`、`engine/src/grips.rs`；前端 `ui-egui/src/canvas/` |
+| 距离、坐标、面积与体积 | `engine/src/cmd/inquiry.rs` 注册；`inquiry/{distance,point,area}.rs` 处理测量，`measure.rs` 共用单位格式和长度输入，`arcs.rs` 处理圆弧 |
+| 对象与文字查询、分析报告 | `engine/src/cmd/inquiry/query.rs` 处理 `drawing.inspect`、`entities`、`texts`；`list.rs` 格式化 LIST 和状态，`self_check.rs` 汇总分析诊断 |
+| COUNT 与 COMPARE | `engine/src/cmd/inquiry/count.rs` 和 `file/compare.rs` 分别定义几何签名，只共用 `helpers::round_geometry` 的精度规则 |
+| 图层、线型与标注样式引用 | `engine/src/cmd/resources.rs`；重命名、删除和清理共用引用规则，核对 `inquiry/usage.rs` 与 `blocks/purge.rs` |
+| 块定义、列表与动态属性 | `engine/src/cmd/blocks.rs` 注册并校验块名；`blocks/definition.rs` 定义与重定义，`blocks/catalog.rs` 列表、面板与动态属性，`blocks/wblock_pick.rs` 交互拾取 |
+| INSERT、MINSERT、ATTDEF | `engine/src/cmd/blocks/insert.rs` 先校验放置与阵列参数，`insert_file.rs` 导入图纸，`attribs.rs` 共用 INSERT 与 ATTSYNC 的属性构造；`blocks/insert/{interactive,attributes}.rs` 处理交互与属性核对；属性定义在 `blocks/attdef.rs` |
+| 块依赖与文字样式引用 | `engine/src/cmd/blocks/references.rs`、`props.rs`；跨空间修改复用 `resources::repoint` |
 | 块编辑器、原位编辑、外部参照 | `engine/src/cmd/blocks/{bedit,refedit,xref}.rs`、`engine/src/blockedit.rs` |
 | 几何算法 | `geom/src/` |
 | 实体定义和存储 | `doc/src/entity.rs`、`entity/`、`store.rs`、`lib.rs` |
 | 约束与自由度 | `constraints/src/`；引擎联动 `engine/src/cmd/constraints.rs` |
-| AutoLISP | `engine/src/lisp/`、`cmd/lisp.rs` |
+| AutoLISP | `engine/src/lisp/`、`engine/src/cmd/lisp.rs` |
 | 显示列表、线型、填充、文字、标注 | `render/src/pipeline.rs` 及对应模块 |
 | GPU、平移缩放、后台重建 | `render/src/mesh.rs`、`render/src/viewports.rs`、`ui-egui/src/gpu.rs`、`gpu/pan.rs`、`canvas/rebuild.rs`、`canvas/list.rs` |
 | DXF 读写、未建模数据往返 | `io/src/dxf_read/`、`dxf_write/`、`dxf_raw.rs`、`doc/src/foreign.rs` |
-| Windows 图纸占用、只读打开、另存 | `engine/src/drawlock/windows.rs`、`engine/src/cmd/file.rs`、`ui-egui/src/opening.rs`、`ui-egui/src/menus.rs` |
-| DWG | `dwg/src/lib.rs` + `io/src/lib.rs` 的桥接；原生可用 |
+| 文件模态框优先级 | `ui-egui/src/modal.rs` 的 `FilePrompt`；业务状态留在 `closing`、`save_loss`、`save_changed`、`opening`、`autosave` |
+| 文件命令与文档切换 | `engine/src/cmd/file.rs` 负责注册、公共入口、浏览器文件交付和文档生命周期；脚本在 `file/script.rs` |
+| OPEN、后台读取与 RECOVER 来源状态 | `engine/src/cmd/file/open.rs` 的 `DrawingSource`；恢复入口 `engine/src/cmd/audit.rs` |
+| QSAVE、SAVEAS、document.bytes | `engine/src/cmd/file/save.rs`；保存图纸时由 `plotstyle_folder::save_snapshot` 暂存引用表，交付成功才提交；备份策略 `file/backup.rs`，版本及格式丢失提示 `file/loss.rs` |
+| IMPORT、PDFIMPORT、EXPORT | `engine/src/cmd/exchange.rs` 注册，`exchange/{import,export}.rs` 负责命令；与 OPEN 共用 `file/pdf.rs`，与保存共用 `file/save.rs` 的 `encode_output` |
+| 布局、图纸空间视口 | `engine/src/cmd/layout.rs` 注册；`layout/{tabs,prompts,saveas}.rs` 管理布局，`params.rs` 共用名称解析及默认布局；`viewport_ops.rs` 负责视口构造、命中测试与批量修改，`viewports.rs` 处理 MVIEW 选项和裁剪，`vplayer.rs` 处理图层提示 |
+| PAGESETUP、PLOT、EXPORTPDF | `engine/src/cmd/layout/{pagesetup,plot,plot_prompts}.rs`；设备和样式见 `engine/src/cmd/plotters.rs`、`layout/plotstyle.rs` |
+| PREVIEW、PUBLISH、PDFBOOK | `engine/src/cmd/exchange/preview.rs` 生成预览；`exchange/publish.rs` 按布局或图框分组；PUBLISH 在调用第一个 PLOT 前检查整批输出文件名冲突 |
+| Windows 图纸占用、只读打开、另存 | `engine/src/drawlock/windows.rs`、`engine/src/cmd/file/{open,save}.rs`、`ui-egui/src/opening.rs`、`ui-egui/src/menus.rs` |
+| DWG | 根 `Cargo.toml` 固定外部 `craft-dwg`，桥接见 `io/src/lib.rs`；原生可用 |
 | PDF/SVG/PNG、打印样式/设备 | `io/src/{pdf,svg,plotter}.rs`、`render/src/raster.rs` |
-| 原生启动、文件/窗口服务 | `apps/cadcraft/src/main.rs`、`launch_args.rs`、`build.rs` |
-| 控制接口 | `ui-egui/src/control.rs` + `apps/cadcraft/src/control_server.rs` |
+| 三端共享文件适配器 | `apps/cadcraft-host/src/lib.rs` + `engine/src/cmd/file/services.rs`；各格式接口和可选回退在 `file/hooks.rs` |
+| 原生启动、文件/窗口服务 | `apps/cadcraft/src/main.rs`、`launch_args.rs`、`apps/cadcraft/build.rs` |
+| 控制接口 | 桌面和无界面共用 `engine/src/control.rs`；桌面入口 `ui-egui/src/control.rs` + `apps/cadcraft/src/control_server.rs` |
 | MCP | `mcp/src/{tools,server,backend,control_token}.rs` |
 | CLI | `apps/cadcraft-cli/src/args.rs`、`commands.rs` 和各子命令文件 |
 | 浏览器宿主 | `apps/cadcraft-web/src/main.rs`、`host.rs`、`upload.rs`、`download.rs` |
@@ -67,7 +78,9 @@
 **实体：** 增加 EntityKind 后，搜索现有相似类型的所有分发：
 类型名/DXF 名、几何分解、变换、边界、夹点、有限性验证，再补渲染、
 DXF 读写与往返测试；还需考虑选择/捕捉、约束及未支持行为。
-不能把“修改固定 6 处”当成完整性保证。
+在 `engine/tests/it/entity_capabilities.rs` 增加代表用例（穷尽匹配会提示缺行），
+运行 `cargo test --locked -p cadcraft-engine --test it entity_capabilities::`。
+矩阵检查渲染、框选、平移及 R2018 DXF 往返，不替代子类型、旧版降级或 DWG 测试。
 
 **UI：** 复用已有窗口/控件和令牌，局部调尺寸/spacing 即可；
 绘图动作走命令，复用的界面动作走 UI_COMMANDS。
@@ -84,7 +97,7 @@ DXF 读写与往返测试；还需考虑选择/捕捉、约束及未支持行为
 - UI 集成主入口：`crates/ui-egui/tests/it/main.rs`；
   另有独立测试 target，先按文件名确认再运行。
 - 本分支新增的恢复/菜单栏测试：
-  `tests/it/recovery_dialog.rs`、`tests/it/tab_strip_menubar.rs`。
+  `ui-egui/tests/it/recovery_dialog.rs`、`ui-egui/tests/it/tab_strip_menubar.rs`。
 - 中文/语言机制：`ui-egui/src/i18n/tests.rs`。
 - 测试数量、文件数会变，使用 `cargo xtask stats` 按需统计；
   不要求每个任务重新全仓计数。
@@ -104,7 +117,7 @@ cargo run -p cadcraft-cli -- run --script-file drawing.scr --export out.png
 
 发布才用 `cargo build --release -p cadcraft -p cadcraft-cli`。
 跨层/发布前完整验证用 `cargo xtask ci`。
-浏览器任务才需要 WASM target 与 trunk。详见 [开发流程](development-workflow.md)。
+完整检查及 Web 编译需要 WASM target；运行浏览器应用另需 trunk。详见 [开发流程](development-workflow.md)。
 
 ## 文档职责
 

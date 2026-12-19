@@ -22,6 +22,7 @@ mod mtext;
 pub mod shx;
 mod stroke;
 pub mod subset;
+pub mod substitution;
 pub mod ttf;
 pub mod windows;
 
@@ -32,6 +33,12 @@ pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, 
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
+
+/// Cache key for geometry that depends on resolved text styles. Keep the
+/// counters separate: a substitution need not change either font registry.
+pub fn geometry_generation() -> (u64, u64, u64) {
+    (ttf::lookup_generation(), shx::generation(), substitution::generation())
+}
 
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
@@ -354,28 +361,53 @@ impl TextFont {
     /// as a TrueType font; else the stroke font (which also draws the characters a missing big
     /// font would have). `vertical` is the style's vertical flag, honoured by fonts made for it.
     pub fn resolve_style(font: &str, big_font: &str, vertical: bool) -> TextFont {
-        if let Some(f) = ttf::find(font) {
+        Self::resolve_reporting(font, big_font, vertical, |_, _, _| {})
+    }
+
+    /// Use the renderer's lookup order, reporting only requested fonts that were
+    /// unavailable. Arguments are (requested, replacement, is_big_font). A stroke
+    /// replacement can use a different installed outline face for each missing glyph.
+    pub fn resolve_reporting(font: &str, big_font: &str, vertical: bool, mut missing: impl FnMut(&str, &str, bool)) -> TextFont {
+        let n = font.trim();
+        // DWG styles often omit both .shx suffixes. A paired big font identifies
+        // a stroke style: e.g. COMPLEX + GBCBIG must not silently bind to a
+        // same-named system TrueType file and discard the Chinese big font.
+        let paired = !big_font.trim().is_empty() && !n.contains(['.', ' ']);
+        if !paired && let Some(f) = ttf::find(font) {
             return TextFont::Outline(f);
         }
-        let n = font.trim();
         let builtin = n.is_empty() || n.eq_ignore_ascii_case(BUILTIN_FONT);
         let alt = ttf::font_alt();
         let (alt_main, alt_big) = alt.split_once(',').map_or((alt.as_str(), ""), |(a, b)| (a.trim(), b.trim()));
-        let main = if builtin { None } else { shx::find(n).or_else(|| shx::find(alt_main)) };
-        let (big, big_name) = match big_font.trim() {
-            "" => (None, ""),
-            b => match shx::find(b) {
-                Some(f) => (Some(f), b),
-                None => (shx::find(alt_big), alt_big),
-            },
-        };
+        let primary = if builtin { None } else { shx::find(n) };
+        let main_missing = !builtin && primary.is_none();
+        let chosen_main = main_missing.then(|| substitution::get(n, false)).flatten();
+        let alt_main = chosen_main.as_deref().unwrap_or(alt_main);
+        let main = if main_missing { shx::find(alt_main) } else { primary };
+        let b = big_font.trim();
+        let original_big = if b.is_empty() { None } else { shx::find(b) };
+        let big_missing = !b.is_empty() && original_big.is_none();
+        let chosen_big = big_missing.then(|| substitution::get(b, true)).flatten();
+        let alt_big = chosen_big.as_deref().unwrap_or(alt_big);
+        let (big, big_name) = if big_missing { (shx::find(alt_big), alt_big) } else { (original_big, b) };
         if main.is_some() || big.is_some() {
+            if main_missing {
+                missing(n, if main.is_some() { alt_main } else { BUILTIN_FONT }, false);
+            }
+            if big_missing {
+                missing(b, if big.is_some() { alt_big } else { BUILTIN_FONT }, true);
+            }
             return TextFont::Shx(std::sync::Arc::new(shx::ShxText::new(main, big, big_name, vertical)));
         }
-        if builtin {
-            return TextFont::Stroke;
+        let face = if builtin { None } else { ttf::find(alt_main) };
+        let replacement = if face.is_some() { alt_main } else { BUILTIN_FONT };
+        if main_missing {
+            missing(n, replacement, false);
         }
-        ttf::find(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
+        if big_missing {
+            missing(b, replacement, true);
+        }
+        face.map_or(TextFont::Stroke, TextFont::Outline)
     }
     pub fn is_outline(&self) -> bool {
         matches!(self, TextFont::Outline(_))

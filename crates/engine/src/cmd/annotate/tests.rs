@@ -544,6 +544,65 @@ fn typed_dimspace_with_only_nonparallel_targets_preserves_redo() {
 }
 
 #[test]
+fn text_style_rename_follows_cell_and_linetype_references_and_undo() {
+    use cadcraft_doc::{CellStyle, Linetype, TextStyle};
+
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.text_styles.push(TextStyle { name: "Tall".into(), height: 20.0, ..Default::default() });
+    d.table_styles[0].cell_styles.push(CellStyle { name: "Data".into(), text_style: "TALL".into(), ..Default::default() });
+    let mut lt = Linetype::simple("Complex", "", &[2.0, -1.0]);
+    lt.pattern[0].text = Some("Mark".into());
+    lt.pattern[0].style = Some("tall".into());
+    d.linetypes.push(lt);
+    let before = d.clone();
+    assert!(s.execute("style.delete", &json!({ "name": "Tall" })).is_err());
+    s.execute("style.rename", &json!({ "from": "Tall", "to": "Target" })).unwrap();
+    let usage = s.execute("usage", &json!({"type":"textstyles"})).unwrap();
+    let target = usage["items"].as_array().unwrap().iter().find(|r| r["name"] == "Target").unwrap();
+    assert_eq!(target["references"], 2);
+    assert_eq!(target["used"], true);
+    assert_eq!(target["unused"], false);
+    let d = s.doc().unwrap();
+    assert_eq!(d.table_styles[0].cell_styles[0].text_style, "Target");
+    assert_eq!(d.linetype("Complex").unwrap().pattern[0].style.as_deref(), Some("Target"));
+    assert!(d.text_style("Tall").is_none());
+    assert!(s.execute("style.delete", &json!({ "name": "Target" })).is_err());
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap(), &before);
+}
+
+#[test]
+fn text_style_rename_follows_multiline_attribute_and_numeric_dimension_override() {
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "123"})).unwrap();
+    s.execute("style.current", &json!({"name": "Standard"})).unwrap();
+    let att = h(&s.execute("attdef", &json!({"tag": "TAG", "at": [0, 0]})).unwrap());
+    let mt = h(&s.execute("mtext", &json!({"at": [0, 2], "text": "abc", "style": "123"})).unwrap());
+    let dim_h = h(&s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [10, 0], "at": [0, 5]})).unwrap());
+    let d = s.doc_mut().unwrap();
+    let EntityKind::MText(mtext) = d.remove_entity(mt).unwrap().kind.clone() else { panic!("expected MTEXT") };
+    d.modify_entity(att, |e| {
+        let EntityKind::AttDef(a) = &mut e.kind else { panic!("expected ATTDEF") };
+        a.multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: String::new() });
+    })
+    .unwrap();
+    d.modify_entity(dim_h, |e| {
+        let EntityKind::Dimension(dm) = &mut e.kind else { panic!("expected dimension") };
+        dm.overrides.insert("textStyle".into(), json!(123));
+    })
+    .unwrap();
+    s.execute("style.rename", &json!({"from": "123", "to": "Notes"})).unwrap();
+    let EntityKind::AttDef(a) = &s.doc().unwrap().entity(att).unwrap().kind else { panic!("expected ATTDEF") };
+    assert_eq!(a.text.style, "Standard");
+    assert_eq!(a.multiline.as_ref().unwrap().mtext.style, "Notes");
+    assert_eq!(dim(&s, dim_h).overrides["textStyle"], "Notes");
+    let usage = s.execute("usage", &json!({"type":"textstyles"})).unwrap();
+    let notes = usage["items"].as_array().unwrap().iter().find(|r| r["name"] == "Notes").unwrap();
+    assert_eq!(notes["entities"], 2);
+}
+
+#[test]
 fn text_style_rename_follows_block_definition_text() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "SRC", "height": 1, "backwards": true })).unwrap();

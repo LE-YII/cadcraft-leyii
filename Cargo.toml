@@ -14,6 +14,7 @@ repository = "https://github.com/storytold/cadcraft"
 
 [workspace.dependencies]
 # internal
+cadcraft-host = { path = "apps/cadcraft-host" }
 cadcraft-geom = { path = "crates/geom" }
 # DXF tags: the shared reader and writer (moved from crates/dxf; craft-libs#791).
 craft-dxf = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
@@ -131,6 +132,11 @@ opt-level = 0
 
 [profile.dev.package.cadcraft]
 opt-level = 0
+
+# The MSVC test linker can lose internal LLVM symbols from incremental IO
+# objects. Keep the workaround local to IO tests, not the interactive dev build.
+[profile.test.package.cadcraft-io]
+incremental = false
 
 [profile.release]
 opt-level = 3

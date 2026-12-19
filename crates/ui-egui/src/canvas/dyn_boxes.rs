@@ -65,7 +65,20 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_menu(app, p, r, hover);
         return;
     }
-    if !fields
+    // A pending selection window suppresses the coordinate boxes. Keep the
+    // live measurement on the prompt, but never obscure text or IME input.
+    let text = if !fields
+        && show_prompt
+        && prompt.accept.point
+        && app.session.pending_window.is_some()
+        && app.cmd.buffer.is_empty()
+        && app.cmd.preedit.is_empty()
+        && let (Some(base), Some(cursor)) = (prompt.base, app.canvas.cursor)
+    {
+        let frame = crate::dyninput::Frame { base: Some(base), ucs: app.session.input_ucs(), ..Default::default() };
+        let (distance, angle) = frame.live(crate::dyninput::Format::Polar, cursor);
+        format!("{}   {}  <  {}°", label, distance_text(&app.session, distance), (angle.to_degrees() * 10.0).round() / 10.0)
+    } else if !fields
         && (!prompt.accept.point
             || !app.cmd.buffer.is_empty()
             || !app.cmd.preedit.is_empty()
@@ -77,11 +90,11 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         let r = value_box(p, at, &text, &value, typed, None, options, font);
         options_menu(app, p, r, hover);
         return;
-    }
-    if !show_prompt {
+    } else if show_prompt {
+        label
+    } else {
         return;
-    }
-    let text = label;
+    };
     let t = Tokens::get();
     let galley = p.layout_no_wrap(text, font, t.text);
     let hint = if options { OPTIONS_HINT_W } else { 0.0 };

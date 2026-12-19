@@ -1,6 +1,6 @@
 use super::draw::{Look, draw_highlight};
 use super::viewport::{split_viewport, stencil_clip, viewport_highlight_tolerance};
-use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content};
+use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Tokens, Vec2, Xf, rebuild, same_content};
 
 /// One entry per contiguous run, not per primitive: a single block or hatch can produce
 /// thousands. Disjoint runs of the same handle must still be returned in drawing order.
@@ -70,13 +70,6 @@ pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIt
     cadcraft_render::build_entities(doc, ents, &preview_options(scale))
 }
 
-/// The font set text is drawn with: TrueType fonts (font folders, rescans) and SHX fonts
-/// (drawing folders, font folders, the search path) can each change what text looks like. Every
-/// cache of drawn geometry keys on it.
-pub(super) fn font_generation() -> u64 {
-    cadcraft_fonts::ttf::generation().wrapping_add(cadcraft_fonts::shx::generation() << 32)
-}
-
 /// Move (not clone) the full sheet aside during a local refinement. The GPU
 /// keeps it in its own layer. Leaving the detail window restores both in O(1).
 pub(super) struct FullSheet {
@@ -133,14 +126,8 @@ impl super::CanvasState {
 pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::Context) {
     app.canvas.refine_pending = false;
     let px = 1.0 / xf.scale;
-    let fonts = font_generation();
-    if app.canvas.font_generation != fonts {
-        app.canvas.font_generation = fonts;
-        app.canvas.list = None;
-        app.canvas.job = None;
-        // The model space seen through a layout's active viewport is drawn apart: rebuilt too.
-        app.canvas.vp.key = None;
-    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = ctx;
     let Ok(st) = app.session.state() else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
     // view leaves the area the list was built for.
@@ -164,7 +151,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view);
+    let key = ListKey { geometry: super::GeometryKey::new(st), band: band(px), lod_band, lwdisplay, transparency_display, vp_view };
     // Returning to the installed zoom band can make a pending build obsolete too.
     // Never swap in a stale mesh only to request the previous one again next frame.
     let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
@@ -249,7 +236,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         skip_viewport: split,
         cancel: None,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if view_only {
+        use super::Rgb;
         let t = Tokens::get();
         let paper = app.options.sheet_color(t.paper);
         let mesh = app.canvas.gpu.is_some().then(|| rebuild::MeshRequest {
@@ -298,7 +287,7 @@ impl AnnoOthers {
             let on = session.settings.selectionannodisplay;
             // An unlocked viewport's zoom changes its scale without a new revision.
             let vp_scale = st.anno_view().map(f64::to_bits);
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
+            (super::GeometryKey::new(st), tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
             h.finish()
         });
         if self.key != key {
@@ -341,8 +330,7 @@ impl OnlyList {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, band, &only.handles, format!("{:?}", only.extra), font_generation())
-                .hash(&mut h);
+            (super::GeometryKey::new(st), band, &only.handles, format!("{:?}", only.extra)).hash(&mut h);
             outline.into_iter().flatten().for_each(|q| (q.x.to_bits(), q.y.to_bits()).hash(&mut h));
             h.finish()
         };
@@ -380,6 +368,25 @@ mod detail_tests {
     use std::sync::Arc;
 
     #[test]
+    fn changed_fonts_cannot_reuse_a_sheet_or_defer_the_rebuild() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        let xf = Xf { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 200.)), center: Vec2::ZERO, scale: 1., twist: 0. };
+        let views = [(xf.world_bounds(), 1.)];
+        ensure_list(&mut app, &xf, &views, &ctx);
+        let generation = app.canvas.list_gen;
+        // Simulate a stale substitution epoch without mutating other tests' process-wide fonts.
+        app.canvas.key.geometry.fonts.2 = app.canvas.key.geometry.fonts.2.wrapping_sub(1);
+        app.canvas.save_sheet();
+        app.canvas.list = Some(DisplayList::default());
+        app.canvas.zoom_until = Some(f64::MAX);
+        ensure_list(&mut app, &xf, &views, &ctx);
+        assert_ne!(generation, app.canvas.list_gen);
+        assert!(app.canvas.full_sheet.is_none());
+        assert!(!app.canvas.refine_pending);
+    }
+
+    #[test]
     fn leaving_the_detail_region_restores_the_original_gpu_slot_and_pick_index() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.run("line", serde_json::json!({"points":[[0,0],[10,0]]})).unwrap();
@@ -393,7 +400,7 @@ mod detail_tests {
         let generation = c.list_gen;
         c.save_sheet();
         c.list = Some(DisplayList::default());
-        c.key.2 -= 4;
+        c.key.band -= 4;
         c.window = Some(Bounds2::new(Vec2::new(500., 500.), Vec2::new(501., 501.)));
         c.list_gen += 1;
         let zoom = Xf { scale: 16., ..xf };

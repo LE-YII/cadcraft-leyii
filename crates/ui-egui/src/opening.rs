@@ -18,10 +18,12 @@ use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
 
 use crate::theme::Tokens;
 
+pub(super) mod fonts;
+
 type Outcome = Result<ReadFile, String>;
 
 enum Message {
-    Read(Outcome),
+    Read(Result<Box<ReadFile>, String>),
     #[cfg(windows)]
     Ask(cadcraft_engine::drawlock::Conflict),
 }
@@ -48,7 +50,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 struct Job {
     path: PathBuf,
     started: Instant,
-    rx: Receiver<Message>,
+    rx: Receiver<(Message, fonts::Report)>,
     control: ReadControl,
 }
 
@@ -56,6 +58,7 @@ struct Job {
 #[derive(Default)]
 pub struct Opening {
     jobs: Vec<Job>,
+    pub(super) fonts: fonts::Notices,
     #[cfg(windows)]
     questions: std::collections::VecDeque<(PathBuf, cadcraft_engine::drawlock::Conflict)>,
     #[cfg(windows)]
@@ -75,7 +78,7 @@ impl Opening {
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
-        self.spawn(path, move |p, c| Message::Read(read(p, c)));
+        self.spawn(path, move |p, c| Message::Read(read(p, c).map(Box::new)));
     }
 
     #[cfg(windows)]
@@ -84,20 +87,14 @@ impl Opening {
             return;
         }
         self.spawn(path, move |p, c| match cadcraft_engine::cmd::file::read_desktop(p, c, read_only) {
-            Ok(result) => Message::Read(result),
+            Ok(result) => Message::Read(result.map(Box::new)),
             Err(conflict) => Message::Ask(conflict),
         });
     }
 
+    #[cfg(windows)]
     pub(crate) fn asking(&self) -> bool {
-        #[cfg(windows)]
-        {
-            !self.questions.is_empty()
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        !self.questions.is_empty()
     }
 
     fn spawn(&mut self, path: &Path, read: impl FnOnce(&Path, &ReadControl) -> Message + Send + 'static) {
@@ -110,14 +107,20 @@ impl Opening {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let reader = control.clone();
+        let check_fonts = !self.fonts.quiet;
         let spawned = std::thread::Builder::new().name("cadcraft-open".into()).spawn(move || {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
-            let _ = tx.send(read(&p, &reader));
+            let result = read(&p, &reader);
+            let report = match &result {
+                Message::Read(Ok(file)) if check_fonts => fonts::check(file.text_styles(), &reader),
+                _ => fonts::Report::default(),
+            };
+            let _ = tx.send((result, report));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
-            let _ = tx.send(Message::Read(Err(format!("open: {}: could not start a reader thread", path.display()))));
+            let _ = tx.send((Message::Read(Err(format!("open: {}: could not start a reader thread", path.display()))), fonts::Report::default()));
             self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control });
             return;
         }
@@ -149,20 +152,24 @@ impl Opening {
 
     /// The finished reads, as (path, result). A reader that died without answering is an error.
     pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
+        self.poll_with_fonts().into_iter().map(|(path, result, _)| (path, result)).collect()
+    }
+
+    pub(super) fn poll_with_fonts(&mut self) -> Vec<(PathBuf, Outcome, fonts::Report)> {
         let mut done = Vec::new();
         self.jobs.retain(|j| match j.rx.try_recv() {
             #[cfg(windows)]
-            Ok(Message::Ask(conflict)) => {
+            Ok((Message::Ask(conflict), _)) => {
                 self.questions.push_back((j.path.clone(), conflict));
                 false
             }
-            Ok(Message::Read(r)) => {
-                done.push((j.path.clone(), r));
+            Ok((Message::Read(r), report)) => {
+                done.push((j.path.clone(), r.map(|file| *file), report));
                 false
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => {
-                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display()))));
+                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display())), fonts::Report::default()));
                 false
             }
         });
@@ -175,7 +182,12 @@ impl Opening {
         let name = first.path.file_name().unwrap_or(first.path.as_os_str()).to_string_lossy();
         let secs = first.started.elapsed().as_secs_f32();
         let more = self.jobs.len() - 1;
-        Some(if more == 0 { format!("Opening {name}... {secs:.0} s") } else { format!("Opening {name} and {more} more... {secs:.0} s") })
+        let seconds = format!("{secs:.0}");
+        Some(if more == 0 {
+            crate::tf!("Opening {name}... {seconds} s", name = name, seconds = seconds)
+        } else {
+            crate::tf!("Opening {name} and {more} more... {seconds} s", name = name, more = more, seconds = seconds)
+        })
     }
 
     /// The stage the oldest read has reached, as the card's second line, and how far through it,
@@ -183,7 +195,9 @@ impl Opening {
     fn stage(&self) -> Option<(String, Option<f32>)> {
         let (stage, fraction) = self.jobs.first()?.control.progress();
         let text = stage_text(stage);
-        Some(match fraction {
+        // The first blocking read has not delivered any data yet. A spinner
+        // is more informative than a frozen 0% on network/removable drives.
+        Some(match fraction.filter(|&f| stage != ReadStage::ReadingFile || f > 0.) {
             Some(f) => (format!("{text} {:.0} %", f * 100.0), Some(f)),
             None => (text.to_string(), None),
         })
@@ -268,7 +282,7 @@ fn notice(ctx: &egui::Context, message: &str) {
 }
 
 #[cfg(windows)]
-pub(crate) fn prompt(app: &mut crate::CadApp, ctx: &egui::Context) {
+pub(crate) fn sync_title(app: &mut crate::CadApp, ctx: &egui::Context) {
     let title = app
         .session
         .try_state()
@@ -278,9 +292,10 @@ pub(crate) fn prompt(app: &mut crate::CadApp, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone().unwrap_or_else(|| "CADCraft".into())));
         app.opening.read_only_title = title;
     }
-    if app.close_prompt().is_some() || app.save_changed.is_some() || app.save_loss.is_some() || !app.recovery.items.is_empty() {
-        return;
-    }
+}
+
+#[cfg(windows)]
+pub(crate) fn prompt(app: &mut crate::CadApp, ctx: &egui::Context) {
     let Some((path, reason)) = app.opening.questions.front() else { return };
     let mut choice = None;
     crate::modal::instant(ctx, egui::Id::unique("cc_readonly_open")).show(ctx, |ui| {
@@ -799,6 +814,87 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn missing_font_notice_commits_only_on_ok() {
+        use cadcraft_fonts::{BUILTIN_FONT, substitution};
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = crate::i18n::Preference::English;
+        let uid = app.session.state().unwrap().uid;
+        let name = "cc-test-missing-apply.shx";
+        let style = cadcraft_doc::TextStyle { font: name.into(), ..Default::default() };
+        let report = super::fonts::check([&style].into_iter(), &ReadControl::new());
+        app.opening.fonts.add(uid, report);
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        for action in ["Cancel", "OK"] {
+            h.get_by_label("Specify a replacement for each SHX file").click();
+            h.run_steps(3);
+            h.get_by_label(BUILTIN_FONT).click();
+            h.run_steps(2);
+            assert_eq!(substitution::get(name, false), None);
+            let drawing = h.state().session.state().unwrap().drawing().clone();
+            let space = cadcraft_doc::Space::Model;
+            let mut hover = cadcraft_engine::select::HoverPicker::default();
+            assert!(hover.probe(&drawing, &space, &[], cadcraft_engine::geom::Vec2::ZERO, 1.0, false, false).is_ready());
+            assert!(hover.matches(&drawing, &space, &[]));
+            h.get_by_label(action).click();
+            h.run_steps(3);
+            if action == "OK" {
+                assert!(!hover.matches(&drawing, &space, &[]), "font substitutions invalidate cached pick geometry");
+            }
+        }
+        assert!(!h.state().opening.fonts.pending());
+        assert_eq!(substitution::get(name, false).as_deref(), Some(BUILTIN_FONT));
+        assert!(substitution::apply([(name, false, "")].into_iter()));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn missing_font_notice_opens_the_font_search_settings() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = crate::i18n::Preference::English;
+        let uid = app.session.state().unwrap().uid;
+        let style = cadcraft_doc::TextStyle { font: "cc-not-installed-abc.shx".into(), ..Default::default() };
+        let report = super::fonts::check([&style].into_iter(), &ReadControl::new());
+        app.opening.fonts.add(uid, report);
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Specify a replacement for each SHX file").click();
+        h.run_steps(3);
+        h.get_by_label("Font not found: cc-not-installed-abc.shx");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        h.get_by_label("Ignore missing SHX files and continue");
+        h.get_by_label("Font search folders").click();
+        h.step();
+        assert!(!h.state().opening.fonts.pending());
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("options:paths"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn missing_font_notice_escape_skips_without_remembering() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = crate::i18n::Preference::English;
+        let uid = app.session.state().unwrap().uid;
+        let style = cadcraft_doc::TextStyle { font: "cc-not-installed-esc.shx".into(), ..Default::default() };
+        app.opening.fonts.add(uid, super::fonts::check([&style].into_iter(), &ReadControl::new()));
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Always use my choice this session").click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().opening.fonts.pending());
+        assert!(!h.state().opening.fonts.quiet);
+        assert!(h.state().session.state().is_ok());
+        assert!(cadcraft_fonts::substitution::get(&style.font, false).is_none());
     }
 
     /// With the drawing focused (after a click in it, or when a drawing opens) Esc stays in egui's

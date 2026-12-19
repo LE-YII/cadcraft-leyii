@@ -91,6 +91,9 @@ pub struct DPrim {
 pub struct DisplayList {
     pub prims: Vec<DPrim>,
     pub verts: Vec<Vec2>,
+    /// Intact continuous circles on screen, sorted by start in `verts`. The
+    /// ordinary path remains available to clipping, picking and CPU drawing.
+    pub circles: Vec<(u32, cadcraft_geom::Circle)>,
     pub tris: Vec<Vec2>,
     /// The raster images drawn by [`Kind::Image`] primitives.
     pub images: Vec<DImage>,
@@ -115,6 +118,9 @@ pub struct DisplayList {
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Geometry or plot details may be missing. Unlike `truncated`, this is not set by a
+    /// dash fallback alone, so outputs can report both conditions independently.
+    pub omitted: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
@@ -168,6 +174,24 @@ pub fn alpha(transparency: u8) -> u8 {
 pub const MAX_TRANSPARENCY: u8 = 90;
 
 impl DisplayList {
+    pub(crate) fn mark_omitted(&mut self) {
+        self.truncated = true;
+        self.omitted = true;
+    }
+
+    pub(crate) fn merge_diagnostics(&mut self, other: &Self) {
+        self.truncated |= other.truncated;
+        self.omitted |= other.omitted;
+        self.undashed = self.undashed.saturating_add(other.undashed);
+    }
+
+    pub(crate) fn circle(&self, p: &DPrim) -> Option<cadcraft_geom::Circle> {
+        if p.kind != Kind::Polyline || p.len < 3 || self.circles.is_empty() {
+            return None;
+        }
+        let i = self.circles.binary_search_by_key(&p.start, |(start, _)| *start).ok()?;
+        self.circles.get(i).map(|(_, c)| *c)
+    }
     pub fn segment_count(&self) -> usize {
         self.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| p.len.saturating_sub(1) as usize).sum()
     }
@@ -191,6 +215,7 @@ impl DisplayList {
 /// Append `src` to `dst`: its primitives index into `dst`'s vertex and triangle arrays.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
+    dst.merge_diagnostics(&src);
     let (verts, tris, prims) = (dst.verts.len() as u32, dst.tris.len() as u32, dst.prims.len() as u32);
     let images = dst.images.len() as u32;
     // Pens are parallel to the primitives, with missing entries meaning "use object".
@@ -205,6 +230,7 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
         p
     }));
     dst.images.extend(src.images);
+    dst.circles.extend(src.circles.into_iter().map(|(start, c)| (start + verts, c)));
     dst.verts.extend(src.verts);
     dst.tris.extend(src.tris);
     dst.prim_layers.extend(src.prim_layers);
@@ -217,6 +243,4 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.pens.extend(src.pens);
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
-    dst.truncated |= src.truncated;
-    dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

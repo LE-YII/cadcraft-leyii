@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::super::curves::{self, handle_value};
 use super::super::helpers::{lwpoly, rect_vertices};
-use super::super::{bad, bool_or, point_param, points_param, str_param, targets};
-use super::{fit_view, mview, printable, split, target_layout};
+use super::super::{bad, bool_or, points_param, str_param, targets};
+use super::viewport_ops::{any_viewport_at, mview, new_viewport, split, target_layout, validate_rect, viewport_at, viewport_rect};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most vertices a typed or JSON polygonal boundary may have.
@@ -24,38 +24,6 @@ const MAX_RESTORED: usize = 64;
 /// The polygon outline's extents of a closed paper-space entity usable as a clip boundary.
 fn boundary_bounds(k: &EntityKind) -> Option<Bounds2> {
     cadcraft_render::clip::boundary_polygon(k).map(Bounds2::from_points)
-}
-
-/// The next free viewport id (ids are unique across layouts; 1 is a sheet's own view).
-pub(super) fn next_viewport_id(d: &Drawing) -> u32 {
-    d.layouts
-        .iter()
-        .flat_map(|l| l.entities.iter())
-        .filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v.id) } else { None })
-        .max()
-        .unwrap_or(1)
-        .max(1)
-        .saturating_add(1)
-}
-
-/// Layers marked "New VP Freeze": frozen in new viewports.
-pub(super) fn new_vp_frozen(d: &Drawing) -> Vec<String> {
-    d.layers.iter().filter(|l| l.vp_freeze_new).map(|l| l.name.clone()).collect()
-}
-
-/// A new viewport over `r`, zoomed to the model extents.
-pub(super) fn new_viewport(d: &Drawing, r: Bounds2, id: u32) -> Viewport {
-    let (view_center, view_height) = fit_view(d, r.width(), r.height());
-    Viewport {
-        center: r.center().to3(0.0),
-        width: r.width(),
-        height: r.height(),
-        view_center,
-        view_height,
-        id,
-        frozen_layers: new_vp_frozen(d),
-        ..Viewport::default()
-    }
 }
 
 /// Polygon vertices from `points` (+ optional `bulges`, one per vertex: the arc to the next).
@@ -125,8 +93,7 @@ fn add_clipped(s: &mut Session, cmd: &str, space: &Space, boundary: Handle) -> R
     let b = check_boundary(cmd, s.doc()?, space, boundary)?;
     let common = s.current_common();
     let d = s.doc_mut()?;
-    let id = next_viewport_id(d);
-    let vp = Viewport { clip: Some(boundary), ..new_viewport(d, b, id) };
+    let vp = Viewport { clip: Some(boundary), ..new_viewport(d, b) };
     Ok(d.add(space, common, EntityKind::Viewport(vp))?)
 }
 
@@ -245,23 +212,14 @@ fn mview_restore(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(VportConfig::ACTIVE).to_string();
     let tiles = super::super::view::config_tiles(s, &name)
         .ok_or_else(|| EngineError::Other(format!("Could not find viewport configuration \"{}\".", name.chars().take(64).collect::<String>())))?;
-    let rect = match (point_param(p, "p1"), point_param(p, "p2")) {
-        (Some(a), Some(b)) => Bounds2::new(a, b),
-        _ => printable(s, layout)?,
-    };
-    if rect.is_empty() || !rect.min.is_finite() || !rect.max.is_finite() || rect.width() < 1e-6 || rect.height() < 1e-6 {
-        return Err(bad("mview", "the viewport has no area"));
-    }
-    if rect.width() > 1e7 || rect.height() > 1e7 {
-        return Err(bad("mview", "the viewport is too large"));
-    }
+    let rect = viewport_rect(s, layout, p)?;
+    validate_rect(rect)?;
     let common = s.current_common();
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     for t in tiles.iter().take(MAX_RESTORED) {
         let Some(r) = tile_rect(t, rect) else { continue };
-        let id = next_viewport_id(d);
-        let mut vp = new_viewport(d, r, id);
+        let mut vp = new_viewport(d, r);
         if let Some((c, h)) = tile_view(t, r) {
             (vp.view_center, vp.view_height) = (c, h);
         }
@@ -273,8 +231,19 @@ fn mview_restore(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "configuration": name, "viewports": handles_json(&out) }))
 }
 
+pub(super) fn run_mview(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(r) = mview_option(s, p) {
+        return r;
+    }
+    let count = match p.get("count") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("mview", "count must be 1, 2, 3 or 4"))?,
+    };
+    mview(s, p, count, "mview")
+}
+
 /// MVIEW's options other than corners and Fit; `None` when `option` is not one of them.
-pub(super) fn mview_option(s: &mut Session, p: &Value) -> Option<Result<Value>> {
+fn mview_option(s: &mut Session, p: &Value) -> Option<Result<Value>> {
     let opt = str_param(p, "option")?.trim().to_ascii_lowercase();
     Some(match opt.as_str() {
         "polygonal" | "p" => mview_polygonal(s, p),
@@ -344,27 +313,6 @@ pub(super) fn run_vpclip(s: &mut Session, p: &Value) -> Result<Value> {
         s.doc_mut()?.remove_entity(o);
     }
     Ok(json!({ "viewport": vh.hex(), "clip": boundary.hex() }))
-}
-
-/// The viewport (turned on) under a paper-space point, topmost first, honouring clip boundaries.
-pub(super) fn viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
-    let d = s.try_doc()?;
-    super::try_layout_viewports(s)?.into_iter().rev().find(|(h, v)| contains(d, *h, v, at)).map(|(h, _)| h)
-}
-
-/// Like [`viewport_at`], also finding viewports that are turned off (MVIEW ON picks them).
-fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
-    let d = s.try_doc()?;
-    let st = d.space(&s.layout_space())?;
-    st.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1 && contains(d, e.handle, v, at))).last().map(|e| e.handle)
-}
-
-/// Is the paper point `at` inside the viewport (its clip outline when clipped)?
-pub(super) fn contains(d: &Drawing, h: Handle, v: &Viewport, at: Vec2) -> bool {
-    match cadcraft_render::viewport_clip(d, h, v) {
-        Some(c) => c.contains(at),
-        None => (at.x - v.center.x).abs() <= v.width / 2.0 && (at.y - v.center.y).abs() <= v.height / 2.0,
-    }
 }
 
 // ---------- typed MVIEW / VPCLIP ----------

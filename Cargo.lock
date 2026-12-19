@@ -763,6 +763,7 @@ name = "cadcraft"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
+ "cadcraft-host",
  "cadcraft-io",
  "cadcraft-mcp",
  "cadcraft-ui-egui",
@@ -801,6 +802,7 @@ name = "cadcraft-cli"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
+ "cadcraft-host",
  "cadcraft-io",
  "cadcraft-mcp",
  "cadcraft-render",
@@ -889,6 +891,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-host"
+version = "0.22.1"
+dependencies = [
+ "cadcraft-engine",
+ "cadcraft-io",
+]
+
+[[package]]
 name = "cadcraft-io"
 version = "0.22.1"
 dependencies = [
@@ -921,7 +931,6 @@ version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
  "cadcraft-io",
- "cadcraft-render",
  "clap",
  "craft-automation",
  "craft-control",
@@ -991,6 +1000,7 @@ version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
  "cadcraft-fonts",
+ "cadcraft-host",
  "cadcraft-io",
  "cadcraft-ui-egui",
  "craft-web-api",

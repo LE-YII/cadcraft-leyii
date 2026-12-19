@@ -8,6 +8,8 @@ pub enum EngineError {
     BadParams { cmd: String, msg: String },
     #[error("no active document")]
     NoDocument,
+    #[error("Requires Yes or No.")]
+    InvalidConfirmation,
     #[error("{0}")]
     Other(String),
     /// A command panicked; the guard kept the drawing as it was (a bug: please report it).

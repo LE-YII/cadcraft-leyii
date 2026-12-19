@@ -270,7 +270,7 @@ pub(super) fn draw_drag_gpu(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
+        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency).hash(&mut h);
         if drag.clipboard {
             clipboard.1.hash(&mut h);
         }
@@ -324,17 +324,20 @@ fn drawing_callback(c: &CanvasState, list: &DisplayList, xf: &Xf, callback: crat
     let _ = (c, list);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(target) = c.gpu
-        && c.pan_last.is_some()
         && c.zoom_until.is_none()
-        && c.full_sheet.is_none()
         && xf.twist == 0.
-        && list.sheet.is_some()
-        && list.images.is_empty()
-        && list.prims.len() >= 150_000
-        && list.bounds.width() * xf.scale < f64::from(xf.rect.width()) * 4.
-        && list.bounds.height() * xf.scale < f64::from(xf.rect.height()) * 4.
+        && !list.prims.is_empty()
     {
-        return egui_wgpu::Callback::new_paint_callback(xf.rect, crate::gpu::pan::Pan(callback, target));
+        let dragging = c.pan_last.is_some();
+        let padded = c.full_sheet.is_none()
+            && list.sheet.is_some()
+            && list.images.is_empty()
+            && list.prims.len() >= 150_000
+            && list.bounds.width() * xf.scale < f64::from(xf.rect.width()) * 4.
+            && list.bounds.height() * xf.scale < f64::from(xf.rect.height()) * 4.;
+        if !dragging || padded {
+            return egui_wgpu::Callback::new_paint_callback(xf.rect, crate::gpu::pan::Pan { callback, target, padded, dragging });
+        }
     }
     egui_wgpu::Callback::new_paint_callback(xf.rect, callback)
 }

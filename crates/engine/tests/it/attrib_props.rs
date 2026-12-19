@@ -75,3 +75,79 @@ fn hostile_answers_do_not_panic() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert!(props(&s, h, "T").is_empty() && props(&s, h, "U").is_empty());
 }
+
+/// Two attributes on one INSERT are one owner. Neither the insert nor its definition
+/// uses A or DASHED directly, so a common-properties-only scan would miss both names.
+#[test]
+fn nested_names_follow_rename_merge_and_delete() {
+    let (mut s, h) = setup();
+    s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer("Target");
+    d.modify_entity(h, |e| {
+        let EntityKind::Insert(i) = &mut e.kind else { panic!() };
+        for a in &mut i.attribs {
+            a.props.layer = Some("a".into());
+            a.props.linetype = Some("dashed".into());
+        }
+    })
+    .unwrap();
+    s.execute("layer.set", &json!({"name":"A", "newName":"Labels"})).unwrap();
+    s.execute("rename", &json!({"table":"linetype", "from":"DASHED", "to":"Dash2"})).unwrap();
+    for tag in ["T", "U"] {
+        let p = props(&s, h, tag);
+        assert_eq!(p.layer.as_deref(), Some("Labels"));
+        assert_eq!(p.linetype.as_deref(), Some("Dash2"));
+    }
+    let report = s.execute("usage", &json!({})).unwrap();
+    for name in ["Labels", "Dash2"] {
+        let item = report["items"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap();
+        assert_eq!(item["entities"], 1);
+        assert_eq!(item["unused"], false);
+    }
+    assert!(s.execute("layer.delete", &json!({"name":"Labels"})).is_err());
+    s.execute("purge", &json!({"type":"linetypes"})).unwrap();
+    assert!(s.doc().unwrap().linetype("Dash2").is_some());
+    let merged = s.execute("laymrg", &json!({"from":"Labels","to":"Target"})).unwrap();
+    assert_eq!(merged["moved"], 0);
+    assert_eq!(props(&s, h, "T").layer.as_deref(), Some("Target"));
+    let deleted = s.execute("laydel", &json!({"name":"Target"})).unwrap();
+    assert_eq!(deleted["erased"], 0);
+    assert_eq!(props(&s, h, "T").layer, None);
+    assert_eq!(props(&s, h, "T").linetype.as_deref(), Some("Dash2"));
+    s.undo().unwrap();
+    assert_eq!(props(&s, h, "T").layer.as_deref(), Some("Target"));
+}
+
+#[test]
+fn multileader_block_attributes_follow_renames_inside_a_definition() {
+    use cadcraft_engine::doc::{Block, Entity, MLeader};
+    use cadcraft_engine::geom::Vec3;
+    use std::sync::Arc;
+    let (mut s, h) = setup();
+    s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let EntityKind::Insert(mut insert) = d.entity(h).unwrap().kind.clone() else { panic!() };
+    insert.attribs[0].props.layer = Some("A".into());
+    insert.attribs[0].props.linetype = Some("DASHED".into());
+    let leader = MLeader {
+        leaders: vec![],
+        landing: Vec3::ZERO,
+        dogleg: 0.,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.,
+        spline: false,
+        block: Some(insert),
+    };
+    let mut def = Block::new("Note");
+    def.entities.push(Entity::new(d.new_handle(), EntityKind::MLeader(leader)));
+    d.blocks.insert(def.name.clone(), Arc::new(def));
+    s.execute("rename", &json!({"table":"layer","from":"A","to":"Notes"})).unwrap();
+    s.execute("rename", &json!({"table":"linetype","from":"DASHED","to":"Dash2"})).unwrap();
+    let e = s.doc().unwrap().blocks["Note"].entities.iter().next().unwrap();
+    let EntityKind::MLeader(leader) = &e.kind else { panic!() };
+    let p = &leader.block.as_ref().unwrap().attribs[0].props;
+    assert_eq!(p.layer.as_deref(), Some("Notes"));
+    assert_eq!(p.linetype.as_deref(), Some("Dash2"));
+}

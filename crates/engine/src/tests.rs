@@ -2308,6 +2308,9 @@ fn confirmation_shortcuts_work_for_mirror_and_text_based_prompts() {
         }
         assert!(!s.space_is_text(answer));
         assert!(s.input(crate::Input::Text("yellow".into())).is_err());
+        assert!(s.script("yellow Y").is_err());
+        s.cmdline("yellow Y").unwrap();
+        assert_eq!(s.log.last().map(String::as_str), Some("Invalid option keyword."));
         assert!(s.current_prompt().unwrap().is_confirmation());
         s.cmdline(answer).unwrap();
         assert_eq!(s.doc().unwrap().model.iter().count(), count, "{answer}");

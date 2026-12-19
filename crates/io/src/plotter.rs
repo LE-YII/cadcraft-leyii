@@ -26,7 +26,7 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 }
 
 /// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
-/// one note each ([`crate::undashed_note`]).
+/// including missing geometry and dash fallback.
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     if matches!(space, Space::Model)
@@ -48,13 +48,13 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
-    let (bytes, undashed) = match opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
-        None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
+    let (bytes, diagnostics) = match opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("pdf") => pdf::plot_diagnostics(d, space, opts)?,
         Some("png") => png(d, space, opts)?,
         Some("svg") => svg(d, space, opts)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, diagnostics.notes()))
 }
 
 /// The sheet a plot draws on (a model-space plot's printable area inside the device margins).
@@ -69,8 +69,8 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The PNG plot with all render diagnostics.
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, crate::RenderDiagnostics)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
@@ -127,17 +127,17 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         raster::blank_outside_printable(&mut pm, &area, k);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, (&list).into()))
 }
 
-/// The SVG plot and the dashed runs it drew continuous because of a dash limit.
-fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// The SVG plot with all render diagnostics.
+fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, crate::RenderDiagnostics)> {
     let o = PdfOptions::from_json(opts);
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let (svg, undashed) = crate::svg::export_noted(d, space, Some(sheet.bounds()), transparency);
-        return Ok((svg.into_bytes(), undashed));
+        let (svg, diagnostics) = crate::svg::export_noted(d, space, Some(sheet.bounds()), transparency);
+        return Ok((svg.into_bytes(), diagnostics));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -154,7 +154,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let s = fit_scale(&window.unwrap_or(list.bounds), &sheet, &o);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
-    Ok((crate::svg::export_list(&list, window).into_bytes(), list.undashed))
+    Ok((crate::svg::export_list(&list, window).into_bytes(), (&list).into()))
 }
 
 #[cfg(test)]

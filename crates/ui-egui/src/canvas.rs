@@ -94,13 +94,35 @@ impl Xf {
     }
 }
 
-/// What a display list was built from: drawing uid, revision, tessellation band, hatch level of
-/// detail band, lineweight display, document and active viewport view (see [`ensure_list`]).
-type ListKey = (u64, u64, i32, i32, bool, bool, usize, u64);
+/// Shared by the main list, active viewport and overlays. Font substitutions are
+/// process-wide and can change text geometry without editing either drawing.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct GeometryKey {
+    uid: u64,
+    revision: u64,
+    document: usize,
+    fonts: (u64, u64, u64),
+}
 
-/// Whether two list keys are for the same drawing content (they may differ only in the view).
+impl GeometryKey {
+    fn new(st: &cadcraft_engine::DocState) -> Self {
+        Self { uid: st.uid, revision: st.revision, document: std::sync::Arc::as_ptr(&st.doc) as usize, fonts: cadcraft_fonts::geometry_generation() }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct ListKey {
+    geometry: GeometryKey,
+    band: i32,
+    lod_band: i32,
+    lwdisplay: bool,
+    transparency_display: bool,
+    vp_view: u64,
+}
+
+/// Only tessellation and detail bands may differ during a background refinement.
 fn same_content(a: &ListKey, b: &ListKey) -> bool {
-    (a.0, a.1, a.4, a.5, a.6, a.7) == (b.0, b.1, b.4, b.5, b.6, b.7)
+    *a == ListKey { band: a.band, lod_band: a.lod_band, ..*b }
 }
 
 #[derive(Default)]
@@ -108,9 +130,6 @@ pub struct CanvasState {
     pub list: Option<DisplayList>,
     /// AREA's fixed selected-edge validation, reused across cursor movements.
     area_preview_cache: AreaPreviewCache,
-    /// The font set the list was drawn with ([`cadcraft_fonts::ttf::generation`] and
-    /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
-    font_generation: u64,
     key: ListKey,
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
@@ -1465,6 +1484,21 @@ fn selection_band(session: &cadcraft_engine::Session, c: Vec2) -> Option<(Vec2, 
     }
 }
 
+fn paint_body_drag(app: &mut CadApp, painter: &egui::Painter, xf: Xf, hover_pos: Option<Pos2>, bg: Rgb, t: Tokens) {
+    if let (Some(d), Some(pos), Ok(st)) = (&app.canvas.body_drag, hover_pos, app.session.state())
+        && let Some(delta) = d.delta(&xf, pos)
+    {
+        if app.canvas.gpu.is_some() {
+            let drag = cadcraft_engine::Drag { handles: d.handles.clone(), matrix: Mat3::translate(delta), extra: Vec::new(), clipboard: false };
+            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&[], 0), bg, app.session.settings.transparency_display);
+        } else if let Some(list) = &app.canvas.list {
+            let moved = Xf { center: xf.center - delta, ..xf };
+            let prims = app.canvas.prim_index.prims(&d.handles);
+            draw_highlight(painter, &moved, list, &prims, t.selection, Look { width: 1., dashed: false });
+        }
+    }
+}
+
 fn paint_canvas(frame: CanvasPaint<'_>) {
     let CanvasPaint {
         app,
@@ -1578,18 +1612,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         app.canvas.area_preview_cache.clear();
     }
 
-    if let (Some(d), Some(pos), Ok(st)) = (&app.canvas.body_drag, hover_pos, app.session.state())
-        && let Some(delta) = d.delta(&xf, pos)
-    {
-        if app.canvas.gpu.is_some() {
-            let drag = cadcraft_engine::Drag { handles: d.handles.clone(), matrix: Mat3::translate(delta), extra: Vec::new(), clipboard: false };
-            draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&[], 0), bg, app.session.settings.transparency_display);
-        } else if let Some(list) = &app.canvas.list {
-            let moved = Xf { center: xf.center - delta, ..xf };
-            let prims = app.canvas.prim_index.prims(&d.handles);
-            draw_highlight(painter, &moved, list, &prims, t.selection, Look { width: 1., dashed: false });
-        }
-    }
+    paint_body_drag(app, painter, xf, hover_pos, bg, t);
     // Rubber band preview of the active command.
     // `xf` is the space being edited: paper space, or model space inside the active viewport.
     // While the Array window is open the pointer is over it, so fall back to the last canvas

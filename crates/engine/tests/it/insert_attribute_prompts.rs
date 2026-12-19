@@ -80,3 +80,24 @@ fn a_verify_attribute_is_asked_again_with_the_value_typed() {
     s.cmdline("(command \"_.-INSERT\" \"K\" '(300.0 0.0) \"\" \"\" 0 \"X\" \"\")").unwrap();
     assert_eq!(values(&s), [pair("T1", "X")]);
 }
+
+#[test]
+fn verify_revisits_only_the_requested_rows_and_cancel_leaves_no_insert() {
+    let mut s = with_block(&[("A", 4, "a"), ("P", 8, "preset"), ("B", 0, "b"), ("C", 4, "c")]);
+    let start = r#"(command "_.-INSERT" "K" '(10.0 0.0) "" "" 0 "one" "two" "three")"#;
+    let before = s.doc().unwrap().model.handles();
+    let previous = s.doc().unwrap().header.str("INSNAME", "");
+    s.cmdline(start).unwrap();
+    assert!(s.prompt_text().contains("PA <one>"), "{}", s.prompt_text());
+    s.cmdline("updated").unwrap();
+    assert!(s.prompt_text().contains("PC <three>"), "{}", s.prompt_text());
+    s.cancel();
+    assert_eq!(s.doc().unwrap().model.handles(), before);
+    assert_eq!(s.doc().unwrap().header.str("INSNAME", ""), previous);
+
+    s.cmdline(start).unwrap();
+    s.cmdline("updated").unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), [pair("A", "updated"), pair("P", "preset"), pair("B", "two"), pair("C", "three")]);
+}

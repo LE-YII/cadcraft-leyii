@@ -112,6 +112,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     if let Some(t) = next_tab {
         app.ui.dialog = Some(format!("options:{t}"));
     }
+    // HIGHLIGHT is a live session variable, not a persisted profile option.
+    if let Some(value) = changes.remove("HIGHLIGHT")
+        && let Err(error) = app.run("setvar", json!({"name": "HIGHLIGHT", "value": value}))
+    {
+        app.session.echo(error);
+    }
     if !changes.is_empty()
         && let Err(error) = app.run("options", Value::Object(changes))
     {
@@ -233,7 +239,7 @@ fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn check(ui: &mut egui::Ui, changes: &mut Changes, key: &str, mut value: bool, label: &str) {
-    let sysvar = cadcraft_engine::cmd::options::is_profile_var(key);
+    let sysvar = key == "HIGHLIGHT" || cadcraft_engine::cmd::options::is_profile_var(key);
     let response = ui.checkbox(&mut value, label);
     if response.changed() {
         let value = if sysvar { json!(i32::from(value)) } else { json!(value) };

@@ -102,3 +102,26 @@ fn selection_is_empty_by_default_and_limited_to_active_space() {
     s.state_mut().unwrap().selection.clear();
     assert_eq!(s.execute("entities", &json!({"selected": true})).unwrap()["entities"], json!([]));
 }
+
+/// Paging is over matching text rows, not entities: one INSERT can span multiple pages.
+#[test]
+fn texts_page_visible_attributes_after_filtering_and_keep_the_full_count() {
+    let mut s = Session::new();
+    let mut handles = Vec::new();
+    for (tag, text) in [("A", "Étage 1"), ("B", "Lobby"), ("C", "Étage 2"), ("D", "Étage 3")] {
+        let def = s.execute("attdef", &json!({"tag": tag, "default": text, "at": [0, 0]})).unwrap();
+        handles.push(def["handle"].clone());
+    }
+    s.execute("block", &json!({"name": "Floors", "handles": handles, "base": [0, 0]})).unwrap();
+    let page = s.execute("texts", &json!({"query": "étage", "offset": 1, "limit": 1})).unwrap();
+    assert_eq!(page["count"], 3);
+    assert_eq!(page["returned"], 1);
+    assert_eq!(page["texts"][0]["tag"], "C");
+    assert_eq!(page["texts"][0]["text"], "Étage 2");
+    for (offset, limit) in [(0, 0), (u64::MAX, u64::MAX)] {
+        let page = s.execute("texts", &json!({"contains": "Étage", "offset": offset, "limit": limit})).unwrap();
+        assert_eq!(page["count"], 3);
+        assert_eq!(page["returned"], 0);
+        assert_eq!(page["texts"], json!([]));
+    }
+}

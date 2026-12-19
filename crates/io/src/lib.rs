@@ -5,6 +5,8 @@
 /// What a DXF file holds that CADCraft doesn't model, kept and written back (#528).
 mod dxf_raw;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop_read;
 /// Annotative text, MText and dimensions: AutoCAD's annotation scale contexts.
 mod dxf_anno;
 /// XCLIP boundaries as SPATIAL_FILTER objects.
@@ -14,6 +16,8 @@ mod dxf_image;
 mod dxf_layer_states;
 mod dxf_mleader;
 mod dxf_read;
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop_read::read_desktop;
 mod dxf_table;
 mod dxf_write;
 mod dxf_xref;
@@ -136,12 +140,7 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
         // A cancel that came while the DWG was converted wins over the conversion's own failure.
         stop()?;
         let (dxf, notes) = decoded.map_err(dwg_error)?;
-        let mut d = dxf_read::read_with_origin(&dxf, true, control).map_err(|e| match e {
-            IoError::Cancelled => IoError::Cancelled,
-            e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
-        })?;
-        // As for the other formats below: a cancel after the reader's last check is still a cancel.
-        stop()?;
+        let mut d = read_bridge(&dxf, control)?;
         d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
         return Ok((d, Some(dxf)));
     }
@@ -156,6 +155,14 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     }?;
     stop()?;
     Ok((d, None))
+}
+
+fn read_bridge(dxf: &[u8], control: &ReadControl) -> Result<Drawing> {
+    let d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
+        IoError::Cancelled => IoError::Cancelled,
+        e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
+    })?;
+    if control.cancelled() { Err(IoError::Cancelled) } else { Ok(d) }
 }
 
 /// Write a drawing in the format chosen by the name's extension. Images (PNG, SVG, PDF) show
@@ -224,9 +231,38 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
-/// because of a render limit, one note each: the dashed runs drawn continuous
-/// ([`undashed_note`]). DXF and DWG have none.
+/// Keep both kinds of render limits through export and plotting, including multi-page PDFs.
+#[derive(Default)]
+struct RenderDiagnostics {
+    omitted: bool,
+    undashed: usize,
+}
+
+impl RenderDiagnostics {
+    fn include(&mut self, list: &cadcraft_render::DisplayList) {
+        self.omitted |= list.omitted;
+        self.undashed = self.undashed.saturating_add(list.undashed);
+    }
+
+    fn notes(self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.omitted {
+            notes.push("Render limit reached: output may be incomplete. Check for missing geometry or plot details.".into());
+        }
+        notes.extend(undashed_note(self.undashed));
+        notes
+    }
+}
+
+impl From<&cadcraft_render::DisplayList> for RenderDiagnostics {
+    fn from(list: &cadcraft_render::DisplayList) -> Self {
+        let mut diagnostics = Self::default();
+        diagnostics.include(list);
+        diagnostics
+    }
+}
+
+/// [`write_framed`], with warnings about missing geometry or dash fallback. DXF and DWG have none.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
@@ -241,17 +277,17 @@ pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bo
     {
         check_window(w)?;
     }
-    let (bytes, undashed) = match format {
-        Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
+    let (bytes, diagnostics) = match format {
+        Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, RenderDiagnostics::default()),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_window_noted(d, &Space::Model, window);
-            (svg.into_bytes(), undashed)
+            let (svg, diagnostics) = svg::export_noted(d, &Space::Model, window, true);
+            (svg.into_bytes(), diagnostics)
         }
-        Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
-        Some(Format::Pdf) => pdf::pdf_noted(d, &Space::Model, &PdfOptions { compress: true, window, ..PdfOptions::default() })?,
+        Some(Format::Png) => png_diagnostics(d, &Space::Model, 2400, 1600, window)?,
+        Some(Format::Pdf) => pdf::pdf_diagnostics(d, &Space::Model, &PdfOptions { compress: true, window, ..PdfOptions::default() })?,
         _ => return Err(IoError::Unsupported(ext(name))),
     };
-    Ok((bytes, undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, diagnostics.notes()))
 }
 
 /// The note for `n` dashed runs an output drew continuous because of a dash limit
@@ -310,11 +346,15 @@ pub fn png_framed(d: &Drawing, space: &Space, width: u32, height: u32, window: O
 /// [`png_framed`], also returning the dashed runs it drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, usize)> {
+    png_diagnostics(d, space, width, height, window).map(|(png, diag)| (png, diag.undashed))
+}
+
+fn png_diagnostics(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, RenderDiagnostics)> {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
     let view = png_view(&list.bounds, width, height, window);
     let png = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
         .ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, (&list).into()))
 }
 
 /// The raster view a PNG export uses.

@@ -15,7 +15,15 @@ impl Session {
         // At `Command:` leading blanks before a command name are not Enter (`" LINE"` from the
         // control channel starts LINE); a line of only blanks still is.
         let t = if self.running.is_none() && !t.trim().is_empty() { t.trim_start() } else { t };
-        self.input_line(t, false)
+        match self.input_line(t, false) {
+            // A typo at a confirmation re-prompts without consuming trailing tokens
+            // (including a default Enter). Scripts and direct inputs still fail closed.
+            Err(EngineError::InvalidConfirmation) => {
+                self.echo("Invalid option keyword.");
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     /// Whether Space with `typed` on the command line types a space instead of submitting: at a

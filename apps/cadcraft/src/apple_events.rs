@@ -116,7 +116,7 @@ mod tests {
     }
 
     fn app() -> CadApp {
-        crate::install_io();
+        crate::install_io().unwrap();
         // The DWG written and read here is the test's own synthetic file; the app starts its DWG
         // worker in `main`, which a test does not run.
         cadcraft_io::dwg_worker::allow_in_process();

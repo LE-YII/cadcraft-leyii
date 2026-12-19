@@ -279,6 +279,8 @@ struct Layer {
 struct Resources {
     #[cfg(not(target_arch = "wasm32"))]
     blit: wgpu::RenderPipeline,
+    #[cfg(not(target_arch = "wasm32"))]
+    smooth: Option<[wgpu::RenderPipeline; 3]>,
     line_pipeline: wgpu::RenderPipeline,
     tri_pipeline: wgpu::RenderPipeline,
     quad_pipeline: wgpu::RenderPipeline,
@@ -313,6 +315,8 @@ struct VOut {
     @location(0) color: vec4<f32>,
     // Device pixels along a wide line from its start (dashing).
     @location(1) along: f32,
+    // Centre in device pixels, radius, half width. Zero for ordinary quads.
+    @location(2) @interpolate(flat) ring: vec4<f32>,
 };
 
 fn to_px(p: vec2<f32>) -> vec2<f32> {
@@ -355,6 +359,26 @@ fn vs_quad(
     @location(4) start: f32,
 ) -> VOut {
     let pa = to_px(a);
+    if (start < 0.0) {
+        let radius = -start * view.a.z * length(view.d.xy);
+        let hw = select(0.5, width * view.c.x * 0.5, width > 0.0);
+        let edge = radius + hw + 1.0;
+        let next = vi == 1u || vi == 4u || vi == 5u;
+        let outer = vi == 2u || vi == 3u || vi == 5u;
+        var delta = vec2<f32>(select(-edge, edge, next), select(-edge, edge, outer));
+        if (b.y > 1.0) {
+            // Circumscribe the outer edge. Neighbours share identical endpoints,
+            // including the last sector wrapping to the first.
+            let angle = 6.28318530718 * fract((b.x + select(0.0, 1.0, next)) / b.y);
+            let inner = max(0.0, radius - hw - 1.0);
+            delta = vec2<f32>(cos(angle), sin(angle)) * select(inner, edge / cos(3.14159265359 / b.y), outer);
+        }
+        var ring: VOut;
+        ring.pos = px_to_clip(pa + delta);
+        ring.color = out_color(color);
+        ring.ring = vec4<f32>(pa, radius, hw);
+        return ring;
+    }
     let pb = to_px(b);
     let d = pb - pa;
     let len = length(d);
@@ -377,6 +401,10 @@ fn vs_quad(
 
 @fragment
 fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+    if (v.ring.w > 0.0) {
+        let distance_to_circle = abs(length(v.pos.xy - v.ring.xy) - v.ring.z);
+        return v.color * clamp(v.ring.w + 0.5 - distance_to_circle, 0.0, 1.0);
+    }
     if (view.c.y > 0.0) {
         // 6 on, 4 off (as the CPU selection highlight's dashes).
         if (fract(v.along / (view.c.y * view.c.x)) > 0.6) {
@@ -451,45 +479,58 @@ impl Resources {
                 wgpu::DepthStencilState { format, depth_write_enabled: None, depth_compare: None, stencil, bias: wgpu::DepthBiasState::default() }
             })
         };
-        let pipeline = |label: &str, vs: &str, topology: wgpu::PrimitiveTopology, buffer: wgpu::VertexBufferLayout<'static>, s: Stencil| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(vs),
-                    buffers: &[Some(buffer)],
-                    compilation_options: Default::default(),
-                },
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-                depth_stencil: stencil_state(s),
-                multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target.format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                        write_mask: if s == Stencil::Mask { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let pipeline =
+            |label: &str, vs: &str, topology: wgpu::PrimitiveTopology, buffer: wgpu::VertexBufferLayout<'static>, s: Stencil, samples: u32| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vs),
+                        buffers: &[Some(buffer)],
+                        compilation_options: Default::default(),
+                    },
+                    primitive: wgpu::PrimitiveState { topology, ..Default::default() },
+                    depth_stencil: if samples == 1 { stencil_state(s) } else { None },
+                    multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("fs_main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target.format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: if s == Stencil::Mask { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL },
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         use wgpu::PrimitiveTopology::{LineList, TriangleList};
         Resources {
             #[cfg(not(target_arch = "wasm32"))]
             blit: pan::pipeline(device, target),
-            line_pipeline: pipeline("cad_lines", "vs_line", LineList, vertex_layout(), Stencil::Off),
-            tri_pipeline: pipeline("cad_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off),
-            quad_pipeline: pipeline("cad_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off),
+            #[cfg(not(target_arch = "wasm32"))]
+            smooth: {
+                use wgpu::TextureFormatFeatureFlags as Flags;
+                let flags = target.format.guaranteed_format_features(device.features()).flags;
+                flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE).then(|| {
+                    [
+                        pipeline("cad_aa_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off, 4),
+                        pipeline("cad_aa_lines", "vs_line", LineList, vertex_layout(), Stencil::Off, 4),
+                        pipeline("cad_aa_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off, 4),
+                    ]
+                })
+            },
+            line_pipeline: pipeline("cad_lines", "vs_line", LineList, vertex_layout(), Stencil::Off, 1),
+            tri_pipeline: pipeline("cad_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Off, 1),
+            quad_pipeline: pipeline("cad_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Off, 1),
             clipped: target.stencil.map(|_| ClipPipelines {
-                mask: pipeline("cad_clip_mask", "vs_line", TriangleList, vertex_layout(), Stencil::Mask),
-                line: pipeline("cad_clip_lines", "vs_line", LineList, vertex_layout(), Stencil::Inside),
-                tri: pipeline("cad_clip_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Inside),
-                quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside),
+                mask: pipeline("cad_clip_mask", "vs_line", TriangleList, vertex_layout(), Stencil::Mask, 1),
+                line: pipeline("cad_clip_lines", "vs_line", LineList, vertex_layout(), Stencil::Inside, 1),
+                tri: pipeline("cad_clip_fills", "vs_line", TriangleList, vertex_layout(), Stencil::Inside, 1),
+                quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside, 1),
             }),
             linear_out: target.format.is_srgb(),
             layers: (0..=LAYER_DETAIL).map(|_| layer()).collect(),
@@ -666,13 +707,6 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
         if res.key != Some(self.key) {
             return;
         }
-        let [sw, sh] = info.screen_size_px;
-        if sw == 0 || sh == 0 {
-            return;
-        }
-        // Whole-screen device pixels; egui already set the scissor to the canvas clip rect.
-        pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
-        pass.set_bind_group(0, &res.bind_group, &[]);
         let (tri, line, quad) = match (self.stencil, &shared.clipped) {
             (Stencil::Off, _) => (&shared.tri_pipeline, &shared.line_pipeline, &shared.quad_pipeline),
             // The outline is all triangles.
@@ -684,7 +718,19 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
         if self.stencil != Stencil::Off {
             pass.set_stencil_reference(1);
         }
-        let pipelines = [tri, line, quad];
+        self.draw_batches(info, pass, res, [tri, line, quad]);
+    }
+}
+
+impl CanvasCallback {
+    fn draw_batches(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, res: &Layer, pipelines: [&wgpu::RenderPipeline; 3]) {
+        let [sw, sh] = info.screen_size_px;
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        // Whole-screen device pixels; egui already set the scissor to the canvas clip rect.
+        pass.set_viewport(0.0, 0.0, sw as f32, sh as f32, 0.0, 1.0);
+        pass.set_bind_group(0, &res.bind_group, &[]);
         let mut bound = None;
         res.buffers.visibility.draw(self.window(&info), &mut |i, range| {
             if self.stencil == Stencil::Mask && i != 0 {

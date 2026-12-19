@@ -23,7 +23,7 @@ pub fn read_capped(path: &Path, max: usize) -> io::Result<Vec<u8>> {
 }
 
 /// How much [`read_capped_with`] reads between two looks at its [`ReadControl`].
-const CHUNK: usize = 8 << 20;
+const CHUNK: usize = 512 << 10;
 
 /// [`read_capped`] in chunks, reporting the bytes read of the file's length to `control` and
 /// stopping with [`io::ErrorKind::Interrupted`] once it is cancelled.
@@ -44,8 +44,11 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
     // the metadata length (which a device may misreport).
     let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
-    // The length is only for the progress shown; the limit is checked on the bytes read.
+    // Use length for progress and allocation only; enforce the limit on the bytes read.
     let length = meta.len();
+    // Give regular files a contiguous buffer immediately, without trusting a huge
+    // reported size. Smaller chunks also make slow removable/network reads cancellable.
+    buf.try_reserve_exact(length.min(cap).min(16 << 20) as usize).map_err(io::Error::other)?;
     let mut reader = file.take(cap);
     let mut read = 0u64;
     loop {

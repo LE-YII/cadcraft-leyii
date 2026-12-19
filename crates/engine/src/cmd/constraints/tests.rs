@@ -17,6 +17,48 @@ fn ends(s: &Session, h: &str) -> (Vec2, Vec2) {
 }
 
 #[test]
+fn oversized_constraint_import_is_preserved_but_never_reported_as_solved() {
+    use cadcraft_constraints as cs;
+    use cadcraft_doc::{Common, Constraint, Drawing, GeomRef, Line, Space};
+    use cadcraft_geom::Vec3;
+
+    let mut d = Drawing::default();
+    for i in 0..=cs::MAX_CONSTRAINTS {
+        let y = i as f64;
+        let end = if i == cs::MAX_CONSTRAINTS { y + 1.0 } else { y };
+        let line = Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(5.0, end, 0.0) };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+        d.constraints.push(Constraint {
+            id: i as u32 + 1,
+            kind: ConstraintKind::Horizontal,
+            refs: vec![GeomRef::whole(h)],
+            name: String::new(),
+            expr: String::new(),
+        });
+    }
+    let mut read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(read.constraints, d.constraints);
+    let before = read.clone();
+    assert!(cs::solve(&mut read, &Default::default()).is_err());
+    assert_eq!(read, before);
+    assert!(!cs::all_satisfied(&read));
+    read.constraints.swap(0, cs::MAX_CONSTRAINTS);
+    assert!(!cs::all_satisfied(&read));
+    read.constraints.swap(0, cs::MAX_CONSTRAINTS);
+    let mut s = Session::new();
+    s.open_drawing(read, "oversized", None);
+    let info = s.execute("constraints.inspect", &json!({})).unwrap();
+    assert_eq!(info["constraints"].as_array().unwrap().len(), cs::MAX_CONSTRAINTS + 1);
+    assert_eq!(info["satisfied"], false);
+    assert_eq!(info["truncated"], true);
+    assert!(info["message"].as_str().unwrap().contains("solver limit"));
+    assert!(info["dof"].is_null());
+    assert!(s.execute("constraints.dof", &json!({})).is_err());
+    d.constraints.pop();
+    assert!(cs::all_satisfied(&d));
+}
+
+#[test]
 fn json_geometric_and_dimensional_constraints() {
     let mut s = Session::new();
     let a = line(&mut s, [0.0, 0.0], [10.0, 0.5]);

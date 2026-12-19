@@ -295,6 +295,7 @@ fn case_insensitive(p: &Path) -> Result<Option<PathBuf>, ()> {
 
 /// The first bytes of a file [`read`] keeps with the drawing (enough for a DWG's version and the
 /// binary DXF sentinel).
+#[cfg(not(target_arch = "wasm32"))]
 const HEAD_BYTES: usize = 4096;
 
 /// Read a drawing file through the host's io hooks, counting its bytes against the load's total.

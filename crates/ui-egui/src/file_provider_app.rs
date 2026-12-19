@@ -105,8 +105,8 @@ fn has_external_files(drawing: &cadcraft_doc::Drawing) -> bool {
 }
 
 fn open_resource(app: &mut CadApp, resource: &str, name: &str, bytes: &[u8]) -> Result<u64, String> {
-    if let Some((index, uid)) =
-        app.file_providers.bound_document(resource).and_then(|uid| app.session.docs.iter().position(|doc| doc.uid == uid).map(|index| (index, uid)))
+    if let Some(uid) = app.file_providers.bound_document(resource)
+        && let Some(index) = app.session.docs.iter().position(|doc| doc.uid == uid)
     {
         return app.run("document.switch", json!({"index":index})).map(|_| uid);
     }

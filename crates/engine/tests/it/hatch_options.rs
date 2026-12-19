@@ -213,6 +213,40 @@ fn hatch_origin_and_separate_keywords_at_the_command_line() {
     assert_eq!(origins, vec![0.0, 20.0], "each from its own bottom-left corner");
 }
 
+/// A repeated selection must not add an extra island or a second hatch. The JSON
+/// and interactive forms must agree on source handles as well as boundary geometry.
+#[test]
+fn object_groups_match_across_json_and_interactive_hatching() {
+    for separate in [false, true] {
+        let mut s = Session::new();
+        let a = rect(&mut s, [0., 0.], [10., 10.]);
+        let b = rect(&mut s, [2., 2.], [6., 6.]);
+        let picks = [a.as_str(), b.as_str(), a.as_str()];
+        s.execute("hatch", &json!({"handles": picks, "separate": separate})).unwrap();
+        let shapes = |s: &Session| all_hatches(s).into_iter().map(|(_, h)| h).collect::<Vec<_>>();
+        let expected = shapes(&s);
+        assert_eq!(expected.len(), if separate { 2 } else { 1 });
+        let loops: Vec<_> = expected.iter().flat_map(|h| &h.loops).collect();
+        assert_eq!(loops.len(), 2);
+        assert_eq!(loops.iter().filter(|l| l.outer).count(), expected.len());
+        assert!(loops.iter().all(|l| l.sources.len() == 1));
+        s.undo().unwrap();
+        assert!(shapes(&s).is_empty());
+
+        s.start("-hatch").unwrap();
+        if separate {
+            s.input(Input::Keyword("sEparate".into())).unwrap();
+        }
+        s.input(Input::Keyword("Select objects".into())).unwrap();
+        s.input(Input::Pick(picks.iter().map(|p| Handle::parse_hex(p).unwrap()).collect())).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert_eq!(shapes(&s), expected);
+        s.undo().unwrap();
+        assert!(shapes(&s).is_empty());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+}
+
 #[test]
 fn dash_hatchedit_options_at_the_command_line() {
     let mut s = Session::new();

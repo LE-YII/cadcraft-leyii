@@ -36,7 +36,6 @@ pub const PROFILE_VARS: &[&str] = &[
     "TRANSPARENCYDISPLAY",
     "PLOTTRANSPARENCYOVERRIDE",
     "OSNAPZ",
-    "HIGHLIGHT",
     "SELECTIONCYCLING",
     "SELECTSIMILARMODE",
     "GROUPDISPLAYMODE",
@@ -169,7 +168,6 @@ pub fn reset(s: &mut Session) {
     st.transparency_display = d.transparency_display;
     st.plot_transparency_override = d.plot_transparency_override;
     st.osnapz = d.osnapz;
-    st.highlight = d.highlight;
     st.selection_cycling = d.selection_cycling;
     st.selectsimilarmode = d.selectsimilarmode;
     st.groupdisplaymode = d.groupdisplaymode;

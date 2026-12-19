@@ -258,6 +258,8 @@ impl Default for UiState {
 /// Host services (file pickers, clipboard) injected by the app so this crate stays portable.
 #[derive(Default)]
 pub struct Services {
+    /// Select a local SHX replacement, without changing the configured search folders.
+    pub pick_shx: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_open: Option<Box<dyn Fn() -> Option<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Where set, the file dialogs are shown with this instead of calling `pick_open` /
@@ -295,6 +297,7 @@ pub enum Pick {
     Save(String),
     Lisp(String),
     Pgp(String),
+    Shx,
 }
 
 /// Shows a file dialog without waiting for it and calls the callback (from any thread) with the
@@ -584,6 +587,7 @@ impl CadApp {
     /// Show the dialog `pick` for `then`, bound to the active drawing when `bound`.
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
+            Pick::Shx => self.services.pick_shx.is_some(),
             Pick::Open => self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
@@ -616,6 +620,7 @@ impl CadApp {
             return Some(Ok(Value::Null));
         }
         let path = match &pick {
+            Pick::Shx => self.services.pick_shx.as_ref().and_then(|f| f()),
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
@@ -1039,7 +1044,7 @@ impl CadApp {
     /// Add the files whose background read has finished; report the ones that failed as a failed
     /// OPEN is reported. Called every frame.
     pub fn finish_opening(&mut self) {
-        for (path, outcome) in self.opening.poll() {
+        for (path, outcome, fonts) in self.opening.poll_with_fonts() {
             // A drawing may have been opened or saved at this path while the read was pending.
             if self.select_open_drawing(&path) {
                 continue;
@@ -1056,6 +1061,8 @@ impl CadApp {
             };
             if let Err(e) = &r {
                 self.session.echo(e.clone());
+            } else if let Some(st) = self.session.try_state() {
+                self.opening.fonts.add(st.uid, fonts);
             }
             self.opened(r);
         }
@@ -1287,15 +1294,9 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
-    /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
-    /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
+    /// Floating OS windows must block input for the same prompt the main window draws.
     pub fn shows_modal(&self) -> bool {
-        self.opening.asking()
-            || self.close_prompt().is_some()
-            || self.save_loss.is_some()
-            || self.save_changed.is_some()
-            || !self.recovery.items.is_empty()
+        modal::FilePrompt::active(self).is_some()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1496,12 +1497,11 @@ impl CadApp {
         updates_ui::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());
-        closing::prompt(self, ui.ctx());
-        save_loss::prompt(self, ui.ctx());
-        save_changed::prompt(self, ui.ctx());
         #[cfg(windows)]
-        opening::prompt(self, ui.ctx());
-        autosave::show(self, ui.ctx());
+        opening::sync_title(self, ui.ctx());
+        if let Some(prompt) = modal::FilePrompt::active(self) {
+            prompt.show(self, ui.ctx());
+        }
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);

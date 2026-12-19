@@ -1,5 +1,6 @@
 //! Hatch patterns from the user's own `.pat` files.
 //!
+//! Explicit loads take effect at once. HATCH stages inline definitions until creation succeeds.
 //! Loaded patterns join the pattern list for the rest of the session, for every drawing (as a
 //! pattern file on the support path is available to all of them). A hatch made with one keeps
 //! the pattern's line families (`Hatch::pattern_lines`), so the drawing shows and saves it
@@ -13,7 +14,8 @@ use cadcraft_doc::library::{PatternLine, is_reserved_pattern_name, standard_patt
 use serde_json::{Value, json};
 
 use super::super::helpers::support_text;
-use super::{Result, Session, bad, bool_or};
+use crate::cmd::{bad, bool_or};
+use crate::{Result, Session};
 
 /// Most user patterns held at once.
 pub const MAX_USER_PATTERNS: usize = 4096;
@@ -24,19 +26,19 @@ fn store() -> MutexGuard<'static, Vec<UserPattern>> {
 }
 
 /// The user pattern called `name` (case-insensitive), if a file loaded one.
-pub(crate) fn user_pattern(name: &str) -> Option<UserPattern> {
+pub(super) fn user_pattern(name: &str) -> Option<UserPattern> {
     store().iter().find(|p| p.name.eq_ignore_ascii_case(name)).cloned()
 }
 
 /// The name of the user pattern that is the Greek word `name` in another case or accent
 /// ([`user_pattern`] folds ASCII only).
-pub(crate) fn user_pattern_name(name: &str) -> Option<String> {
+fn user_pattern_name(name: &str) -> Option<String> {
     let same = crate::keyboard::same_greek_word_as(name)?;
     store().iter().find(|p| same(&p.name)).map(|p| p.name.clone())
 }
 
 /// Resolve a new hatch once. Keep calibrated families on the entity across unit changes.
-pub(crate) fn lines_for(name: &str) -> Vec<PatternLine> {
+pub(super) fn lines_for(name: &str) -> Vec<PatternLine> {
     if let Some(p) = cadcraft_doc::library::drafting_pattern(name) {
         return p.lines;
     }
@@ -47,7 +49,7 @@ pub(crate) fn lines_for(name: &str) -> Vec<PatternLine> {
 }
 
 /// Every pattern name offered: the library's, then the loaded user patterns.
-pub(crate) fn names() -> Vec<String> {
+pub(super) fn names() -> Vec<String> {
     let mut v: Vec<String> = standard_patterns().iter().map(|p| p.name.to_string()).collect();
     v.extend(store().iter().map(|p| p.name.clone()));
     v
@@ -83,7 +85,7 @@ fn embedded(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &cadcraft_doc::Ha
     })
 }
 
-pub(crate) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
+pub(in crate::cmd) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
     if is_reserved_pattern_name(name) {
         return None;
     }
@@ -121,40 +123,64 @@ pub fn register_drawing_patterns(d: &cadcraft_doc::Drawing) {
     }
 }
 
-/// Add the patterns of a `.pat` file's text (a pattern loaded before under the same name is
-/// replaced). Returns the names added and the file's problems.
-pub(crate) fn load(text: &str) -> (Vec<String>, Vec<String>) {
-    let parsed = parse_pat(text);
-    let mut warnings = parsed.warnings;
-    let mut added = Vec::new();
-    let mut user = store();
-    for p in parsed.items {
+/// Check the capacity against names only. Replacements still fit in a full library,
+/// and the last definition of a name in one file wins.
+fn prepare(text: &str) -> (Vec<UserPattern>, Vec<String>) {
+    let mut parsed = parse_pat(text);
+    let mut known: std::collections::HashSet<_> = store().iter().map(|p| p.name.to_ascii_uppercase()).collect();
+    parsed.items.retain(|p| {
         if is_reserved_pattern_name(&p.name) {
-            warnings.push(format!("{} is a built-in pattern; the built-in definition is kept", p.name));
+            parsed.warnings.push(format!("{} is a built-in pattern; the built-in definition is kept", p.name));
+            return false;
+        }
+        let key = p.name.to_ascii_uppercase();
+        if known.len() >= MAX_USER_PATTERNS && !known.contains(&key) {
+            parsed.warnings.push(format!("more than {MAX_USER_PATTERNS} user patterns; {} not loaded", p.name));
+            return false;
+        }
+        known.insert(key);
+        true
+    });
+    (parsed.items, parsed.warnings)
+}
+
+/// No lock is held during boundary tracing. Another session may have filled the
+/// library in the meantime; the hatch still embeds its own definition.
+pub(super) fn register(patterns: Vec<UserPattern>, warnings: &mut Vec<String>) -> Vec<String> {
+    let mut added = Vec::new();
+    if patterns.is_empty() {
+        return added;
+    }
+    let mut user = store();
+    for p in patterns {
+        let name = p.name.clone();
+        if let Some(q) = user.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&name)) {
+            *q = p;
+        } else if user.len() < MAX_USER_PATTERNS {
+            user.push(p);
+        } else {
+            warnings.push(format!("more than {MAX_USER_PATTERNS} user patterns; {name} not loaded"));
             continue;
         }
-        let full = user.len() >= MAX_USER_PATTERNS;
-        match user.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-            Some(q) => *q = p.clone(),
-            None if full => {
-                warnings.push(format!("more than {MAX_USER_PATTERNS} user patterns; {} not loaded", p.name));
-                continue;
-            }
-            None => user.push(p.clone()),
-        }
-        added.push(p.name);
+        added.push(name);
     }
+    added
+}
+
+fn load(text: &str) -> (Vec<String>, Vec<String>) {
+    let (patterns, mut warnings) = prepare(text);
+    let added = register(patterns, &mut warnings);
     (added, warnings)
 }
 
-/// Load the pattern file a HATCH call names (`patternFile` path or `patternText` contents).
-pub(super) fn load_param(p: &Value) -> Result<Vec<String>> {
+/// Read HATCH's `patternFile` or `patternText` without changing the shared library.
+pub(super) fn prepare_param(p: &Value) -> Result<Vec<UserPattern>> {
     if let Some((text, source)) = support_text("hatch", p, "patternFile", "patternText")? {
-        let (added, warnings) = load(&text);
-        if added.is_empty() {
+        let (patterns, warnings) = prepare(&text);
+        if patterns.is_empty() {
             return Err(bad("hatch", format!("no hatch pattern could be read from {source}: {}", warnings.join("; "))));
         }
-        return Ok(added);
+        return Ok(patterns);
     }
     Ok(Vec::new())
 }
@@ -185,7 +211,7 @@ pub(super) fn typed_file(s: &mut Session, t: &str) -> Option<String> {
 
 /// HATCH.PATTERNS `{file?: path, text?: contents, clear?: bool}`: load a `.pat` file into the
 /// pattern list, or forget the loaded ones; returns the list.
-pub(crate) fn run_patterns(_s: &mut Session, p: &Value) -> Result<Value> {
+pub(in crate::cmd) fn run_patterns(_s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "clear", false) {
         store().clear();
     }
@@ -200,4 +226,17 @@ pub(crate) fn run_patterns(_s: &mut Session, p: &Value) -> Result<Value> {
         "added": added,
         "warnings": warnings,
     }))
+}
+
+/// Whether the upper-case `name` is a pattern: a standard one or a loaded one.
+pub(super) fn pattern_exists(name: &str) -> bool {
+    cadcraft_doc::library::pattern(name).is_some() || user_pattern(name).is_some()
+}
+
+/// The existing pattern `name` means, typed at the pattern prompt: read upper-cased, else a loaded
+/// pattern's own name when only its Greek spelling differs in case or accent (σολιδ for ΣΟΛΙΔ).
+pub(crate) fn pattern_named(name: &str) -> Option<String> {
+    let name = name.trim();
+    let up = name.to_ascii_uppercase();
+    if pattern_exists(&up) { Some(up) } else { user_pattern_name(name) }
 }

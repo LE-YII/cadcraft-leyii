@@ -1,12 +1,112 @@
+//! ATTDEF: JSON creation and shared text placement.
 //! -ATTDEF at the command line, as AutoCAD 2024 runs it (accoreconsole): the attribute modes
 //! (kept in AFLAGS), the tag, prompt and default value (a constant attribute's value instead),
 //! then the text's point, justification, style, height and rotation.
 
-use cadcraft_doc::{AttribModes, HAlign, VAlign};
-
-use super::{Accept, Attrib, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Text, Vec2, number, v3};
 use crate::cmd::curves::KW;
 use crate::cmd::draw::justify;
+use crate::cmd::helpers::v3;
+use crate::cmd::machines::number;
+use crate::cmd::{bad, bool_or, f64_or, point_req, str_param};
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use cadcraft_doc::{Attrib, AttribModes, EntityKind, HAlign, Text, VAlign};
+use cadcraft_geom::Vec2;
+use serde_json::{Value, json};
+
+/// The current text style (TEXTSTYLE).
+fn current_text_style(s: &Session) -> String {
+    s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into())
+}
+
+/// A text style's name as the table spells it, with the width factor, the oblique angle and the
+/// Backwards and Upside down effects an attribute definition takes from it (the renderer uses the
+/// entity's own values).
+type StyleValues = (String, f64, f64, (bool, bool));
+
+/// The [`StyleValues`] of the style named `name`. `None` when the drawing has no such style.
+fn style_values(s: &Session, name: &str) -> Result<Option<StyleValues>> {
+    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique, (t.backwards, t.upside_down))))
+}
+
+/// The current text style (TEXTSTYLE) with its width factor and oblique angle.
+fn current_style_values(s: &Session) -> StyleValues {
+    let name = current_text_style(s);
+    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
+}
+
+/// A justification code as `-ATTDEF` takes it, typed or in `justify`. Align and Fit run between
+/// two baseline points; `attdef` has one, so it can't express them.
+fn attdef_justify(code: &str) -> Result<(HAlign, VAlign)> {
+    let j = justify(code.trim()).ok_or_else(|| bad("attdef", "unknown justification"))?;
+    if matches!(j.0, HAlign::Aligned | HAlign::Fit) {
+        return Err(bad("attdef", "Align and Fit need two points, which attdef doesn't take yet; use L, C, R, M or TL … BR"));
+    }
+    Ok(j)
+}
+
+/// The named text style with its width factor and oblique angle, or the error both the JSON form
+/// and the typed `Style` option give for a style the drawing doesn't have.
+fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
+    style_values(s, name)?.ok_or_else(|| bad("attdef", format!("no text style \"{name}\"")))
+}
+
+/// An optional string parameter: absent or null is `None`, a string is `Some`, anything else is
+/// an error rather than being ignored.
+fn opt_str_param<'a>(cmd: &str, p: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => Ok(Some(v)),
+        Some(v) => Err(bad(cmd, format!("`{key}` must be a string, got {v}"))),
+    }
+}
+
+/// Justified text keeps its insertion point as the alignment point, just as TEXT does.
+fn attribute_text(at: Vec2, height: f64, value: String, rotation: f64, j: (HAlign, VAlign), style: StyleValues) -> Text {
+    let (halign, valign) = j;
+    let (style, width_factor, oblique, (backwards, upside_down)) = style;
+    let left = halign == HAlign::Left && valign == VAlign::Baseline;
+    Text {
+        insert: v3(at),
+        align_pt: if left { None } else { Some(v3(at)) },
+        height,
+        value,
+        rotation,
+        width_factor,
+        oblique,
+        style,
+        halign,
+        valign,
+        backwards,
+        upside_down,
+    }
+}
+
+pub(super) fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
+    let tag = str_param(p, "tag").ok_or_else(|| bad("attdef", "`tag` is required"))?;
+    if tag.contains(' ') || tag.is_empty() {
+        return Err(bad("attdef", "tag must be non-empty without spaces"));
+    }
+    let at = point_req("attdef", p, "at")?;
+    let h = f64_or(p, "height", s.doc()?.header.f64("TEXTSIZE", 0.2));
+    // Justification and text style as TEXT and MTEXT take them (#1658).
+    let j = attdef_justify(opt_str_param("attdef", p, "justify")?.unwrap_or("L"))?;
+    let style = match opt_str_param("attdef", p, "style")? {
+        Some(n) => resolve_style(s, n)?,
+        None => current_style_values(s),
+    };
+    let (prompt, default) = (str_param(p, "prompt").unwrap_or(tag), str_param(p, "default").unwrap_or(""));
+    let k = EntityKind::AttDef(Attrib {
+        tag: tag.to_ascii_uppercase(),
+        text: attribute_text(at, h, default.into(), 0.0, j, style),
+        invisible: bool_or(p, "invisible", false),
+        constant: false,
+        prompt: prompt.into(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    });
+    Ok(json!({ "handle": s.add_entity(k)?.hex() }))
+}
 
 /// AFLAGS bits, as AutoCAD numbers the modes.
 const INVISIBLE: i64 = 1;
@@ -101,25 +201,10 @@ impl AttdefM {
     }
 
     fn finish(&mut self, s: &mut Session, rotation: f64) -> Result<Step> {
-        let (h, v) = self.justify;
-        let left = h == HAlign::Left && v == VAlign::Baseline;
-        let (style, width_factor, oblique, (backwards, upside_down)) = super::resolve_style(s, &self.style)?;
+        let style = resolve_style(s, &self.style)?;
         s.add_entity(EntityKind::AttDef(Attrib {
             tag: self.tag.to_uppercase(),
-            text: Text {
-                insert: v3(self.at),
-                align_pt: if left { None } else { Some(v3(self.at)) },
-                height: self.height,
-                value: std::mem::take(&mut self.value),
-                rotation,
-                width_factor,
-                oblique,
-                style,
-                halign: h,
-                valign: v,
-                backwards,
-                upside_down,
-            },
+            text: attribute_text(self.at, self.height, std::mem::take(&mut self.value), rotation, self.justify, style),
             invisible: self.flags & INVISIBLE != 0,
             constant: self.flags & CONSTANT != 0,
             prompt: std::mem::take(&mut self.prompt),

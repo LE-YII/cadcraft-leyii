@@ -12,6 +12,23 @@ use crate::cmd::qselect::wildcard;
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
+/// The attributes an object carries: a block reference's, or those of a multileader's block content.
+pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
+    match &e.kind {
+        EntityKind::Insert(i) => &i.attribs,
+        EntityKind::MLeader(m) => m.block.as_ref().map_or(&[][..], |b| b.attribs.as_slice()),
+        _ => &[],
+    }
+}
+
+pub(in crate::cmd) fn object_attribs_mut(kind: &mut EntityKind) -> &mut [Attrib] {
+    match kind {
+        EntityKind::Insert(i) => &mut i.attribs,
+        EntityKind::MLeader(m) => m.block.as_mut().map_or(&mut [], |b| b.attribs.as_mut_slice()),
+        _ => &mut [],
+    }
+}
+
 pub(super) fn attdisp_spec() -> CommandSpec {
     CommandSpec::new("attdisp", "Attribute Display", run_attdisp)
         .params("{mode: \"normal\" | \"on\" | \"off\"} (sets ATTMODE to 1 / 2 / 0) → {attmode}")
@@ -97,6 +114,27 @@ impl Interactive for AttdispM {
 
 // ---------------- ATTSYNC ----------------
 
+/// Both INSERT and ATTSYNC place the definition in reference coordinates. Their
+/// callers choose the value (supplied at insertion, or carried from the old tag).
+pub(super) fn reference_attribute(ad: &Attrib, m: &cadcraft_geom::Mat3, value: Option<String>) -> Attrib {
+    let mut kind = EntityKind::Text(ad.text.clone());
+    kind.transform(m);
+    let mut text = if let EntityKind::Text(t) = kind { t } else { ad.text.clone() };
+    if let Some(value) = value {
+        text.value = value;
+    }
+    Attrib {
+        tag: ad.tag.clone(),
+        text,
+        invisible: ad.invisible,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: ad.multiline.as_ref().map(|ml| ml.transformed(m)),
+        modes: ad.modes.for_reference(),
+    }
+}
+
 /// The attributes `ins` gets from the definitions `defs` of its block `blk`: placed, styled and
 /// shown as defined, keeping the values of attributes whose tag (any case) is still defined.
 /// Properties set on single attributes (layer, colour, …) go back to the definitions', as in AutoCAD.
@@ -108,23 +146,10 @@ pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib>
     let carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
     defs.iter()
         .map(|ad| {
-            let mut k = EntityKind::Text(ad.text.clone());
-            k.transform(&m);
-            let mut t = if let EntityKind::Text(t) = k { t } else { ad.text.clone() };
             let key = TagKey(&ad.tag);
             #[cfg(test)]
             let key = tests::MeasuredTag(key);
-            t.value = carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone());
-            Attrib {
-                tag: ad.tag.clone(),
-                text: t,
-                invisible: ad.invisible,
-                constant: false,
-                prompt: String::new(),
-                props: Default::default(),
-                multiline: ad.multiline.as_ref().map(|ml| ml.transformed(&m)),
-                modes: ad.modes.for_reference(),
-            }
+            reference_attribute(ad, &m, carried.get(&key).map(|a| a.text.value.clone()))
         })
         .collect()
 }

@@ -26,8 +26,6 @@ mod drawing_tab_keys;
 mod file_tab_close;
 mod file_tab_titles;
 mod flatpak_updates;
-mod gpu_origin_stability;
-mod gpu_viewport_stencil;
 mod hidden_command_line;
 mod hidden_object_grips;
 mod insert_attrib_dialog;
@@ -57,8 +55,8 @@ mod properties_described;
 mod properties_units;
 mod quickcalc_toggle;
 mod rapid_clicks;
-mod recovery_dialog;
 mod realtime_nav_release;
+mod recovery_dialog;
 mod save_changed_on_disk;
 mod selection_cycling;
 mod shared_controls;
@@ -67,7 +65,6 @@ mod shortcut_recorder_esc;
 mod shortcuts_checked;
 mod slow_clicks;
 mod snap_tab_cycling;
-mod software_gpu;
 mod space_at_options;
 mod status_bar_toggles;
 mod style_dialogs;
@@ -80,10 +77,25 @@ mod text_edit_in_place;
 mod toolsets_gear;
 mod toolsets_parametric;
 mod toolsets_responsive;
-mod ucs_settings;
 mod typed_open;
 mod typed_window_rubber_band;
+mod ucs_settings;
 mod viewport_double_click_selection;
 mod viewport_frozen_grips;
 mod workspace_focus;
 mod zoomed_far_in;
+
+/// One fixture for clipboard, OPEN, QSAVE and SAVEAS (including version options).
+/// A test needing a different reader or writer belongs in a separate binary.
+mod file_fixture {
+    use cadcraft_engine::cmd::file::{IoHooks, set_io, set_write_as};
+    pub const WRITTEN: &[u8] = b"0\nSECTION\n0\nENDSEC\n0\nEOF\n";
+
+    pub fn install() {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            assert!(set_io(IoHooks { read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()), write: |_, _| Ok(WRITTEN.to_vec()), plot: None }));
+            assert!(set_write_as(|_, _, _| Ok(WRITTEN.to_vec())));
+        });
+    }
+}

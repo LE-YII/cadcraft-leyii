@@ -402,6 +402,56 @@ fn big_font_draws_double_byte_characters() {
 }
 
 #[test]
+fn a_paired_stroke_style_without_suffix_does_not_bind_to_a_system_face() {
+    reg("cadcraft-test-paired-big.shx", BIG_FONT);
+    // Even on machines with Arial installed, the bare name in a big-font pair is SHX.
+    let mut missing = Vec::new();
+    let font = TextFont::resolve_reporting("Arial", "cadcraft-test-paired-big", false, |name, _, big| missing.push((name.to_owned(), big)));
+    assert!(font.is_shx());
+    assert_eq!(missing, [("Arial".to_owned(), false)]);
+}
+
+#[test]
+fn session_replacements_are_per_name_and_never_hide_the_original() {
+    let name = "cc-test-absent-style-font";
+    reg("cc-test-substitute.shx", TEXT_FONT);
+    reg("cc-test-substitute-big.shx", BIG_FONT);
+    let rules = [(name, false, "cc-test-substitute.shx"), (name, true, "cc-test-substitute-big.shx")];
+    assert!(crate::substitution::apply(rules.into_iter()));
+    let mut notes = Vec::new();
+    let face = TextFont::resolve_reporting("CC-TEST-ABSENT-STYLE-FONT.SHX", name, false, |_, r, big| notes.push((big, r.to_owned())));
+    assert!(face.is_shx());
+    assert_eq!(notes, [(false, "cc-test-substitute.shx".to_owned()), (true, "cc-test-substitute-big.shx".to_owned())]);
+    reg("cc-test-absent-style-font.shx", TEXT_FONT);
+    let mut reported = false;
+    TextFont::resolve_reporting(name, "", false, |_, _, _| reported = true);
+    assert!(!reported);
+    assert!(crate::substitution::apply([(name, false, ""), (name, true, "")].into_iter()));
+    assert!(crate::substitution::get(name, false).is_none());
+}
+
+#[test]
+fn rejected_substitution_batch_does_not_register_either_font() {
+    use crate::substitution::{self, Error};
+    let main = Arc::new(font(TEXT_FONT));
+    let big = Arc::new(font(BIG_FONT));
+    let name = "cc-test-staged-pair.shx";
+    let source = "cc-test-missing-pair.shx";
+    // Both files parse, but registering the second would replace the first.
+    let pair = [(source, false, name, Some(&main)), (source, true, name, Some(&big))];
+    assert!(substitution::apply_with_fonts(pair.into_iter()).is_err());
+    assert!(find(name).is_none());
+    assert_eq!(substitution::get(source, false), None);
+    assert_eq!(substitution::get(source, true), None);
+
+    let too_long = "x".repeat(1025);
+    let edits = [(source, false, name, Some(&main)), (too_long.as_str(), true, "other.shx", Some(&big))];
+    assert_eq!(substitution::apply_with_fonts(edits.into_iter()), Err(Error::Limit));
+    assert!(find(name).is_none());
+    assert_eq!(substitution::get(source, false), None);
+}
+
+#[test]
 fn big_font_code_pages() {
     for (name, ranges, want) in [
         ("gbcbig.shx", vec![(0xA1, 0xFE)], "GBK"),

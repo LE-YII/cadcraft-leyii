@@ -1,6 +1,6 @@
 # CADCraft 开发与验证流程
 
-> 更新：2026-10-28。目标：让普通 UI 修改尽快出现可验证结果，
+> 目标：让普通 UI 修改尽快出现可验证结果，
 > 将发布验证与编辑过程分开。Agent 入口规则在 [AGENTS.md](../AGENTS.md)。
 
 ## 一次普通 UI 修改
@@ -24,7 +24,10 @@ cargo ui-build                         # dev 桌面构建，不打开窗口
 cargo ui-check                         # 编译检查；不会生成可运行 exe
 cargo ui-it recovery_dialog::           # 指定集成测试区域
 cargo ui-it tab_strip_menubar::
+cargo test --locked -p cadcraft-ui-egui --test gpu gpu_origin_stability::  # GPU 测试与打开文件的字体目录变化隔离
 cargo ui-test i18n::tests::              # 指定单元测试区域
+cargo xtask test                        # 固定使用 libtest，不按 PATH 切换 nextest
+cargo xtask ci                          # 完整锁定依赖与 Web 编译门禁
 cargo fmt --all -- --check             # 格式检查，不编译
 ```
 
@@ -53,6 +56,51 @@ cargo fmt --all -- --check             # 格式检查，不编译
 崩溃修复必须有针对性回归。绘图修改保留文件数据、撤销和关联一致性。
 小改动可以少跑无关检查，不能省略直接证明其正确性的检查。
 本矩阵替代旧文档里的“每次 UI 修改都运行完整 CI”。
+
+## 可重复的交付检查
+
+- `rust-toolchain.toml` 固定开发工具链、Clippy 和 rustfmt，`Cargo.toml` 的 `rust-version`
+  表示最低版本，两者用途不同。完整检查还需 `rustup target add wasm32-unknown-unknown`。
+- `cargo xtask ci` 按序执行格式、严格 Clippy、测试、翻译报告、资产、分层和 WASM。
+  检查使用锁定依赖。翻译缺口只报告，不阻塞。`cargo xtask wasm` 包含真实 `cadcraft-web`，
+  不能用原生 `--all-targets` 代替；编译通过不等于验证了浏览器交互。
+- `cargo xtask test` 固定使用 `cargo test`，先汇总各测试程序的失败，再在通过后运行 doctest。
+  不因 PATH 中有 nextest 而切换。
+  同一测试程序共享进程级钩子，不能因钩子冲突跳过断言。使用同一套夹具；需要不同
+  接口的测试放入独立集成测试程序。Windows 上应覆盖文件占用、取消、恢复和只读保存。
+  `xtask` 自身的测试放在 `xtask/src` 下作为单元测试；为它增加集成测试程序会令 Cargo
+  在 Windows 上尝试覆盖正在执行 `ci` 的 `xtask.exe`。
+- 为规避 MSVC 测试链接时 IO 对象的内部符号丢失，仅在 test 配置禁用 `cadcraft-io`
+  的增量编译。更换工具链后，可用 `cargo test --locked -p cadcraft-engine --lib` 对照复核。
+- 升级工具链或依赖时，单独审阅清单、锁文件、Git revision 和本地补丁的差异；
+  共享库要一致更新，运行完整检查，区分平台故障与源码变化，不为普通功能修改顺带升级。
+
+### 长期回归样本
+
+- 文件往返优先复用 `crates/io/tests/it` 的 DXF/DWG 用例。新增问题用最小合法样本或
+  测试生成数据重现，验证句柄、未知标签和已知转换损失。大型真实图纸不入库；需要时用
+  `cargo xtask corpus DIR --out OUT` 对照报告，不能将“成功读回”解释为无损。
+- 性能对照用 `cargo run --locked -p cadcraft-cli -- perf 10000`。固定机器、工具链、
+  构建配置和实体数量，预热后取三次中位数，比较显示列表、选择、捕捉和 DXF 读写；
+  先核对命中数和实体数，再分析时间。基准数据单独记载，不使用跨机器绝对耗时阻断 CI。
+
+### 本机性能快照（2026-12-19）
+
+Windows x86_64 MSVC，Ryzen 5 7600，Rust 1.96.1；`10910f0b` 上的维护工作区。
+使用 `cargo xtask ci` 测试构建产出的 `target/debug/cadcraft-cli.exe perf 10000`，
+独立进程预热一次后再测三次。此表是相同配置的回归参考，不是发布版性能承诺。
+
+| 操作 | 中位数（ms） | 核对项 |
+|---|---:|---|
+| 合成图纸 | 4.29 | 10,000 实体 |
+| 建显示列表 | 3.66 | 20,978 图元，93,872 线段 |
+| 首次点选（含索引） | 4.98 | 未命中 |
+| 点选 1,000 次 | 0.79 | 命中 20 次 |
+| 单次编辑后点选 | 1.25 | 增量重建索引 |
+| 窗口/交叉选择 20 次 | 0.52 | 累计选中 1,844 个 |
+| 栏选 | 2.24 | 选中 70 个 |
+| 捕捉 1,000 次 | 1.19 | 命中 19 次 |
+| DXF 写入 / 读回 | 28.55 / 32.10 | 约 2.3 MB，读回 10,000 实体 |
 
 ## 为什么原流程慢，改了什么
 
@@ -119,9 +167,11 @@ Cargo 的本地报告在 `target/cargo-timings/`；缓存目录不提交。
 
 ## 移动工作副本与 Git
 
-当前工作副本位于 `D:/cadcraft/cadcraft-work`，origin 指向相邻
-`D:/cadcraft/cadcraft.git`。检查 `git remote -v`，不要继续使用已失效旧路径。
-裸镜像的 fetch 与 push 目标不同；日常开发不要运行 mirror push。
+用 `git rev-parse --show-toplevel` 和 `git remote -v` 确认当前目录和远端，
+不假定路径、相邻裸仓库或镜像配置。日常开发不运行 mirror push。
+提交或交付补丁前检查 `git status --short --untracked-files=all` 和 `git diff --check`。
+`cargo xtask ci` 在 Git 工作副本中提示未跟踪的 Rust 源码、清单和工具链文件，不改索引。
+仅 `git diff` 或 `git commit -am` 不会包含新文件。
 
 贡献者目录保留在 `contributors/`。build script 根据 Cargo 本次运行提供的
 CARGO_MANIFEST_DIR 定位，避免从已搬迁 build-script 程序读取旧绝对路径。

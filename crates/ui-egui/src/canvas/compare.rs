@@ -17,11 +17,19 @@ use crate::theme::Tokens;
 /// Objects drawn per side; a larger difference shows its areas only.
 const MAX_DRAWN: usize = 20_000;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ComparisonKey {
+    geometry: super::GeometryKey,
+    other: usize,
+    differences: usize,
+    band: i64,
+}
+
 /// The display lists of the differences, rebuilt when the drawing, the comparison or the zoom
 /// band changes.
 #[derive(Clone, Default)]
 struct Cache {
-    key: (u64, u64, usize, usize, i64),
+    key: ComparisonKey,
     ours: Option<Arc<DisplayList>>,
     theirs: Option<Arc<DisplayList>>,
 }
@@ -32,7 +40,7 @@ fn id() -> egui::Id {
 
 /// The display lists of the differences for this frame: the stored ones when they still match
 /// `key`, otherwise rebuilt at zoom `scale` and stored.
-fn cache_for(ctx: &egui::Context, key: (u64, u64, usize, usize, i64), doc: &Drawing, c: &Comparison, scale: f64) -> Cache {
+fn cache_for(ctx: &egui::Context, key: ComparisonKey, doc: &Drawing, c: &Comparison, scale: f64) -> Cache {
     let mut cache: Cache = ctx.data_mut(|d| d.get_temp(id())).unwrap_or_default();
     if cache.key != key || cache.ours.is_none() {
         let opts = cadcraft_render::Options { tolerance: 0.5 / scale.max(1e-12), ..Default::default() };
@@ -55,7 +63,7 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     // Dim everything; the differences are drawn on top.
     p.rect_filled(rect, 0.0, t.canvas.gamma_multiply(0.75));
     let band = xf.scale.max(1e-300).log2().round() as i64;
-    let key = (st.uid, st.revision, Arc::as_ptr(&c.other) as usize, c.differences(), band);
+    let key = ComparisonKey { geometry: super::GeometryKey::new(st), other: Arc::as_ptr(&c.other) as usize, differences: c.differences(), band };
     let cache = cache_for(ctx, key, &st.doc, c, xf.scale);
     for (list, color) in [(&cache.theirs, t.compare_other), (&cache.ours, t.compare_this)] {
         if let Some(l) = list {
@@ -104,5 +112,29 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     });
     if let Some(a) = action {
         let _ = app.run(a, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_changes_rebuild_both_sides_without_a_drawing_edit() {
+        let mut s = cadcraft_engine::Session::new();
+        let other = s.open_drawing(Drawing::new_metric(), "other", None);
+        s.open_drawing(Drawing::new_metric(), "current", None);
+        s.execute("compare", &json!({"document": other})).unwrap();
+        let c = s.compare.as_ref().unwrap();
+        let st = s.state().unwrap();
+        let ctx = egui::Context::default();
+        let mut key = ComparisonKey { geometry: super::super::GeometryKey::new(st), ..Default::default() };
+        let cache = |key| cache_for(&ctx, key, &st.doc, c, 1.0);
+        let before = cache(key);
+        assert!(Arc::ptr_eq(before.ours.as_ref().unwrap(), cache(key).ours.as_ref().unwrap()));
+        key.geometry.fonts.2 = key.geometry.fonts.2.wrapping_add(1);
+        let after = cache(key);
+        assert!(!Arc::ptr_eq(before.ours.as_ref().unwrap(), after.ours.as_ref().unwrap()));
+        assert!(!Arc::ptr_eq(before.theirs.as_ref().unwrap(), after.theirs.as_ref().unwrap()));
     }
 }

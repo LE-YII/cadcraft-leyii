@@ -116,11 +116,8 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     };
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
-    // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
     #[cfg(not(target_arch = "wasm32"))]
-    crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    super::super::file::write_output(s, cmd, path, &bytes)?;
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);

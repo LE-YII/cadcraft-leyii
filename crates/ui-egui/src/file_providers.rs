@@ -465,7 +465,7 @@ impl Host {
     }
     pub(crate) fn finish_open(&self, request: &str, resource: &str, name: &str, result: Result<u64, String>) {
         let mut s = self.state();
-        if !s.opens.get(request).is_some_and(|owned| owned == resource)
+        if s.opens.get(request).is_none_or(|owned| owned != resource)
             || !s.queued_opens.contains(request)
             || s.finished.iter().any(|terminal| terminal.request == request)
         {

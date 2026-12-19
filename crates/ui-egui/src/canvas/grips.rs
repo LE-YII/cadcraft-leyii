@@ -14,7 +14,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         app.canvas.dyn_hot = None;
     }
     app.canvas.grip_editing = grip_edit;
-    if !(!app.session.prompting() || grip_edit) || !app.session.shows_grips(sel.len()) {
+    if (app.session.prompting() && !grip_edit) || !app.session.shows_grips(sel.len()) {
         return;
     }
     let Ok(st) = app.session.state() else { return };

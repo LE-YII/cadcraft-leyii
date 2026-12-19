@@ -100,8 +100,22 @@ impl Unknown {
     /// block, so CADCraft draws it from there too, and saving keeps it (#3438, #1161). `None`
     /// for other records.
     pub fn dimension_block(&self) -> Option<&str> {
-        let m = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbDimension")?;
-        self.tags[m + 1..].iter().take_while(|t| t.code != 100).find(|t| t.code == 2).map(|t| t.value.trim()).filter(|n| !n.is_empty())
+        self.tags.get(self.dimension_block_index()?).map(|tag| tag.value.trim()).filter(|n| !n.is_empty())
+    }
+
+    /// Repoint only the known dimension reference, leaving other group 2 values untouched.
+    pub fn set_dimension_block(&mut self, name: &str) {
+        if let Some(index) = self.dimension_block_index()
+            && let Some(tag) = self.tags.get_mut(index)
+        {
+            name.clone_into(&mut tag.value);
+        }
+    }
+
+    fn dimension_block_index(&self) -> Option<usize> {
+        let mut tags = self.tags.iter().enumerate();
+        tags.find(|(_, t)| t.code == 100 && t.value.trim() == "AcDbDimension")?;
+        tags.take_while(|(_, t)| t.code != 100).find(|(_, t)| t.code == 2).map(|(i, _)| i)
     }
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives

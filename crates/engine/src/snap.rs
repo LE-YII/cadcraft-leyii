@@ -321,7 +321,7 @@ pub(crate) fn osnap_with_neighborhood(
         let model_cursor = view.to_model(cursor);
         let model_aperture = aperture / view.scale;
         let model_base = base.map(|p| view.to_model(p));
-        if !model_cursor.is_finite() || !(model_aperture.is_finite() && model_aperture > 0.0) || model_base.is_some_and(|p| !p.is_finite()) {
+        if !model_cursor.is_finite() || !model_aperture.is_finite() || model_aperture <= 0.0 || model_base.is_some_and(|p| !p.is_finite()) {
             continue;
         }
         let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, model_cursor, model_aperture, osmode, &view.viewport.frozen_layers) else {
@@ -426,7 +426,7 @@ pub fn osnap_all_with_frozen(
         let model_ix = crate::spatial::index(d, &model);
         for view in views {
             let (mc, ma, mb) = (view.to_model(cursor), aperture / view.scale, base.map(|p| view.to_model(p)));
-            if !mc.is_finite() || !(ma.is_finite() && ma > 0.0) || mb.is_some_and(|p| !p.is_finite()) {
+            if !mc.is_finite() || !ma.is_finite() || ma <= 0.0 || mb.is_some_and(|p| !p.is_finite()) {
                 continue;
             }
             let Some((cands, prims, src)) = collect_in(d, &model, &model_ix, mc, ma, osmode, &view.viewport.frozen_layers) else { continue };

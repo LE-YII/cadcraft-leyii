@@ -84,7 +84,9 @@ fn detail(xf: Mat3, pixel: f64) -> Detail {
     if stretch * 1000.0 <= pixel * 2.0 {
         return Detail::Box;
     }
-    let tolerance = pixel * 0.25 / stretch;
+    // A quarter pixel can erase the thinner stroke of a small serif glyph
+    // before multisampling ever sees it. Keep the error below 1/8 pixel.
+    let tolerance = pixel * 0.125 / stretch;
     if !tolerance.is_finite() || tolerance < 0.0625 { Detail::Full } else { Detail::Reduced(tolerance.log2().floor().clamp(-4.0, 16.0) as i16) }
 }
 
@@ -324,7 +326,7 @@ pub(super) fn triangulate_placed(contours: &[Vec<Vec2>]) -> Vec<Vec2> {
         let d = *p - origin;
         !p.is_finite() || d.x.abs().max(d.y.abs()) > 1.0e6
     };
-    if !points.is_some_and(|n| n <= MAX_POINTS) || contours.iter().flatten().any(out_of_range) {
+    if points.is_none_or(|n| n > MAX_POINTS) || contours.iter().flatten().any(out_of_range) {
         return crate::fill::triangulate_evenodd(contours);
     }
     let local: Vec<Vec<Vec2>> = contours.iter().map(|c| c.iter().map(|&p| p - origin).collect()).collect();

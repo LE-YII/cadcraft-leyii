@@ -14,8 +14,7 @@ use serde_json::{Value, json};
 
 use super::super::file::{drops_unknown, dwg_notes, io, not_saved, not_saved_message, report_dwg_notes};
 use super::super::{bad, str_param};
-use super::layout_name;
-use super::prompts::current_layout;
+use super::params::{current_layout, layout_name};
 use crate::{Result, Session};
 
 /// File types a layout template is written as; a path without an extension gets `.dwt`.
@@ -126,7 +125,10 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("layout.saveas", "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&t, &path).map_err(|e| bad("layout.saveas", e))?;
     let folder = super::super::file::new_folder(&path);
-    store(&path, &bytes)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    super::super::file::write_output(s, "layout.saveas", &path, &bytes)?;
+    #[cfg(target_arch = "wasm32")]
+    super::super::file::deliver_file("layout.saveas", &path, &bytes, super::super::file::deliver())?;
     let mut r = json!({ "name": name, "path": path, "bytes": bytes.len() });
     super::super::file::report_new_folder(s, &mut r, folder);
     let lost = not_saved(&t);
@@ -142,21 +144,6 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
         report_dwg_notes(s, &mut r, dwg_notes(&t));
     }
     Ok(r)
-}
-
-/// Write the template: natively to `path` through a temporary file; on the web as a download.
-fn store(path: &str, bytes: &[u8]) -> Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        // Exclusively create a fresh temporary file and rename it into place so a planted
-        // `<path>.cadcraft-tmp` symlink cannot redirect the write (CWE-59).
-        crate::file_access::check_write(path).map_err(|e| bad("layout.saveas", e))?;
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("layout.saveas", format!("{path}: {e}")))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        super::super::exchange::deliver_file("layout.saveas", path, bytes, super::super::file::deliver())
-    }
 }
 
 #[cfg(test)]

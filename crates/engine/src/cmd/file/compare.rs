@@ -118,24 +118,6 @@ fn read_path(_path: &str) -> Result<Vec<u8>> {
     Err(bad("compare", "paths are not available on the web: open the other drawing and compare with it by name (`document`)"))
 }
 
-/// Rounds coordinates (1e-6) so that a drawing written and read back still matches itself.
-fn round(v: &mut Value, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    match v {
-        Value::Number(n) if n.is_f64() => {
-            if let Some(f) = n.as_f64() {
-                let r = (f * 1e6).round() / 1e6;
-                *v = json!(if r == 0.0 { 0.0 } else { r });
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),
-        Value::Object(o) => o.values_mut().for_each(|x| round(x, depth + 1)),
-        _ => {}
-    }
-}
-
 /// Signatures of objects: geometry and properties hashed separately; references include their
 /// block definition's contents.
 struct Signer<'a> {
@@ -172,7 +154,7 @@ impl<'a> Signer<'a> {
                 o.remove("textMid");
             }
         }
-        round(&mut v, 0);
+        crate::cmd::helpers::round_geometry(&mut v);
         v.to_string().hash(&mut h);
         if let EntityKind::Insert(i) = k {
             self.block(&i.block, depth).hash(&mut h);

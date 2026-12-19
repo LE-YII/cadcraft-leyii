@@ -98,7 +98,8 @@ pub struct SpatialIndex {
     hidden_layers: Vec<String>,
     /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
     /// them ([`Drawing::text_height`]).
-    text_heights: Vec<u64>,
+    text_size: u64,
+    text_heights: Vec<(String, u64)>,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -109,10 +110,10 @@ pub struct SpatialIndex {
     len: usize,
 }
 
-/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
-/// fixed height.
-fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
-    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
+/// Fixed heights resolve by name. A rename can give a previously unresolved reference a
+/// height without touching any entity or changing the sequence of heights in the style table.
+fn text_heights(d: &Drawing) -> impl Iterator<Item = (&str, u64)> + '_ {
+    d.text_styles.iter().map(|s| (s.name.as_str(), s.height.to_bits()))
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -194,7 +195,8 @@ impl SpatialIndex {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
-            text_heights: text_heights(d).collect(),
+            text_size: d.header.f64("TEXTSIZE", 2.5).to_bits(),
+            text_heights: text_heights(d).map(|(name, height)| (name.to_owned(), height)).collect(),
             chunks,
             offsets,
             tree,
@@ -211,7 +213,8 @@ impl SpatialIndex {
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
-            && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.text_size == d.header.f64("TEXTSIZE", 2.5).to_bits()
+            && self.text_heights.iter().map(|(name, height)| (name.as_str(), *height)).eq(text_heights(d))
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
@@ -805,13 +808,14 @@ mod tests {
             rotation: 0.0,
             width_factor: 1.0,
             oblique: 0.0,
-            style: "Standard".into(),
+            style: "Target".into(),
             halign: Default::default(),
             valign: Default::default(),
             backwards: false,
             upside_down: false,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "Tall".into(), height: 100.0, ..Default::default() });
         d.header.set_f64("TEXTSIZE", 1.0);
         let small = SpatialIndex::build(&d, &d.model);
         d.header.set_f64("TEXTSIZE", 10.0);
@@ -821,6 +825,12 @@ mod tests {
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
         assert!(fresh.bounds(last).height() > small.bounds(last).height() * 5.0, "the text grows with TEXTSIZE");
+
+        d.text_styles.by_name_mut("Tall").unwrap().name = "Target".into();
+        assert!(!fresh.matches(&d, &d.model));
+        let renamed = SpatialIndex::build_from(&d, &d.model, Some(&fresh));
+        assert_eq!(renamed.bounds(last), SpatialIndex::build(&d, &d.model).bounds(last));
+        assert!(renamed.bounds(last).height() > fresh.bounds(last).height() * 5.0, "the new name resolves the fixed height");
     }
 
     /// ATTMODE decides whether a reference shows its block's constant attribute values, and so

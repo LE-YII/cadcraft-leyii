@@ -12,16 +12,6 @@ use crate::temp_dir;
 
 use temp_dir::TempDir;
 
-/// A reader that accepts any file (the same one other tests in this binary install, so whichever
-/// is installed first, opening works the same).
-fn install_reader() {
-    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
-        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
-        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
-        plot: None,
-    });
-}
-
 /// Type `line` and press Enter, as the person at the keyboard does.
 fn type_line(app: &mut CadApp, line: &str) {
     app.cmd.buffer = line.to_string();
@@ -44,7 +34,7 @@ fn title(app: &CadApp) -> Option<String> {
 
 #[test]
 fn typed_open_with_a_path_reads_in_the_background() {
-    install_reader();
+    crate::file_fixture::install();
     let dir = TempDir::new("typed-open");
     let plan = dir.file("plan.dxf", b"0\nEOF\n");
     let section = dir.file("section.dxf", b"0\nEOF\n");
@@ -69,7 +59,7 @@ fn typed_open_with_a_path_reads_in_the_background() {
 
 #[test]
 fn programmatic_open_with_a_path_still_answers_at_once() {
-    install_reader();
+    crate::file_fixture::install();
     let dir = TempDir::new("programmatic-open");
     let plan = dir.file("plan.dxf", b"0\nEOF\n");
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -93,7 +83,7 @@ fn programmatic_open_with_a_path_still_answers_at_once() {
 
 #[test]
 fn typed_open_of_a_missing_file_reports_the_same_error() {
-    install_reader();
+    crate::file_fixture::install();
     let dir = TempDir::new("typed-open-missing");
     let missing = dir.path_str("gone.dxf");
     let mut app = CadApp::new(Session::new(), Services::default());

@@ -1008,10 +1008,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
         prop_row(ui, "Linetype", |ui| {
-            let items = ["ByLayer", "ByBlock"]
-                .map(String::from)
-                .into_iter()
-                .chain(linetypes.filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
+            let items =
+                ["ByLayer", "ByBlock"].map(String::from).into_iter().chain(linetypes.filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
             if let Some(l) = pick_menu(ui, &h.str("CELTYPE", "ByLayer"), items) {
                 act("linetype", json!({ "current": l }));
             }

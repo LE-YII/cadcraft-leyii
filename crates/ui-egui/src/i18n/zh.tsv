@@ -3235,3 +3235,39 @@ menu	View	视图
 	Open read-only	以只读方式打开
 	Drawing copy	副本
 	This drawing is read-only. Choose a different file name.	此图纸为只读，请选择其他文件名。
+	Opening {name}... {seconds} s	正在打开 {name}… 已用 {seconds} 秒
+	Opening {name} and {more} more... {seconds} s	正在打开 {name}，另有 {more} 个文件… 已用 {seconds} 秒
+	Only part of the style table was checked.	仅检查了部分文字样式。
+	Missing fonts	缺失字体
+	Specify replacement fonts	为缺失字体指定替代字体
+	Ignore missing fonts and continue	忽略缺失字体并继续打开
+	Use current fallbacks. Text appearance and spacing may differ.	沿用当前替代规则，文字的外观和间距可能发生变化。
+	Replacements apply to matching missing fonts for this session. Drawing styles are not changed.	本次运行中，所有图纸缺少同名字体时均使用此替代设置，不修改原图文字样式。
+	Search available fonts	搜索可用字体
+	This font cannot be used for the selected font type.	所选字体不可用或与原字体类型不兼容。
+	Choose an SHX main font for {name} to retain its big font.	要保留配对的大字体，请为 {name} 选择 SHX 主字体。
+	The session font substitution limit was reached.	已达到本次运行的字体替代数量上限。
+	Missing SHX files	缺少 SHX 文件
+	One or more SHX files are missing. What would you like to do?	缺少一个或多个 SHX 文件。希望执行什么操作？
+	One or more fonts are missing. What would you like to do?	缺少一种或多种字体。希望执行什么操作？
+	SHX files define text and symbols. They may not have been sent with the drawing, or may have been moved, renamed or deleted.	SHX 文件用于定义文字和符号。缺少的 SHX 文件可能未随图形一起传输，或者已被移动、重命名或删除。
+	Some fonts used by this drawing could not be found. They may not be installed or may be outside the font search folders.	找不到此图形使用的部分字体。这些字体可能尚未安装，或不在字体搜索路径中。
+	Missing SHX files: {count}	缺少的 SHX 文件数：{count}
+	Missing fonts: {count}	缺少的字体数：{count}
+	Specify a replacement for each SHX file	为每个 SHX 文件指定替换文件
+	Ignore missing SHX files and continue	忽略缺少的 SHX 文件并继续
+	Always use my choice this session	本次运行始终执行我的当前选择
+	Specify font for style {name}	指定字体给样式 {name}
+	SHX fonts	SHX 字体
+	SHX font:	SHX 字体：
+	Big font:	大字体：
+	Font:	字体：
+	Font not found: {name}	未找到字体：{name}
+	Browse…	浏览…
+	Scanning fonts…	正在扫描字体…
+	No big fonts found. Browse for an SHX file.	未找到可用的大字体，请浏览选择 SHX 文件。
+	No matching fonts.	没有匹配的字体。
+	Select a replacement for each missing font. Unselected fonts keep their current fallback. OK confirms this style and moves to the next one.	选择替换字体，未选择的字体沿用当前替代规则。单击“确定”确认当前样式并继续处理下一项。
+	SHX / system font:	SHX / 系统字体：
+	A different SHX file already uses {name}. Rename the selected file or choose another.	已有内容不同的同名 SHX 文件 {name}。请将所选文件重命名，或选择其他文件。
+	The font list changed. Please try again.	字体列表已更改，请重试。

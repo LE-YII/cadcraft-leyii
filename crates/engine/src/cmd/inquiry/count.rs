@@ -269,25 +269,8 @@ fn shape_key(k: &EntityKind) -> Option<String> {
     let mut k = k.clone();
     k.transform(&Mat3::translate(Vec2::ZERO - origin));
     let mut v = serde_json::to_value(&k).ok()?;
-    round(&mut v, 0);
+    crate::cmd::helpers::round_geometry(&mut v);
     Some(v.to_string())
-}
-
-fn round(v: &mut Value, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    match v {
-        Value::Number(n) if n.is_f64() => {
-            if let Some(f) = n.as_f64() {
-                let r = (f * 1e6).round() / 1e6;
-                *v = json!(if r == 0.0 { 0.0 } else { r });
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),
-        Value::Object(o) => o.values_mut().for_each(|x| round(x, depth + 1)),
-        _ => {}
-    }
 }
 
 fn hex(hs: &[Handle]) -> Vec<String> {

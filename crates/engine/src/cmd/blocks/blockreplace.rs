@@ -2,11 +2,11 @@
 //! the layouts and other blocks, becomes a reference of another block at the same insertion
 //! point, scale and rotation. The unreferenced block definition can then be purged.
 
-use cadcraft_doc::{Drawing, Entity, EntityKind};
+use cadcraft_doc::{Drawing, EntityKind};
 use serde_json::{Value, json};
 
 use super::attribs::{attdefs, synced, update_reference_entities};
-use super::purge::{leader_override_arrows, override_arrows, used_blocks};
+use super::purge::used_blocks;
 use super::references_block;
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
@@ -37,7 +37,7 @@ fn not_replaceable(d: &Drawing, old: &str) -> Option<String> {
 /// reference itself.
 fn cannot_replace_with(d: &Drawing, old: &str, new: &str) -> Option<String> {
     let blk = d.block(new)?;
-    references_block(d, &blk.entities.iter().map(|e| (**e).clone()).collect::<Vec<_>>(), old)
+    references_block(d, blk.entities.iter().map(AsRef::as_ref), old)
         .then(|| format!("Block \"{new}\" references \"{old}\", so it cannot replace it."))
 }
 
@@ -92,20 +92,11 @@ fn referenced(d: &Drawing, name: &str) -> bool {
     if used_blocks(d).contains(&name.to_ascii_uppercase()) {
         return true;
     }
-    let names = |e: &Entity| -> Vec<String> {
-        match &e.kind {
-            EntityKind::Insert(i) => vec![i.block.clone()],
-            EntityKind::Dimension(dm) => dm.block.iter().cloned().chain(override_arrows(dm)).collect(),
-            EntityKind::Leader(l) => leader_override_arrows(l).collect(),
-            EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
-            _ => Vec::new(),
-        }
-    };
     d.blocks
         .values()
         .filter(|b| !b.name.eq_ignore_ascii_case(name))
         .flat_map(|b| b.entities.iter())
-        .any(|e| names(e).iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
+        .any(|e| super::references::names(&e.kind).any(|n| n.trim().eq_ignore_ascii_case(name)))
 }
 
 fn run_blockreplace(s: &mut Session, p: &Value) -> Result<Value> {

@@ -622,7 +622,10 @@ fn blank_snap_points(e: &Entity) -> Vec<Vec2> {
 /// Such an entity is for picking and selection, not a snap candidate.
 pub(crate) fn blank_frame_only(d: &Drawing, e: &Entity, probe: &Bounds2, cursor: Vec2, aperture: f64, ins: bool) -> bool {
     let points = blank_snap_points(e);
-    !points.is_empty() && !(ins && points.iter().any(|p| p.dist(cursor) <= aperture)) && !entity_bounds(d, e, 0).expand(aperture).intersects(probe)
+    if points.is_empty() || (ins && points.iter().any(|p| p.dist(cursor) <= aperture)) {
+        return false;
+    }
+    !entity_bounds(d, e, 0).expand(aperture).intersects(probe)
 }
 
 pub(crate) fn bounds_of(d: &Drawing, e: &Entity, known: Option<Bounds2>) -> Bounds2 {
@@ -769,7 +772,7 @@ pub struct HoverPicker {
     space: Space,
     index: std::sync::Weak<SpatialIndex>,
     frozen: Vec<String>,
-    fonts: (u64, u64),
+    fonts: (u64, u64, u64),
     blocks: std::collections::VecDeque<BlockHit>,
 }
 
@@ -817,7 +820,7 @@ impl HoverPicker {
         self.drawing.as_ptr() == std::sync::Arc::as_ptr(d)
             && &self.space == space
             && self.frozen == frozen
-            && self.fonts == (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
+            && self.fonts == cadcraft_fonts::geometry_generation()
     }
 
     /// In cached-only mode return `Pending` before building a spatial index or expanding
@@ -840,7 +843,7 @@ impl HoverPicker {
             self.drawing = std::sync::Arc::downgrade(d);
             self.space.clone_from(space);
             self.frozen = frozen.to_vec();
-            self.fonts = (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+            self.fonts = cadcraft_fonts::geometry_generation();
         }
         let mut ix = self.index.upgrade();
         if ix.is_none() && d.space(space).is_some_and(|s| s.len() >= spatial::MIN_INDEXED) {

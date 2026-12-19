@@ -544,7 +544,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
         && by_path.is_none()
-        && !p.get("output").and_then(Value::as_str).is_some_and(|o| PlotOutput::parse(o).is_some())
+        && p.get("output").and_then(Value::as_str).and_then(PlotOutput::parse).is_none()
         && !(dev.is_some() && given.is_some_and(|n| !n.is_empty()))
         && let Some(path) = str_param(p, "path")
     {
@@ -945,7 +945,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 Some(_path) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        crate::file_access::check_write(_path).map_err(|e| bad(cmd, e))?;
+                        crate::cmd::file::check_output(_s, cmd, _path)?;
                         std::fs::write(_path, &text).map_err(|e| bad(cmd, format!("{_path}: {e}")))?;
                         Ok(json!({ "name": name, "path": _path }))
                     }

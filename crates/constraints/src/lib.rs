@@ -44,8 +44,18 @@ pub use model::{ref_points, rigid_points, supported};
 use model::{Model, Prep};
 use residual::{Built, Form};
 
-/// Most constraints one drawing may hold.
+/// Most constraints we can solve together. Imported drawings may retain more for round trips.
 pub const MAX_CONSTRAINTS: usize = 5000;
+
+/// Never solve a prefix: the omitted constraints can affect any connected component.
+pub fn check_constraint_limit(d: &Drawing) -> Result<(), SolveError> {
+    let count = d.constraints.len();
+    if count > MAX_CONSTRAINTS {
+        return Err(SolveError::Other(format!("{count} constraints exceed the solver limit of {MAX_CONSTRAINTS}")));
+    }
+    Ok(())
+}
+
 /// Constraints tried one by one when locating a conflict.
 const MAX_CONFLICT_PROBES: usize = 48;
 /// Solver iterations.
@@ -506,7 +516,8 @@ pub(crate) fn build_with(
 /// Solve all of the drawing's constraints and write the geometry back. On failure nothing is
 /// changed.
 pub fn solve(d: &mut Drawing, opts: &SolveOptions) -> Result<SolveReport, SolveError> {
-    let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+    check_constraint_limit(d)?;
+    let cons: Vec<&Constraint> = d.constraints.iter().collect();
     let (comps, skipped) = build(d, &cons, opts)?;
     let mut solutions = Vec::new();
     for c in comps {
@@ -523,14 +534,14 @@ pub fn solve(d: &mut Drawing, opts: &SolveOptions) -> Result<SolveReport, SolveE
     Ok(SolveReport { moved, skipped })
 }
 
-/// Largest residual of each constraint at the current geometry (`None` when it cannot be
-/// interpreted).
+/// Residuals for the first [`MAX_CONSTRAINTS`] constraints, for the glyph preview only.
+/// `None` means a constraint cannot be interpreted. Use [`all_satisfied`] for the whole drawing.
 pub fn residuals(d: &Drawing) -> Vec<(u32, Option<f64>)> {
     residuals_with_model(d, residual_model(d)).collect()
 }
 
 fn residual_model(d: &Drawing) -> Model {
-    let handles: Vec<Handle> = d.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)).collect();
+    let handles: Vec<Handle> = d.constraints.iter().take(MAX_CONSTRAINTS).flat_map(|c| c.refs.iter().map(|r| r.handle)).collect();
     Model::build(d, &handles)
 }
 
@@ -684,8 +695,11 @@ pub fn moved_anchors(d: &Drawing, before: &Drawing) -> Vec<(u32, Vec2)> {
     out
 }
 
-/// True when every interpretable constraint holds at the current geometry.
+/// True only if the whole drawing fits the solver limit and every interpretable constraint holds.
 pub fn all_satisfied(d: &Drawing) -> bool {
+    if check_constraint_limit(d).is_err() {
+        return false;
+    }
     let model = residual_model(d);
     let tol = scale_tol(&model.x0) * 10.0;
     residuals_with_model(d, model).all(|(_, r)| r.is_none_or(|v| v <= tol))
@@ -918,7 +932,7 @@ pub fn set_parameter(d: &mut Drawing, name: &str, expr_text: &str, opts: &SolveO
     // A new value that a constraint rejects (negative distance, non-positive radius) would silently
     // stop enforcing it, so refuse it like `add` does. Constraints already skipped before stay allowed.
     if !report.skipped.is_empty() {
-        let cons: Vec<&Constraint> = d.constraints.iter().take(MAX_CONSTRAINTS).collect();
+        let cons: Vec<&Constraint> = d.constraints.iter().collect();
         let before = build(d, &cons, opts).map(|(_, skipped)| skipped).unwrap_or_default();
         if let Some((id, msg)) = report.skipped.iter().find(|(id, _)| !before.iter().any(|(b, _)| b == id)) {
             return Err(SolveError::Invalid { id: *id, msg: msg.clone() });
@@ -970,10 +984,9 @@ pub struct Glyph {
     pub satisfied: bool,
 }
 
-/// Glyph anchors for every constraint (for the constraint bars / dynamic constraints UI).
+/// Glyph preview for up to [`MAX_CONSTRAINTS`] constraints (constraint bars / dynamic constraints UI).
 pub fn glyphs(d: &Drawing) -> Vec<Glyph> {
-    let handles: Vec<Handle> = d.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)).collect();
-    let model = Model::build(d, &handles);
+    let model = residual_model(d);
     let x = &model.x0;
     let tol = scale_tol(x) * 10.0;
     let res: HashMap<u32, Option<f64>> = residuals(d).into_iter().collect();

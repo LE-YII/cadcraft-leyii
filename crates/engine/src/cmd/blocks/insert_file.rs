@@ -6,17 +6,17 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
-use serde_json::{Value, json};
 
 use super::super::file::io;
 use super::super::modify::explode_kind;
-use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
-use super::{referenced_block, references_block, valid_block_name};
-use crate::cmd::{bad, str_param};
+use super::purge::{Kind, candidates, scan_reads_everything};
+use super::references::{self, reachable};
+use super::{references_block, valid_block_name};
+use crate::cmd::bad;
 use crate::{EngineError, Result, Session};
 
 /// A drawing file named at the block name prompt.
@@ -187,46 +187,11 @@ impl TableNames {
     }
 }
 
-/// Upper-case names of the blocks `roots` and every block they need, through nested references,
-/// dimension blocks, multileader block content and dimension arrowheads.
-fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    let mut todo = roots;
-    // Each block is walked once, so this ends, cycles included.
-    while let Some(n) = todo.pop() {
-        if !seen.insert(n.to_ascii_uppercase()) {
-            continue;
-        }
-        let Some(b) = d.block(&n) else { continue };
-        for e in b.entities.iter() {
-            todo.extend(referenced_block(e));
-            match &e.kind {
-                EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
-                EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
-                _ => {}
-            }
-        }
-    }
-    seen
-}
-
-/// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
-/// those need, and the arrowheads of its dimension styles.
-fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
-    let mut roots: Vec<String> = Vec::new();
-    for e in src.model.iter() {
-        roots.extend(referenced_block(e));
-        match &e.kind {
-            EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-            EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-            _ => {}
-        }
-    }
-    for st in &src.dim_styles {
-        let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
-        roots.extend(arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
-    }
-    reachable(src, roots)
+/// Unlike PURGE, file INSERT needs only model-space roots, not layouts.
+fn needed_blocks(src: &Drawing) -> HashSet<String> {
+    let roots = src.model.iter().flat_map(|e| references::names(&e.kind));
+    let arrows = src.dim_styles.iter().flat_map(references::style_arrows).map(str::to_owned);
+    reachable(src, roots.chain(arrows).collect())
 }
 
 /// Remove the blocks, layers, linetypes and styles that were not in the drawing `before` and that
@@ -254,7 +219,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
         if names_of(d, *kind).is_subset(old) {
             continue;
         }
-        let keep_blocks = if matches!(kind, Kind::Blocks) { reachable(d, vec![keep.to_string()]) } else { BTreeSet::new() };
+        let keep_blocks = if matches!(kind, Kind::Blocks) { reachable(d, vec![keep.to_string()]) } else { HashSet::new() };
         let fresh: BTreeSet<String> = candidates(d, *kind)
             .into_iter()
             .filter(|n| !old.contains(&n.to_ascii_lowercase()) && !keep_blocks.contains(&n.to_ascii_uppercase()))
@@ -315,25 +280,7 @@ impl Renames {
 /// this drawing already had (`own`) name this drawing's blocks.
 fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
     for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
-        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
-            if let Some(n) = renames.get(arrow.trim()) {
-                arrow.clone_from(n);
-            }
-        }
-    }
-}
-
-/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
-/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
-/// its name stays as it was given.
-fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, renames: &Renames) {
-    for (key, value) in overrides.iter_mut() {
-        if is_arrow_override(key)
-            && let Some(b) = override_name(value)
-            && let Some(n) = renames.get(&b).filter(|n| **n != b)
-        {
-            *value = json!(n);
-        }
+        references::remap_style(st, |name| renames.get(name).map(String::as_str));
     }
 }
 
@@ -353,29 +300,10 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
     }
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
+    if let EntityKind::Dimension(dm) = &mut e.kind {
+        dm.assoc.clear();
     }
+    references::remap(&mut e.kind, |name| renames.get(name).map(String::as_str));
     e
 }
 
@@ -397,27 +325,10 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     Ok(out)
 }
 
-/// The JSON INSERT parameters with `file` defined as a block and `*name` as `explode: true`.
-pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<Value> {
-    let mut p = p.clone();
-    let mut name = str_param(&p, "name").map(str::trim).map(str::to_string);
-    if let Some(n) = name.as_deref().and_then(|n| n.strip_prefix('*')) {
-        name = Some(n.trim().to_string());
-        p["explode"] = json!(true);
-    }
-    if let Some(path) = str_param(&p, "file").map(str::to_string) {
-        let n = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| stem(&path));
-        name = Some(FileRef { name: n, path, explicit: true }.define(s)?);
-    }
-    if let Some(n) = name {
-        p["name"] = json!(n);
-    }
-    Ok(p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn file_names_become_block_names() {
@@ -500,6 +411,8 @@ mod tests {
         let mut merged = Block::new("Z");
         merged.entities.push(dim);
         d.blocks.insert("Z".into(), Arc::new(merged));
+        assert!(candidates(&d, Kind::Layers).is_empty());
+        assert!(candidates(&d, Kind::Dimstyles).is_empty());
         drop_unused_new(&mut d, &before, "Z");
         assert!(d.layers.iter().any(|l| l.name == "Late"));
         assert!(d.dim_styles.iter().any(|t| t.name == "Late"));
@@ -542,7 +455,7 @@ mod tests {
         define_from(&mut s, &src, "Part", true).unwrap();
         let d = s.doc().unwrap();
         let part = d.block("Part").unwrap();
-        let to = part.entities.iter().next().and_then(|e| referenced_block(e)).unwrap();
+        let to = part.entities.iter().next().and_then(|e| references::names(&e.kind).next()).unwrap();
         d.block(&to).unwrap().description.clone()
     }
 
@@ -550,6 +463,32 @@ mod tests {
     #[test]
     fn a_renamed_block_is_found_whatever_the_case_of_the_reference() {
         assert_eq!(colliding_block_after_import(reference(0x500, "*u1")), "from the file");
+    }
+
+    #[test]
+    fn raw_dimension_import_repoints_only_its_dimension_block() {
+        use cadcraft_doc::{RawTag, Unknown};
+        let tag = |code, text: &str| RawTag { code, value: text.into() };
+        let raw = Unknown {
+            dxf_type: "ARC_DIMENSION".into(),
+            tags: vec![tag(2, "before"), tag(100, "AcDbDimension"), tag(2, "*u1"), tag(100, "AcDbArcDimension"), tag(2, "after")],
+            graphics: vec![],
+        };
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("*U1".into(), anonymous("source"));
+        src.model.push(Entity::new(Handle(0x506), EntityKind::Unknown(raw.clone())));
+        let mut s = Session::new();
+        s.doc_mut().unwrap().blocks.insert("*U1".into(), anonymous("host"));
+        define_from(&mut s, &src, "Part", true).unwrap();
+        let d = s.doc().unwrap();
+        let entity = d.block("Part").unwrap().entities.iter().next().unwrap();
+        let EntityKind::Unknown(imported) = &entity.kind else { panic!("lost raw record") };
+        let target = imported.dimension_block().unwrap();
+        assert_eq!(d.block(target).unwrap().description, "source");
+        assert_eq!(d.block("*U1").unwrap().description, "host");
+        let mut expected = raw.tags;
+        expected[2].value = target.to_owned();
+        assert_eq!(imported.tags, expected);
     }
 
     /// The block content of a multileader takes the new name like any other reference.

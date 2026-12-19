@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cadcraft_engine::Session;
+use cadcraft_engine::control as common;
 use cadcraft_engine::file_access::{self, AutomationRoots};
 use serde_json::{Value, json};
 
@@ -248,19 +249,6 @@ impl Remote {
     }
 }
 
-/// The `window` of a `ui.render` request: two finite corners [[x0, y0], [x1, y1]] around an area
-/// (`None` when absent or unusable).
-fn render_window(p: &Value) -> Option<cadcraft_engine::geom::Bounds2> {
-    let a = p.get("window")?.as_array().filter(|a| a.len() == 2)?;
-    let pt = |v: &Value| -> Option<cadcraft_engine::geom::Vec2> {
-        let c = v.as_array().filter(|c| c.len() == 2)?;
-        let (x, y) = (c[0].as_f64()?, c[1].as_f64()?);
-        (x.is_finite() && y.is_finite()).then(|| cadcraft_engine::geom::Vec2::new(x, y))
-    };
-    let b = cadcraft_engine::geom::Bounds2::new(pt(&a[0])?, pt(&a[1])?);
-    (b.width() > 0.0 && b.height() > 0.0).then_some(b)
-}
-
 /// The error for an app that doesn't answer: what to do about it.
 fn not_open(addr: &str, e: std::io::Error) -> std::io::Error {
     std::io::Error::new(
@@ -469,16 +457,7 @@ impl Headless {
 /// The command-line state, with the same fields as the app's (`cadcraft_ui_egui::control`). There
 /// is no command-line widget here: nothing is typed (`buffer`) and the history isn't expanded.
 fn state(s: &Session) -> Value {
-    let p = s.current_prompt();
-    json!({
-        "prompt": s.prompt_text(),
-        "running": s.running.as_ref().map(|r| r.id.clone()),
-        "keywords": p.as_ref().map(|p| p.keywords.clone()).unwrap_or_default(),
-        "accept": p.as_ref().map(|p| p.accept),
-        "buffer": "",
-        "history": s.log.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(),
-        "historyExpanded": false,
-    })
+    common::cmdline_state(s, "", false)
 }
 
 impl Headless {
@@ -487,10 +466,9 @@ impl Headless {
         let s = &mut self.session;
         let str_p = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         match method {
-            "engine.execute" | "command" => {
-                let id = str_p("command").ok_or("missing `command`")?;
-                let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-                s.execute(&id, &params).map_err(|e| e.to_string())
+            "engine.execute" | "command" | "app.open" | "app.save" => {
+                let (id, params) = common::command_request(method, p)?;
+                s.execute(id, &params).map_err(|e| e.to_string())
             }
             "cmdline.input" => {
                 let before = s.log_mark();
@@ -502,15 +480,7 @@ impl Headless {
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log_since(before).to_vec();
-                let mut st = state(s);
-                if let Some(o) = st.as_object_mut() {
-                    o.insert("output".into(), json!(out));
-                    if let Err(e) = r {
-                        o.insert("error".into(), json!(e.to_string()));
-                    }
-                }
-                Ok(st)
+                Ok(common::cmdline_reply(s, "", false, before, r.err().map(|e| e.to_string())))
             }
             "cmdline.script" => {
                 let before = s.log_mark();
@@ -534,68 +504,12 @@ impl Headless {
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log_since(before).to_vec();
-                let mut st = state(s);
-                if let Some(o) = st.as_object_mut() {
-                    o.insert("output".into(), json!(out));
-                    if let Err(e) = r {
-                        o.insert("error".into(), json!(e.to_string()));
-                    }
-                }
-                Ok(st)
+                Ok(common::cmdline_reply(s, "", false, before, r.err().map(|e| e.to_string())))
             }
             "cmdline.state" => Ok(state(s)),
-            "engine.commands" => {
-                Ok(Value::Array(cadcraft_engine::command_specs().iter().map(|c| serde_json::to_value(c.info(s)).unwrap_or_default()).collect()))
-            }
+            "engine.commands" => Ok(Value::Array(common::commands(s))),
             "drawing.inspect" | "document.inspect" => s.execute("drawing.inspect", p).map_err(|e| e.to_string()),
-            "ui.render" => {
-                let w = p.get("width").and_then(Value::as_f64).unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
-                let h = p.get("height").and_then(Value::as_f64).unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
-                let st = s.state().map_err(|e| e.to_string())?;
-                let window = render_window(p);
-                // `background` and `plot_style` (#803), read as the app reads them.
-                let look = cadcraft_engine::render_look::RenderLook::from_params(&st.doc, p)?;
-                let opts = cadcraft_render::Options {
-                    view: window,
-                    transparency: s.settings.transparency_display,
-                    plot_style_table: look.plot_style_table.clone(),
-                    ..Default::default()
-                };
-                let list = cadcraft_render::build(&st.doc, &st.space, &opts);
-                let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
-                let side = |k: &str| p.get(k).and_then(Value::as_f64).map(|x| x as u32);
-                let view = if let Some(win) = &window {
-                    cadcraft_render::raster::View::of_window(win, side("width"), side("height"))
-                } else if fit {
-                    cadcraft_render::raster::View::fit(&list.bounds, w, h, 0.05)
-                } else {
-                    let v = st.view();
-                    cadcraft_render::raster::View { center: v.center, scale: f64::from(h) / v.height.max(1e-12), width: w, height: h }
-                };
-                let (w, h) = (view.width, view.height);
-                let png = cadcraft_render::raster::render_png(&list, &view, &look.raster()).ok_or("render failed")?;
-                let mut r =
-                    json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(&png), "width": w, "height": h, "truncated": list.truncated});
-                if let Some(path) = str_p("path") {
-                    file_access::check_write(&path)?;
-                    let file = std::path::Path::new(&path);
-                    let folder = cadcraft_engine::atomic_write::missing_folder(file);
-                    cadcraft_engine::atomic_write::write_atomic_making_folders(file, &png).map_err(|e| format!("{path}: {e}"))?;
-                    if let Some(folder) = folder {
-                        r["createdFolder"] = json!(folder.display().to_string());
-                    }
-                }
-                Ok(r)
-            }
-            "app.open" => {
-                let path = str_p("path").ok_or("missing path")?;
-                s.execute("open", &json!({ "path": path })).map_err(|e| e.to_string())
-            }
-            "app.save" => {
-                let id = if p.get("path").is_some() { "saveas" } else { "qsave" };
-                s.execute(id, p).map_err(|e| e.to_string())
-            }
+            "ui.render" => common::render(s, p),
             "ui.screenshot" => Err("no UI in headless mode; use render".into()),
             "control.methods" => Ok(HEADLESS_METHODS
                 .iter()

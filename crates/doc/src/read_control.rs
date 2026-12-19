@@ -3,8 +3,8 @@
 //! early when it is set; the host shows the stage and, where the stage has one, the fraction done.
 //! Clones share the same flag and progress.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 /// The stages of a read, in the order a read goes through them. A stage only moves forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,10 +43,38 @@ impl ReadStage {
 /// One thousand per mille: the whole of a stage.
 const WHOLE: u32 = 1000;
 
+/// The control observes the pending resource without keeping it alive on error.
+trait Release: Send + Sync {
+    fn release(&self);
+}
+
+impl<T: Send> Release for Mutex<Option<T>> {
+    fn release(&self) {
+        let value = self.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(value);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Cancellation {
+    requested: AtomicBool,
+    resource: Mutex<Option<Weak<dyn Release>>>,
+}
+
+/// A resource held only until the host accepts or cancels a read.
+pub struct Pending<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Pending<T> {
+    /// Transfer ownership to the recipient. A cancelled read has nothing to transfer.
+    pub fn take(self) -> Option<T> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// The cancel flag and progress of one read. `Default` is a read nobody watches or cancels.
 #[derive(Clone, Debug, Default)]
 pub struct ReadControl {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<Cancellation>,
     /// The stage in the high 16 bits and, in the low 16, one more than the per mille done within
     /// it (0 while the stage has no fraction yet), so one `fetch_max` keeps the two moving
     /// forward together.
@@ -60,12 +88,29 @@ impl ReadControl {
 
     /// Ask the read to stop. It stops at its next check and returns an error saying so.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.requested.store(true, Ordering::Relaxed);
+        let resource = self.cancel.resource.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(held) = resource.and_then(|r| r.upgrade()) {
+            held.release();
+        }
+    }
+
+    /// Hold one reservation for this read, even during a non-interruptible decode.
+    /// Registration and cancellation are serialized; a late reservation is dropped.
+    pub fn hold<T: Send + 'static>(&self, value: T) -> Option<Pending<T>> {
+        let mut slot = self.cancel.resource.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.cancelled() || slot.as_ref().is_some_and(|r| r.strong_count() > 0) {
+            return None;
+        }
+        let held = Arc::new(Mutex::new(Some(value)));
+        let resource: Arc<dyn Release> = held.clone();
+        *slot = Some(Arc::downgrade(&resource));
+        Some(Pending(held))
     }
 
     /// Whether [`Self::cancel`] was called.
     pub fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.requested.load(Ordering::Relaxed)
     }
 
     /// Enter `stage` (a stage the read has passed is ignored).

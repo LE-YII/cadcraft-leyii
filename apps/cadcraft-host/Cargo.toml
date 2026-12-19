@@ -1,0 +1,15 @@
+[package]
+name = "cadcraft-host"
+description = "Shared file format adapters for CADCraft hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+cadcraft-engine.workspace = true
+cadcraft-io.workspace = true

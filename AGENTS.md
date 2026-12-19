@@ -57,6 +57,9 @@ is justified only for explicitly concurrent independent builds.
 
 ## Architecture and UI conventions
 
+- Use `cargo xtask test` for the standard locked test runner. Tests sharing a
+  process must use compatible fixtures; never return success on hook conflicts.
+  Include `GeometryKey` in canvas caches that depend on resolved drawing text.
 - **Drawing behaviour is a command.** `crates/engine/src/cmd/*` defines
   `CommandSpec` (stable lower-case ID, JSON run, optional interactive factory).
   Menus, scripts, CLI, control and MCP use the same engine behaviour.
@@ -64,10 +67,10 @@ is justified only for explicitly concurrent independent builds.
   `app.cmdline` for drawing operations. Reusable UI-only actions belong in
   `menus::UI_COMMANDS`; local focus, selection and widget layout do not need a
   new engine command. JSON execution never opens a dialog.
-- **Layering:** L0 `geom`, `color`, standalone `dxf`/`dwg`; L1 `doc`;
-  L2 `fonts`, `render`, `constraints`; L3 `io`; L4 `engine`; L5 `ui-egui`, `mcp`;
+- **Layering:** L0 `geom`, `color`, external `craft-dxf`/`craft-dwg`; L1 `doc`;
+  L2 `fonts`, `render`, `constraints`; L3 `io`; L4 `engine`; L5 `ui-egui`, `mcp`, `cadcraft-host`;
   applications/tools are exempt. Dependencies point towards lower layers.
-  `engine` uses `io` only as a dev-dependency; hosts install file I/O hooks.
+  `engine` uses `io` only as a dev-dependency; hosts install common file I/O hooks through `cadcraft-host`.
   Nothing below L5 depends on egui/eframe/winit/wgpu/rfd.
 - Reuse `theme::Tokens`, standard controls and the code-drawn icons in
   `icons.rs`. Local scoped spacing/size adjustments are appropriate when the

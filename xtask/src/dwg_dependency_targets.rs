@@ -1,17 +1,8 @@
 //! Test builds must not reintroduce the DWG decoder on targets where the bridge excludes it.
 
-use serde_json::Value;
-use std::process::Command;
-
 #[test]
 fn dwg_test_dependency_matches_the_shared_bridge_targets() {
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("read workspace dependency metadata");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let metadata: Value = serde_json::from_slice(&output.stdout).expect("Cargo returns JSON");
+    let metadata = crate::metadata().expect("read workspace dependency metadata");
     let packages = metadata["packages"].as_array().expect("workspace packages");
     let dependency = |name: &str| {
         let package = packages.iter().find(|p| p["name"] == name).expect("workspace crate");

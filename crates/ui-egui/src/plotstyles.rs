@@ -446,7 +446,7 @@ fn window(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         FOLDER => crate::tl!("folder"),
         _ => crate::tl!("built-in"),
     };
-    let Some(table) = table else { return None };
+    let table = table?;
     let mut edit = temp::<Editor>(ctx, "style_draft")
         .filter(|e| e.place == place && e.original.name == sel && (e.dirty() || e.original == table))
         .unwrap_or_else(|| Editor::new(place, &table));

@@ -99,7 +99,10 @@ fn run_audit(s: &mut Session, p: &Value) -> Result<Value> {
 /// `copy` it opens as an unsaved copy without a file name (Drawing Recovery opens autosave files
 /// this way), titled `title`.
 fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
-    let (bytes, name, path) = match (str_param(p, "path"), str_param(p, "data")) {
+    let copy = bool_or(p, "copy", false);
+    let source = str_param(p, "path");
+    let access = file::open_access(s, source.filter(|_| !copy));
+    let (bytes, name, path) = match (source, str_param(p, "data")) {
         (Some(path), _) => (read_path("recover", path)?, path.to_string(), Some(path.to_string())),
         (None, Some(data)) => {
             let bytes = file::base64_decode(data).ok_or_else(|| bad("recover", "invalid base64"))?;
@@ -113,16 +116,11 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         Some(t) => t.to_string(),
         None => std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| name.clone()),
     };
-    let copy = bool_or(p, "copy", false);
-    let i = s.open_drawing_unsaid(d, &title, if copy { None } else { path });
+    let path = path.filter(|_| !copy);
+    let source = file::DrawingSource::recovered(path, &bytes);
+    let i = source.install(s, d, &title, access)?;
     let px = s.viewport_px;
-    #[cfg(windows)]
-    let protect = s.protect_drawings;
     let st = s.state_mut()?;
-    #[cfg(windows)]
-    if protect && let Some(file) = &st.path {
-        st.access = crate::drawlock::Access::for_open(std::path::Path::new(file)).unwrap_or(crate::drawlock::Access::ReadOnly);
-    }
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
     // OPEN fitted the drawing as read, junk included (a zero-length line far away keeps its
     // point in the extents). Too large then, but not after the repair: fit it again (#3812).

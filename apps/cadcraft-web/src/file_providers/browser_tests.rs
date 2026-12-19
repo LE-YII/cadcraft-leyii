@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cadcraft_engine::{Session, cmd::file};
+use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use serde_json::json;
@@ -163,15 +163,7 @@ impl Drop for Page {
 fn real_window_delivery_recovery_preserves_dxf_and_consumes_actual_cad_actions() -> Result<(), JsValue> {
     // Production codec hooks, on this fixture's fresh browser page only. Native app fixtures
     // use cadcraft_io directly and never replace their process-global test hooks.
-    file::set_io(file::IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|error| error.to_string()),
-        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|error| error.to_string()),
-        plot: None,
-    });
-    file::set_write_as(|drawing, name, options| {
-        cadcraft_io::write_with(drawing, name, &cadcraft_io::SaveOptions { version: options.version, binary: options.binary })
-            .map_err(|error| error.to_string())
-    });
+    cadcraft_host::install_io().unwrap();
     let mut app = CadApp::new(Session::new(), Services { no_file_system: true, ..Default::default() });
     app.run("line", json!({"points":[[0,0],[10,10]]})).map_err(error)?;
     let page = Page::install(&app)?;

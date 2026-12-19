@@ -10,6 +10,8 @@ use cadcraft_geom::{Bounds2, Vec2};
 pub const VERTEX_SIZE: usize = 12;
 /// Wide-line / point instance: a, b (2 × f32 each) + colour (4 × u8) + width in points (f32) +
 /// length along its polyline before `a`, in world units (f32; dashing).
+/// Negative length denotes a circle: `a` is its centre, `b` is (sector, count),
+/// and `-length` is radius. Zero width requests a one-device-pixel hairline.
 pub const INSTANCE_SIZE: usize = 28;
 /// Point markers are 1.5 × 1.5 points (as on the CPU path).
 const POINT_SIZE: f32 = 1.5;
@@ -85,6 +87,25 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
     [k(c.0), k(c.1), k(c.2), a]
 }
 
+// Small symbols need just one enclosing quad. Larger rings use a narrow
+// circumscribed strip to avoid shading the entire disc. These are coverage
+// bounds only, not the visible contour. Never exceed the original segment budget.
+fn circle_quads(points: usize) -> usize {
+    match points {
+        0..=20 => 1,
+        21..=80 => 16,
+        _ => 32,
+    }
+}
+
+fn push_circle(out: &mut Vec<u8>, circle: cadcraft_geom::Circle, origin: Vec2, points: usize, color: [u8; 4], width: f32) {
+    let center = rel(circle.center, origin);
+    let sectors = circle_quads(points);
+    for i in 0..sectors {
+        push_instance(out, center, [i as f32, sectors as f32], color, width, -(circle.radius as f32));
+    }
+}
+
 /// How many primitives [`build_mesh_until`] counts or converts between two looks at whether to stop.
 pub const PRIMS_PER_ASK: usize = 64;
 
@@ -107,6 +128,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         }
         let n = list.points(prim).len();
         match prim.kind {
+            Kind::Polyline if list.circle(prim).is_some() => quads = quads.saturating_add(circle_quads(n)),
             Kind::Polyline if wide_width(prim.lw, lwdisplay).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
             Kind::Polyline => lines = lines.saturating_add(n.saturating_sub(1).saturating_mul(2)),
             Kind::Point => quads = quads.saturating_add(n.min(1)),
@@ -125,6 +147,10 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         }
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
         let pts = list.points(prim);
+        if let Some(circle) = list.circle(prim) {
+            push_circle(&mut m.quads, circle, origin, pts.len(), col, wide_width(prim.lw, lwdisplay).unwrap_or(0.0));
+            continue;
+        }
         match prim.kind {
             Kind::Polyline => match wide_width(prim.lw, lwdisplay) {
                 Some(w) => {
@@ -190,6 +216,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
     for prim in selected() {
         let n = list.points(prim).len();
         match prim.kind {
+            Kind::Polyline if !dashed && list.circle(prim).is_some() => quads = quads.saturating_add(circle_quads(n)),
             Kind::Polyline => quads = quads.saturating_add(n.saturating_sub(1)),
             Kind::Point => quads = quads.saturating_add(n.min(1)),
             Kind::Tris if !dashed => tris = tris.saturating_add(n / 3 * 3),
@@ -212,6 +239,10 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
+                if !dashed && let Some(circle) = list.circle(prim) {
+                    push_circle(&mut m.quads, circle, origin, pts.len(), color, width);
+                    continue;
+                }
                 let mut run = 0.0;
                 for s in pts.windows(2) {
                     if let [a, b] = s {
@@ -292,12 +323,22 @@ impl Runs {
                 }
                 bounds.add(start);
                 if instances {
-                    let &[_, _, x, y, _, width, _] = v.as_chunks::<4>().0 else { return Self::default() };
+                    let &[_, _, x, y, _, width, run] = v.as_chunks::<4>().0 else { return Self::default() };
                     let end = point(x, y);
                     if !end.is_finite() || !(0.0..=MAX_WIDTH).contains(&f32::from_le_bytes(width)) {
                         return Self::default();
                     }
-                    bounds.add(end);
+                    let run = f32::from_le_bytes(run);
+                    if run < 0.0 {
+                        if !run.is_finite() {
+                            return Self::default();
+                        }
+                        let r = f64::from(-run);
+                        bounds.add(start - Vec2::new(r, r));
+                        bounds.add(start + Vec2::new(r, r));
+                    } else {
+                        bounds.add(end);
+                    }
                 }
             }
             runs.bounds = runs.bounds.union(&bounds);

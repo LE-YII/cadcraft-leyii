@@ -41,7 +41,9 @@ const MAX_OVERFLOW_GUARDS: usize = 4096;
 const MAX_MAP: usize = 1024;
 
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
+    // Publish replacement names and their newly registered files under one lock.
+    pub(crate) choices: std::collections::BTreeMap<(bool, String), String>,
     registered: HashMap<String, Arc<ShxFont>>,
     resolved: HashMap<String, Option<Arc<ShxFont>>>,
     loaded_bytes: usize,
@@ -66,9 +68,42 @@ impl Table {
         self.loaded_bytes = self.registered.values().map(|f| f.data.len()).sum();
         self.generation = self.generation.wrapping_add(1);
     }
+
+    /// The provider and filesystem lookups have already run outside this lock.
+    pub(crate) fn register_picked(&mut self, generation: u64, files: &[(&str, &Arc<ShxFont>)]) -> Result<(), crate::substitution::Error> {
+        use crate::substitution::Error;
+        if self.generation != generation {
+            return Err(Error::Changed);
+        }
+        let mut additions = HashMap::new();
+        let mut bytes = self.registered.values().map(|f| f.data.len()).sum::<usize>();
+        for &(name, font) in files {
+            let k = key(name).ok_or(Error::Invalid)?;
+            // A mapped name would resolve to a different file even after registration.
+            if self.map.iter().any(|(from, to)| *from == k && key(to).is_some_and(|dest| dest != k)) {
+                return Err(Error::Conflict(name.to_owned()));
+            }
+            if let Some(other) = self.registered.get(&k).or_else(|| additions.get(&k)) {
+                if !font.same_file(other) {
+                    return Err(Error::Conflict(name.to_owned()));
+                }
+                continue;
+            }
+            bytes = bytes.saturating_add(font.data.len());
+            if bytes > MAX_LOADED_BYTES || self.registered.len() + additions.len() >= MAX_FONTS {
+                return Err(Error::Limit);
+            }
+            additions.insert(k, Arc::clone(font));
+        }
+        if !additions.is_empty() {
+            self.registered.extend(additions);
+            self.changed();
+        }
+        Ok(())
+    }
 }
 
-fn table() -> MutexGuard<'static, Table> {
+pub(crate) fn table() -> MutexGuard<'static, Table> {
     static T: OnceLock<Mutex<Table>> = OnceLock::new();
     T.get_or_init(|| {
         #[cfg(not(target_arch = "wasm32"))]

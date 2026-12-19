@@ -18,7 +18,7 @@ use std::sync::Arc;
 use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, entity_bounds};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, region, shoelace};
 
-use super::{closed_loop, gap_tolerance, object_polys};
+use super::trace::{Trace, closed_loop, outline_tol};
 
 /// Upper bound on the source objects of one loop that are traced (hostile files).
 const MAX_SOURCES: usize = 4096;
@@ -78,7 +78,7 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
         return Refill::Erased;
     }
     if let [h] = live.as_slice()
-        && let Some(vs) = after.entity(*h).and_then(|e| closed_loop(after, e))
+        && let Some(vs) = after.entity(*h).and_then(|e| closed_loop(e))
     {
         return Refill::Loop(vs);
     }
@@ -86,33 +86,17 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     if nb.is_empty() {
         return Refill::Open;
     }
-    let tol = super::outline_tol(nb);
-    let mut polys: Vec<Vec<Vec2>> = Vec::new();
-    let mut pieces = Vec::new();
-    for e in live.iter().filter_map(|h| after.entity(*h)) {
-        let ps = object_polys(after, e, tol, nb);
-        pieces.extend(super::arcs::pieces_of(e, ps.len()));
-        polys.extend(ps);
-    }
-    let snap = ((nb.width() + nb.height()) * 1e-9).max(1e-9);
-    let polys = region::snap_ends(&polys, tol, snap);
-    let gap = gap_tolerance(after);
-    let found = if l.outer {
-        // The face around a point inside the old loop, carried along with the objects.
+    let trace = Trace::new(after, nb, live.iter().filter_map(|h| after.entity(*h)).map(|e| e.as_ref()));
+    let inside = if l.outer {
+        // Carry the old interior point with the objects. Islands only need their outline.
         let ob = bounds_of(before, &live);
         let ob = if ob.is_empty() { nb } else { ob };
-        let old = outline_of(&l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
-        region::interior_point(&old)
-            .and_then(|q| region::enclosing_loop_edges_gap(&polys, map_point(q, &ob, &nb), snap, gap))
-            .or_else(|| region::outline_edges(&polys, snap, gap))
+        let old = outline_of(&l.vertices, outline_tol(ob));
+        region::interior_point(&old).map(|q| map_point(q, &ob, &nb))
     } else {
-        region::outline_edges(&polys, snap, gap)
+        None
     };
-    match found {
-        // Traced again from flattened curves: circular runs become arcs again (#1167).
-        Some((pts, edges)) => Refill::Loop(super::arcs::with_arcs(&pts, &edges, &pieces, tol)),
-        None => Refill::Open,
-    }
+    trace.retrace(inside).map_or(Refill::Open, Refill::Loop)
 }
 
 /// Two loops cover the same area (same extents and area, within a small tolerance).

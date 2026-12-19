@@ -9,7 +9,9 @@ use std::sync::Mutex;
 
 use cadcraft_doc::Drawing;
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
+use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, OPEN_CANCELLED, read_file, read_file_with, set_controlled_read, set_io};
+use serde_json::json;
 
 /// The names the plain reader ([`IoHooks::read`]) was given. Tests run in parallel, so each
 /// looks only for its own file names.
@@ -26,6 +28,13 @@ fn read_by(reader: &Mutex<Vec<String>>, name: &str) -> usize {
 fn controlled(_bytes: &[u8], name: &str, control: &ReadControl) -> Result<Drawing, String> {
     CONTROLLED_NAMES.lock().unwrap().push(name.to_string());
     control.report(ReadStage::ReadingRecords, 1, 2);
+    #[cfg(windows)]
+    if name.ends_with("lease-during-decode.dxf") {
+        let writer = || std::fs::OpenOptions::new().write(true).open(name);
+        assert_eq!(writer().unwrap_err().raw_os_error(), Some(32));
+        std::thread::scope(|scope| scope.spawn(|| control.cancel()).join().unwrap());
+        assert!(writer().is_ok(), "Cancel must release the lease before this decoder returns");
+    }
     if name.contains("cancel-inside") {
         control.cancel();
     }
@@ -35,6 +44,13 @@ fn controlled(_bytes: &[u8], name: &str, control: &ReadControl) -> Result<Drawin
 fn install() {
     set_io(IoHooks {
         read: |_, name| {
+            #[cfg(windows)]
+            if name.ends_with("recover-lease.dxf") {
+                assert_eq!(std::fs::OpenOptions::new().write(true).open(name).unwrap_err().raw_os_error(), Some(32));
+            }
+            if name.ends_with("recover-race.dxf") {
+                std::fs::write(name, b"a newer drawing").unwrap();
+            }
             PLAIN_NAMES.lock().unwrap().push(name.to_string());
             Ok(Drawing::new_metric())
         },
@@ -113,4 +129,96 @@ fn read_file_without_a_control_still_opens_and_reports_errors_as_before() {
     let missing = dir.0.join("missing.dxf");
     let e = read_file(&missing).err().expect("a missing file is an error");
     assert!(!e.ends_with(OPEN_CANCELLED), "a failure is not a cancel: {e}");
+}
+
+#[test]
+fn open_background_open_and_recover_preserve_the_same_source_but_not_for_a_copy() {
+    install();
+    let dir = Dir::new("binary-source");
+    let path = dir.file("binary.dxf");
+    let bytes = cadcraft_io::write_with(&Drawing::new_metric(), &path, &cadcraft_io::SaveOptions { version: None, binary: true }).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let stamp = cadcraft_engine::disk_stamp::DiskStamp::of(&bytes);
+    for command in ["open", "background", "recover", "copy"] {
+        let mut s = Session::empty();
+        match command {
+            "background" => s.finish_open(read_file(&path).unwrap()).unwrap(),
+            "copy" => s.execute("recover", &json!({"path":path,"copy":true})).unwrap(),
+            _ => s.execute(command, &json!({"path":path})).unwrap(),
+        };
+        let st = s.state().unwrap();
+        let original = command != "copy";
+        assert_eq!(st.path.as_deref(), original.then_some(path.to_str().unwrap()), "{command}");
+        assert_eq!(st.disk, original.then_some(stamp), "{command}");
+        assert_eq!(st.binary_dxf, original, "{command}");
+    }
+}
+
+#[test]
+fn recover_compares_against_the_bytes_it_actually_read() {
+    install();
+    let dir = Dir::new("recover-race");
+    let path = dir.file("recover-race.dxf");
+    let mut s = Session::empty();
+    s.execute("recover", &json!({"path":path})).unwrap();
+    let err = s.execute("qsave", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("changed on disk"), "{err}");
+    assert_eq!(std::fs::read(path).unwrap(), b"a newer drawing");
+}
+
+#[cfg(windows)]
+#[test]
+fn recover_reserves_before_decoding_but_an_unsaved_copy_does_not() {
+    install();
+    let dir = Dir::new("recover-lease");
+    let path = dir.file("recover-lease.dxf");
+    let writer = || std::fs::OpenOptions::new().write(true).open(&path);
+    let mut s = Session::empty();
+    s.protect_drawings = true;
+    s.execute("recover", &json!({"path":path})).unwrap();
+    assert!(s.state().unwrap().disk.is_some());
+    assert!(!s.state().unwrap().read_only());
+    assert!(writer().is_err());
+    let mut other = Session::empty();
+    other.protect_drawings = true;
+    other.execute("recover", &json!({"path":path})).unwrap();
+    assert!(other.state().unwrap().read_only());
+    drop(s);
+    assert!(writer().is_ok());
+    assert!(other.execute("qsave", &json!({"overwrite":true})).is_err());
+    let copy = dir.file("copy.dxf");
+    other.execute("recover", &json!({"path":copy,"copy":true})).unwrap();
+    let st = other.state().unwrap();
+    assert!(st.path.is_none() && st.disk.is_none() && !st.read_only());
+    assert!(std::fs::OpenOptions::new().write(true).open(copy).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn cancel_releases_only_pending_desktop_leases() {
+    use cadcraft_engine::cmd::file::{finish_open, read_desktop};
+    install();
+    let dir = Dir::new("lease-cancel");
+    let decoding = dir.file("lease-during-decode.dxf");
+    let err = read_desktop(&decoding, &ReadControl::new(), false).unwrap().err().unwrap();
+    assert!(err.ends_with(OPEN_CANCELLED), "{err}");
+
+    let path = dir.file("pending.dxf");
+    let writer = || std::fs::OpenOptions::new().write(true).open(&path);
+    let mut s = Session::empty();
+    let control = ReadControl::new();
+    let pending = read_desktop(&path, &control, false).unwrap().unwrap();
+    assert!(writer().is_err());
+    control.cancel();
+    assert!(writer().is_ok());
+    assert!(finish_open(&mut s, pending).is_err());
+    assert!(s.docs.is_empty());
+
+    let control = ReadControl::new();
+    let ready = read_desktop(&path, &control, false).unwrap().unwrap();
+    finish_open(&mut s, ready).unwrap();
+    control.cancel();
+    assert!(writer().is_err(), "after handoff the tab owns the reservation");
+    drop(s);
+    assert!(writer().is_ok());
 }

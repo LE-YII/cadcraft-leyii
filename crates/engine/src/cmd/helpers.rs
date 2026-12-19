@@ -3,6 +3,30 @@
 use cadcraft_doc::{EntityKind, Line};
 use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 
+/// COUNT and COMPARE normalize floating-point coordinates to 1e-6 before
+/// computing signatures. Each command decides which geometry to include.
+pub(super) fn round_geometry(v: &mut serde_json::Value) {
+    use serde_json::{Value, json};
+    fn round(v: &mut Value, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        match v {
+            Value::Number(n) if n.is_f64() => {
+                if let Some(f) = n.as_f64() {
+                    let r = (f * 1e6).round() / 1e6;
+                    *v = json!(if r == 0.0 { 0.0 } else { r });
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| round(x, depth + 1)),
+            Value::Object(o) => o.values_mut().for_each(|x| round(x, depth + 1)),
+            _ => {}
+        }
+    }
+
+    round(v, 0);
+}
+
 pub fn v3(p: Vec2) -> Vec3 {
     p.to3(0.0)
 }

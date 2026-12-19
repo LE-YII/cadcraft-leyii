@@ -1,8 +1,7 @@
 //! What a drawing file held when this session last read or wrote it.
 //!
-//! CADCraft keeps no file open while a drawing is edited: it reads the bytes and later replaces the
-//! file atomically. Nothing then stops another program (another CAD program on a shared folder, a
-//! sync client, another CADCraft) from saving the same file in between, and a plain save would
+//! Without an exclusive writer reservation, another program (a CAD editor on a shared
+//! folder, a sync client, another CADCraft) can save the same file, and a plain save would
 //! silently replace that work. A save over the drawing's own file therefore first checks that the
 //! file still holds what was read or last written, and refuses otherwise (QSAVE/SAVEAS
 //! `overwrite: true` replaces it anyway).

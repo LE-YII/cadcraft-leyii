@@ -27,7 +27,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // Once the build holds all the points or primitives it may, nothing more is drawn (or
     // computed).
     if b.spent() {
-        b.list.truncated = true;
+        b.list.mark_omitted();
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
@@ -97,10 +97,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     let fade = fade.max(refedit_fade(b, ctx, e));
     let own = shown_transparency(b, ctx, e, layer_transparency, fade);
     // A plot style's linetype replaces the object's.
-    let lt = match b.styles.and_then(|s| s.linetype(rgb, b.named)) {
-        Some(over) => over,
-        None => lt,
-    };
+    let lt = b.styles.and_then(|s| s.linetype(rgb, b.named)).unwrap_or(lt);
     let tol = b.opts.tolerance / ctx.xf.scale_factor().max(1e-12);
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
@@ -110,10 +107,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             let dashes = linetype::apply_as(pts, lt, ltscale, min, how, b);
             let laid = dashes.is_some();
             for dash in dashes.unwrap_or_else(|| vec![pts.to_vec()]) {
-                if dash.len() == 1 {
-                    if let Some(p) = dash.first() {
-                        b.point(ctx, col, *p);
-                    }
+                if let [p] = dash.as_slice() {
+                    b.point(ctx, col, *p);
                 } else {
                     b.polyline(ctx, col, lw, &dash);
                 }
@@ -281,14 +276,12 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 match prim {
                     Prim::Seg(s) => {
                         let mut pts = Vec::new();
-                        s.tessellate(tol, &mut pts);
+                        s.tessellate(if b.opts.on_screen { tol * 0.25 } else { tol }, &mut pts);
                         stroke(b, &pts);
                     }
                     // Closed runs from angle 0 (or the ellipse's start parameter).
                     Prim::Circle(c) => {
-                        let mut pts = Vec::new();
-                        c.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+                        draw_circle(b, ctx, c, tol, lt.is_none() || !b.opts.linetypes, stroke_as);
                     }
                     Prim::Ellipse(el) => {
                         let mut pts = Vec::new();
@@ -304,6 +297,36 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Keep the analytic circle alongside its tessellation when the transform and stroke allow it.
+fn draw_circle(
+    b: &mut Builder,
+    ctx: &Ctx,
+    c: cadcraft_geom::Circle,
+    tol: f64,
+    continuous: bool,
+    stroke_as: impl FnOnce(&mut Builder, &[Vec2], Layout),
+) {
+    let mut pts = Vec::new();
+    let screen = b.opts.on_screen && !b.plotting;
+    let scale = ctx.xf.similarity_scale().filter(|_| screen && continuous);
+    c.tessellate(if screen && scale.is_none() { tol * 0.25 } else { tol }, &mut pts);
+    let before = b.list.prims.len();
+    stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+    // Only the source circle can opt into analytic rendering. Never
+    // fit a circle to an arbitrary closed polyline or a dashed run.
+    if let Some(scale) = scale
+        && let Some(p) = b.list.prims.get(before)
+        && p.len >= 3
+    {
+        let circle = cadcraft_geom::Circle::new(ctx.xf.apply(c.center), c.radius * scale);
+        let radius = circle.radius as f32;
+        if circle.center.is_finite() && radius.is_finite() && radius > 0.0 {
+            b.list.circles.push((p.start, circle));
+            b.list.bounds = b.list.bounds.union(&circle.bounds());
         }
     }
 }

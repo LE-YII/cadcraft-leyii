@@ -7,6 +7,38 @@ use crate::*;
 #[path = "../tests/support/pdf_read.rs"]
 mod pdf_read;
 
+#[test]
+fn render_limits_reach_image_exports_and_plots() {
+    // Empty copies spend the expansion budget without allocating millions of primitives.
+    // The following visible block is the geometry that would otherwise disappear silently.
+    let mut d = Drawing::new_metric();
+    let mut visible = Block::new("Visible");
+    visible.entities.push(Entity::new(Handle(9999), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 10.0, 0.0) })));
+    for block in [Block::new("Empty"), visible] {
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+    }
+    let reference = |name: &str, cols, rows| {
+        EntityKind::Insert(Insert { block: name.into(), cols, rows, col_spacing: 1.0, row_spacing: 1.0, ..Default::default() })
+    };
+    let mut whole = d.clone();
+    whole.add(&Space::Model, Common::default(), reference("Visible", 1, 1)).unwrap();
+    let (svg, notes) = write_framed_noted(&whole, "whole.svg", None).unwrap();
+    assert!(notes.is_empty() && String::from_utf8(svg).unwrap().contains("<polyline"));
+
+    d.add(&Space::Model, Common::default(), reference("Empty", 10_000, 201)).unwrap();
+    d.add(&Space::Model, Common::default(), reference("Visible", 1, 1)).unwrap();
+    for ext in ["svg", "png", "pdf"] {
+        let (bytes, notes) = write_framed_noted(&d, format!("partial.{ext}"), None).unwrap();
+        assert!(matches!(notes.as_slice(), [note] if note.contains("incomplete")), "{ext}: {notes:?}");
+        if ext == "svg" {
+            assert!(!String::from_utf8(bytes).unwrap().contains("<polyline"));
+        }
+        let opts = serde_json::json!({"output": ext, "resolution": 72});
+        let (_, plot_notes) = plotter::plot_noted(&d, &Space::Model, &opts).unwrap();
+        assert_eq!(plot_notes, notes, "{ext}");
+    }
+}
+
 fn sample() -> Drawing {
     let mut d = Drawing::new_imperial();
     d.layers.push(Layer { name: "Walls".into(), color: Color::Index(1), ..Layer::default() });

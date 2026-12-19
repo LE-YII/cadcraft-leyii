@@ -5,7 +5,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, HVal, Handle, Insert, Layer, Line};
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, HVal, Handle, Insert, Layer, Line, Space};
 use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
@@ -47,7 +47,8 @@ fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
 }
 
 fn hooks() {
-    set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None });
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| assert!(set_io(IoHooks { read, write: |_, _| Err("no writer in this test".into()), plot: None })));
 }
 
 /// Lines in model space as (ax, ay, bx, by), rounded.
@@ -195,4 +196,42 @@ fn exploded_json_insert_is_one_undo_step() {
         assert!(s.doc().unwrap().block("B").is_none(), "{params}");
         assert_eq!(lines(&s), vec![(0.0, 0.0, 10.0, 0.0)], "{params}");
     }
+}
+
+#[test]
+fn rejected_file_insertion_keeps_definitions_selection_and_undo() {
+    hooks();
+    let dir = TempDir::new("insert-reject");
+    let path = dir.file("part.dxf", "5,5");
+    let mut s = Session::new();
+    s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+    s.set_selection(s.doc().unwrap().model.handles());
+    for cmd in ["insert", "minsert"] {
+        let before = s.state().unwrap().doc.clone();
+        let selection = s.state().unwrap().selection.clone();
+        let undo = s.state().unwrap().undo.len();
+        for params in [json!({"file":path}), json!({"file":path, "at":[1,2], "scale":[1,0]})] {
+            assert!(s.execute(cmd, &params).is_err());
+            let st = s.state().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&before, &st.doc), "{cmd}: rejected before defining or redefining the block");
+            assert_eq!(st.selection, selection);
+            assert_eq!(st.undo.len(), undo);
+        }
+        // A stale layout lets the import succeed but makes the subsequent placement fail.
+        s.state_mut().unwrap().space = Space::Paper("Missing layout".into());
+        let err = s.execute(cmd, &json!({"file":path, "at":[3,4]})).unwrap_err();
+        assert!(err.to_string().contains("no such space"), "{err}");
+        let st = s.state().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+        assert_eq!(st.selection, selection);
+        assert_eq!(st.undo.len(), undo);
+        s.state_mut().unwrap().space = Space::Model;
+        s.execute(cmd, &json!({"file":path, "at":[3,4]})).unwrap();
+        assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+        assert!(s.doc().unwrap().block("part").is_some());
+    }
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().block("part").is_none());
+    assert!(s.doc().unwrap().layer("PARTS").is_none());
 }

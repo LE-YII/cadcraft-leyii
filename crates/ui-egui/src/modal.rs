@@ -12,3 +12,50 @@ pub fn instant(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     }
     egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
 }
+
+/// Only one file question can consume input in a pass. Keep the other workflows pending;
+/// in particular, answering one prompt must not send the same Escape to the next one.
+pub(crate) enum FilePrompt {
+    Recovery,
+    SaveLoss,
+    SaveChanged,
+    Close,
+    #[cfg(windows)]
+    ReadOnly,
+    MissingFonts,
+}
+
+impl FilePrompt {
+    pub(crate) fn active(app: &crate::CadApp) -> Option<Self> {
+        if !app.recovery.items.is_empty() {
+            return Some(Self::Recovery);
+        }
+        if app.save_loss.is_some() {
+            return Some(Self::SaveLoss);
+        }
+        if app.save_changed.is_some() {
+            return Some(Self::SaveChanged);
+        }
+        // The close queue also needs a pass if its current drawing was closed externally.
+        if app.closing.is_some() {
+            return Some(Self::Close);
+        }
+        #[cfg(windows)]
+        if app.opening.asking() {
+            return Some(Self::ReadOnly);
+        }
+        app.opening.fonts.pending().then_some(Self::MissingFonts)
+    }
+
+    pub(crate) fn show(self, app: &mut crate::CadApp, ctx: &egui::Context) {
+        match self {
+            Self::Recovery => crate::autosave::show(app, ctx),
+            Self::SaveLoss => crate::save_loss::prompt(app, ctx),
+            Self::SaveChanged => crate::save_changed::prompt(app, ctx),
+            Self::Close => crate::closing::prompt(app, ctx),
+            #[cfg(windows)]
+            Self::ReadOnly => crate::opening::prompt(app, ctx),
+            Self::MissingFonts => crate::opening::fonts::show(app, ctx),
+        }
+    }
+}

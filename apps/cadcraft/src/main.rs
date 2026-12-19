@@ -177,49 +177,23 @@ impl eframe::App for App {
 }
 
 /// File format hooks for the engine (it stays I/O-agnostic).
-pub fn install_io() {
-    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
-    });
+pub fn install_io() -> eframe::Result {
+    cadcraft_host::install_io().map_err(|e| eframe::Error::AppCreation(e.into()))?;
     // The same reader for a drawing opened in the background, which can be cancelled and shows
     // how far it has got (#3830).
-    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_controlled(b, name, control).map_err(|e| e.to_string()));
-    // The same writers, with what an image draws short of the drawing (dashed lines past the
-    // dash limit), so EXPORT, SAVEAS and PLOT can say so.
-    cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
-        plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
-    });
-    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
-    cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
-        cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
-    });
+    cadcraft_engine::cmd::file::set_controlled_read(|b, name, control| cadcraft_io::read_desktop(b, name, control).map_err(|e| e.to_string()));
     // System printers, through craft-print: CUPS on macOS and Linux, the spooler on Windows.
     #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
     cadcraft_engine::cmd::plotters::set_system_printers(cadcraft_engine::cmd::plotters::SystemPrinters {
         list: cadcraft_io::printers::printers,
         print: |j| cadcraft_io::printers::print(j.printer, j.paper, j.copies, j.title, j.pdf),
     });
-    cadcraft_engine::cmd::exchange::set_pdf_import(|bytes, options| cadcraft_io::pdf_read::read_json(bytes, options).map_err(|e| e.to_string()));
-    // AutoLISP's entget, entmake and entmod see entities as DXF groups.
-    cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
-        groups: cadcraft_io::entity_groups,
-        entity: cadcraft_io::entity_from_groups,
-    });
-    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
-    cadcraft_engine::cmd::file::set_entity_sub_record(cadcraft_io::entity_sub_record);
-    // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
-    cadcraft_engine::cmd::file::set_object_records(cadcraft_io::object_records);
-    // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
-    cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
-    cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
-    cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
+    Ok(())
 }
 
 fn services() -> Services {
     Services {
+        pick_shx: Some(Box::new(|| file_dialog(&Pick::Shx).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
@@ -262,6 +236,7 @@ fn open_folder(dir: &str) -> Result<(), OpenFolderError> {
 /// macOS sheets.
 fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     match pick {
+        Pick::Shx => vec![(i18n::t("SHX fonts"), vec!["shx"])],
         Pick::Open => vec![
             (i18n::t("Drawings (DWG, DXF)"), vec!["dwg", "dxf", "dwt"]),
             (i18n::t("SVG drawings (SVG, SVGZ)"), vec!["svg", "svgz"]),
@@ -643,7 +618,7 @@ fn main() -> eframe::Result {
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
-    install_io();
+    install_io()?;
     cadcraft_engine::settings_dir::set(vars.config_dir.clone());
     // Nightly session health: the owner's lease and unclean-exit record live in the profile, and the
     // record is finished on the way out (on macOS in `on_exit`, see `nightly_session`).

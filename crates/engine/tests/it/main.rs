@@ -76,6 +76,7 @@ mod dview;
 mod dyn_input;
 mod dynamic_block_data;
 mod dynamic_grips;
+mod entity_capabilities;
 mod esc_select_objects;
 mod explode_stretched;
 mod extend_polyline_arc_end;

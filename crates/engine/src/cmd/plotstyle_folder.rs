@@ -10,9 +10,34 @@
 //! The tables read are handed to `cadcraft_doc` ([`cadcraft_doc::set_plot_style_folder`]), so
 //! layouts, plots and the screen find them by name like the drawing's own tables.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use cadcraft_doc::PlotStyleTable;
+use cadcraft_doc::{Drawing, PlotStyleTable};
+
+pub(super) fn in_drawing(d: &Drawing, name: &str) -> bool {
+    d.plot_style_tables.iter().any(|x| x.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// A drawing's own table always wins over a folder table with the same name.
+pub(super) fn missing_folder_table(d: &Drawing, name: &str) -> Option<PlotStyleTable> {
+    let name = name.trim();
+    if cadcraft_doc::no_plot_style_table(name) || in_drawing(d, name) {
+        return None;
+    }
+    cadcraft_doc::plot_style_folder_table(name)
+}
+
+/// Stage the folder tables used by Model and the layouts. Share the original drawing
+/// unless a table is actually missing; the caller commits only after delivery.
+pub(super) fn save_snapshot(d: &Arc<Drawing>) -> Arc<Drawing> {
+    let mut snapshot = d.clone();
+    for page in d.layouts.iter().map(|l| &l.page).chain(d.model_page.as_ref()) {
+        if let Some(table) = missing_folder_table(&snapshot, &page.plot_style_table) {
+            Arc::make_mut(&mut snapshot).plot_style_tables.push(table);
+        }
+    }
+    snapshot
+}
 
 /// Ending of a table file.
 pub const FILE_EXT: &str = ".json";

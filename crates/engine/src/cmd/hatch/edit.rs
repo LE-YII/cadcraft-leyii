@@ -8,7 +8,8 @@ use cadcraft_geom::{Bounds2, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
-use super::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, closed_loop, dedup_loops, gradient_name, island_style, loops_at, loops_from_handles, same_loop};
+use super::settings::{GRADIENT_NAMES, ORIGIN_KW, OriginMode, gradient_name, island_style};
+use super::trace::{closed_loop, dedup_loops, loops_at, loops_from_handles, same_loop};
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
@@ -108,7 +109,7 @@ fn link(d: &Drawing, handle: Handle, h: &mut Hatch, boundary: Option<&[Handle]>,
             e.handle != handle
                 && eb.min.dist(lb.min) <= eps
                 && eb.max.dist(lb.max) <= eps
-                && closed_loop(d, e).is_some_and(|vs| same_shape(&vs, &l.vertices))
+                && closed_loop(e).is_some_and(|vs| same_shape(&vs, &l.vertices))
         };
         let found = match boundary {
             Some(hs) => hs.iter().filter_map(|h| d.entity(*h)).find(|e| fits(e)).map(|e| e.handle),
@@ -218,7 +219,7 @@ fn properties(h: &mut Hatch, p: &Value, local: Option<&[cadcraft_doc::library::P
 /// Whether the pattern called `up` (upper case) is defined: SOLID, one CADCraft defines, or a
 /// loaded .pat pattern.
 fn defined_pattern(up: &str) -> bool {
-    up == "SOLID" || cadcraft_doc::library::pattern(up).is_some() || super::patfile::user_pattern(up).is_some()
+    up == "SOLID" || super::patfile::pattern_exists(up)
 }
 
 /// Whether `h` can take the pattern called `name`: a defined one, or the hatch's own (a pattern
@@ -383,7 +384,7 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
         for value in raw {
             let h = value.as_str().and_then(Handle::parse_hex).ok_or_else(|| bad("hatchedit", "invalid `addBoundary` handle"))?;
             let e = d.entity(h).ok_or_else(|| bad("hatchedit", format!("boundary object {} not found", h.hex())))?;
-            if d.space_of(h) != space || closed_loop(d, e).is_none() {
+            if d.space_of(h) != space || closed_loop(e).is_none() {
                 return Err(bad("hatchedit", format!("boundary object {} must be closed and in the hatch's space", h.hex())));
             }
             handles.push(h);

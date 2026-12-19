@@ -5,11 +5,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cadcraft_doc::{Drawing, Entity, EntityKind};
+use cadcraft_doc::Drawing;
 use serde_json::{Value, json};
 
 use super::super::bad;
-use super::super::blocks::purge;
+use super::super::blocks::{purge, references};
+use super::super::props;
+use super::super::resources::{self, MAX_SCAN, each_entity, entity_total};
 
 use crate::{Result, Session};
 
@@ -17,17 +19,13 @@ const CMD: &str = "usage";
 /// Names listed per kind in `unused`; the counts are complete unless the scan was cut short
 /// (`incomplete`).
 const MAX_NAMES: usize = 5_000;
-/// The most objects one scan reads, across model space, the layouts and the block definitions. A
-/// drawing with more is reported as `incomplete` instead of with counts that look complete. This
-/// is USAGE's own limit; PURGE's scan limit is separate and unchanged.
-const MAX_SCAN: usize = 5_000_000;
 
 pub const PARAMS: &str = "{type?: layers|blocks|textstyles|linetypes|all (default all), limit? (default 200), offset?} → \
     {schema: 1, count (all items of the type), returned, offset, truncated, incomplete (true when the drawing has more \
     objects than one scan reads, so every count, status and summary is partial), incompleteReason? (why), \
     items: [{type: layer|block|textStyle|linetype, name, entities (objects in model space and layouts that use it), \
-    blockEntities (objects in block definitions that use it), references (named objects that use it: a layer's linetype, \
-    a text style's dimension and multileader styles), used (for a block: reachable from model space, a layout or a dimension), \
+    blockEntities (objects in block definitions that use it), references (named objects that use it: layers, dimension styles and overrides, \
+    multiline and multileader styles, table cells and complex linetypes), used (for a block: reachable from model space, a layout or a dimension), \
     insideBlocksOnly (used, but by block definitions only), empty (nothing refers to it), unused (PURGE would offer it), \
     current? (the current layer, text style or linetype)}], \
     summary: {<kind>: {total, used, insideBlocksOnly, empty, unused}}, \
@@ -95,19 +93,6 @@ impl Category {
     }
 }
 
-/// Objects in model space and the layouts (`false`), and in block definitions (`true`), up to
-/// `limit` — the USAGE scan limit, past which later objects are not read.
-fn each_entity(d: &Drawing, limit: usize) -> impl Iterator<Item = (&Entity, bool)> {
-    let top = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).map(|e| (&**e, false));
-    let blocks = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| (&**e, true));
-    top.chain(blocks).take(limit)
-}
-
-/// Objects in model space, the layouts and the block definitions — everything one scan reads.
-fn entity_total(d: &Drawing) -> usize {
-    d.blocks.values().fold(d.entity_count(), |n, b| n.saturating_add(b.entities.len()))
-}
-
 /// A scan that stopped at its limit: the drawing holds `total` objects but only the first
 /// `scanned` were read, so objects after the limit are missing from the counts, verdicts and
 /// summary. Present in the report as `incomplete`/`incompleteReason`, never silently.
@@ -162,9 +147,11 @@ struct Scan {
     blocks: Uses,
     styles: Uses,
     linetypes: Uses,
-    /// Dimension and multileader styles that name a text style.
+    /// Dimension styles that name arrowhead blocks.
+    block_refs: HashMap<String, usize>,
+    /// Named resources that reference text styles.
     style_refs: HashMap<String, usize>,
-    /// Layers that name a linetype.
+    /// Layers, styles and dimension overrides that name a linetype.
     linetype_refs: HashMap<String, usize>,
     /// Upper-case names of blocks reachable from model space, the layouts and dimensions.
     used_blocks: HashSet<String>,
@@ -182,45 +169,26 @@ impl Scan {
         let mut sc = Scan { used_blocks: purge::used_blocks(d), ..Scan::default() };
         sc.incomplete = (scanned < total).then_some(Incomplete { scanned, total });
         for (e, in_block) in each_entity(d, scanned) {
-            bump(&mut sc.layers, &e.common.layer, in_block);
-            if !linetype_value(&e.common.linetype) {
-                bump(&mut sc.linetypes, &e.common.linetype, in_block);
+            for name in resources::distinct(resources::layers(e)) {
+                bump(&mut sc.layers, name, in_block);
             }
-            match &e.kind {
-                EntityKind::Insert(i) => {
-                    bump(&mut sc.blocks, &i.block, in_block);
-                    for a in &i.attribs {
-                        bump(&mut sc.styles, &a.text.style, in_block);
-                    }
-                }
-                EntityKind::Dimension(dm) => {
-                    if let Some(b) = &dm.block {
-                        bump(&mut sc.blocks, b, in_block);
-                    }
-                }
-                EntityKind::MLeader(m) => {
-                    if let Some(b) = &m.block {
-                        bump(&mut sc.blocks, &b.block, in_block);
-                    }
-                    if let Some(t) = &m.text {
-                        bump(&mut sc.styles, &t.style, in_block);
-                    }
-                }
-                EntityKind::Text(t) => bump(&mut sc.styles, &t.style, in_block),
-                EntityKind::MText(t) => bump(&mut sc.styles, &t.style, in_block),
-                EntityKind::AttDef(a) => bump(&mut sc.styles, &a.text.style, in_block),
-                _ => {}
+            for name in resources::distinct(resources::linetypes(e).filter(|n| !linetype_value(n))) {
+                bump(&mut sc.linetypes, &name, in_block);
             }
+            for name in references::names(&e.kind) {
+                bump(&mut sc.blocks, &name, in_block);
+            }
+            props::visit_text_styles(e, |name| bump(&mut sc.styles, name, in_block));
         }
-        for st in &d.dim_styles {
-            bump_reference(&mut sc.style_refs, &st.text_style);
+        for arrow in d.dim_styles.iter().flat_map(references::style_arrows) {
+            bump_reference(&mut sc.block_refs, arrow);
         }
-        for st in &d.mleader_styles {
-            bump_reference(&mut sc.style_refs, &st.text_style);
+        for style in props::table_text_styles(d) {
+            bump_reference(&mut sc.style_refs, style);
         }
-        for l in &d.layers {
-            if !linetype_value(&l.linetype) {
-                bump_reference(&mut sc.linetype_refs, &l.linetype);
+        for name in resources::table_linetypes(d) {
+            if !linetype_value(name) {
+                bump_reference(&mut sc.linetype_refs, name);
             }
         }
         sc
@@ -319,7 +287,8 @@ fn items(scan: &Scan, unused: &Unused, d: &Drawing) -> Vec<Value> {
         let (e, n) = scan.blocks.get(&b.name.to_ascii_lowercase()).copied().unwrap_or_default();
         // A definition is used when a reference to it is reachable, as PURGE counts it.
         let used = scan.used_blocks.contains(&b.name.to_ascii_uppercase());
-        out.push(item_json(Category::Block, &b.name, (e, n), 0, (used, e.saturating_add(n) == 0), None, unused));
+        let r = scan.block_refs.get(&b.name.to_ascii_lowercase()).copied().unwrap_or(0);
+        out.push(item_json(Category::Block, &b.name, (e, n), r, (used, e.saturating_add(n).saturating_add(r) == 0), None, unused));
     }
     let current_style = d.header.str("TEXTSTYLE", "Standard");
     for t in &d.text_styles {

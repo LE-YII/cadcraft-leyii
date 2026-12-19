@@ -29,6 +29,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
 use cadcraft_engine::Input;
+use cadcraft_engine::control as common;
+pub use cadcraft_engine::control::render_window;
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -252,7 +254,7 @@ fn methods_json() -> Value {
 }
 
 pub fn all_commands(app: &CadApp) -> Value {
-    let mut v: Vec<Value> = cadcraft_engine::command_specs().iter().map(|c| serde_json::to_value(c.info(&app.session)).unwrap_or_default()).collect();
+    let mut v = common::commands(&app.session);
     for (id, label, menu, sc) in crate::menus::UI_COMMANDS {
         v.push(json!({"id": id, "label": label, "menu": menu, "shortcut": sc, "enabled": true, "ui": true}));
     }
@@ -269,16 +271,7 @@ fn menu_json(e: &crate::menus::Entry) -> Value {
 }
 
 pub fn cmdline_state(app: &CadApp) -> Value {
-    let p = app.session.current_prompt();
-    json!({
-        "prompt": app.session.prompt_text(),
-        "running": app.session.running.as_ref().map(|r| r.id.clone()),
-        "keywords": p.as_ref().map(|p| p.keywords.clone()).unwrap_or_default(),
-        "accept": p.as_ref().map(|p| p.accept),
-        "buffer": app.cmd.buffer,
-        "history": app.session.log.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(),
-        "historyExpanded": app.cmd.expanded,
-    })
+    common::cmdline_state(&app.session, &app.cmd.buffer, app.cmd.expanded)
 }
 
 /// Build the `ui.inspect` snapshot: UI state and theme, animations, focus, canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
@@ -339,11 +332,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let f = |k: &str| p.get(k).and_then(Value::as_f64);
     match req.method.as_str() {
-        "engine.execute" | "command" => {
-            let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
-            let params = p.get("params").cloned().unwrap_or(json!({}));
-            let params = if params.is_null() { json!({}) } else { params };
-            wrap(app.run(id, params))
+        method @ ("engine.execute" | "command" | "app.open" | "app.save") => {
+            wrap(common::command_request(method, p).and_then(|(id, params)| app.run(id, params)))
         }
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
@@ -354,15 +344,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let text = s("text").unwrap_or("");
             let before = app.session.log_mark();
             let error = app.cmdline(text);
-            let out: Vec<String> = app.session.log_since(before).to_vec();
-            let mut st = cmdline_state(app);
-            if let Some(o) = st.as_object_mut() {
-                o.insert("output".into(), json!(out));
-                if let Some(e) = error {
-                    o.insert("error".into(), json!(e));
-                }
-            }
-            ok(st)
+            ok(common::cmdline_reply(&app.session, &app.cmd.buffer, app.cmd.expanded, before, error))
         }
         "cmdline.script" => {
             let before = app.session.log_mark();
@@ -387,15 +369,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             if let Some(e) = &error {
                 app.session.echo(e.clone());
             }
-            let out: Vec<String> = app.session.log_since(before).to_vec();
-            let mut st = cmdline_state(app);
-            if let Some(o) = st.as_object_mut() {
-                o.insert("output".into(), json!(out));
-                if let Some(e) = error {
-                    o.insert("error".into(), json!(e));
-                }
-            }
-            ok(st)
+            ok(common::cmdline_reply(&app.session, &app.cmd.buffer, app.cmd.expanded, before, error))
         }
         "cmdline.state" => ok(cmdline_state(app)),
         "engine.commands" => ok(all_commands(app)),
@@ -530,58 +504,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             }
             Outcome::Screenshot { path: s("path").map(str::to_string) }
         }
-        "ui.render" => {
-            let w = f("width").unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
-            let h = f("height").unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
-            let Ok(st) = app.session.state() else { return err("no drawing") };
-            // `window`: just that area, at the size given or matching its shape.
-            let window = render_window(p);
-            // `background` and `plot_style` (#803), read as the headless MCP backend reads them.
-            let look = match cadcraft_engine::render_look::RenderLook::from_params(&st.doc, p) {
-                Ok(look) => look,
-                Err(e) => return err(e),
-            };
-            let opts = cadcraft_render::Options {
-                view: window,
-                transparency: app.session.settings.transparency_display,
-                plot_style_table: look.plot_style_table.clone(),
-                ..Default::default()
-            };
-            let list = cadcraft_render::build(&st.doc, &st.space, &opts);
-            let v = st.view();
-            let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
-            let view = match &window {
-                Some(win) => cadcraft_render::raster::View::of_window(win, f("width").map(|x| x as u32), f("height").map(|x| x as u32)),
-                None => render_view(&list.bounds, v.center, v.height, fit, w, h),
-            };
-            let (w, h) = (view.width, view.height);
-            let Some(png) = cadcraft_render::raster::render_png(&list, &view, &look.raster()) else {
-                return err("render failed");
-            };
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(path) = s("path") {
-                if let Err(e) = cadcraft_engine::file_access::check_write(path) {
-                    return err(e);
-                }
-                let file = std::path::Path::new(&path);
-                let folder = cadcraft_engine::atomic_write::missing_folder(file);
-                if let Err(e) = cadcraft_engine::atomic_write::write_atomic_making_folders(file, &png) {
-                    return err(e);
-                }
-                let mut reply = render_reply(&png, w, h, Some(path), list.truncated);
-                if let Some(folder) = folder {
-                    reply["createdFolder"] = json!(folder.display().to_string());
-                }
-                return ok(reply);
-            }
-            ok(render_reply(&png, w, h, None, list.truncated))
-        }
-        "app.open" => {
-            let Some(path) = s("path") else { return err("missing path") };
-            wrap(app.run("open", json!({"path": path})))
-        }
-        // Never `null` params: those mean a user's Save, which may pick a file or ask.
-        "app.save" => wrap(app.run(if s("path").is_some() { "saveas" } else { "qsave" }, if p.is_null() { json!({}) } else { p.clone() })),
+        "ui.render" => wrap(common::render(&app.session, p)),
         "app.quit" => {
             // Programmatic calls never open dialogs: quit without the unsaved-changes prompt.
             app.quit_confirmed = true;
@@ -593,40 +516,6 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "ping" => ok(json!("pong")),
         other => err(format!("unknown method `{other}`; `control.methods` lists them (docs/control-protocol.md)")),
     }
-}
-
-/// The `window` of a `ui.render` request: two finite corners [[x0, y0], [x1, y1]] around an area
-/// (`None` when absent or unusable).
-pub fn render_window(p: &Value) -> Option<cadcraft_geom::Bounds2> {
-    let a = p.get("window")?.as_array().filter(|a| a.len() == 2)?;
-    let pt = |v: &Value| -> Option<cadcraft_geom::Vec2> {
-        let c = v.as_array().filter(|c| c.len() == 2)?;
-        let (x, y) = (c[0].as_f64()?, c[1].as_f64()?);
-        (x.is_finite() && y.is_finite()).then(|| cadcraft_geom::Vec2::new(x, y))
-    };
-    let b = cadcraft_geom::Bounds2::new(pt(&a[0])?, pt(&a[1])?);
-    (b.width() > 0.0 && b.height() > 0.0).then_some(b)
-}
-
-/// The raster view for `ui.render`: fitted to the drawing's bounds, or the current screen view.
-fn render_view(bounds: &cadcraft_geom::Bounds2, center: Vec2, height: f64, fit: bool, w: u32, h: u32) -> cadcraft_render::raster::View {
-    if fit {
-        cadcraft_render::raster::View::fit(bounds, w, h, 0.05)
-    } else {
-        cadcraft_render::raster::View { center, scale: f64::from(h) / height.max(1e-12), width: w, height: h }
-    }
-}
-
-/// The `ui.render` reply, matching the headless backend (`pngBase64`, `width`, `height`), plus
-/// `bytes`, `path` and `truncated` (the build left contents out, see #1070, or drew dashed runs
-/// continuous past a dash limit, #1069).
-fn render_reply(png: &[u8], w: u32, h: u32, path: Option<&str>, truncated: bool) -> Value {
-    let mut v =
-        json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(png), "width": w, "height": h, "bytes": png.len(), "truncated": truncated});
-    if let (Some(path), Some(o)) = (path, v.as_object_mut()) {
-        o.insert("path".to_string(), json!(path));
-    }
-    v
 }
 
 /// A private, per-process screenshot directory for pathless `ui.screenshot` requests.
@@ -899,16 +788,6 @@ mod tests {
     }
 
     #[test]
-    fn render_view_fit_finds_offscreen_drawing() {
-        let far = cadcraft_geom::Bounds2::new(Vec2::new(9000.0, 9000.0), Vec2::new(9100.0, 9050.0));
-        let fitted = render_view(&far, Vec2::ZERO, 100.0, true, 800, 500);
-        assert_eq!(fitted.center, far.center());
-        let kept = render_view(&far, Vec2::ZERO, 100.0, false, 800, 500);
-        assert_eq!(kept.center, Vec2::ZERO);
-        assert!((kept.scale - 5.0).abs() < 1e-9);
-    }
-
-    #[test]
     fn timed_out_request_that_never_started_is_skipped() {
         let (req, pending) = ControlRequest::new("engine.execute", json!({}));
         let r = pending.wait(Duration::from_millis(1));
@@ -991,19 +870,6 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&target).expect("target unchanged"), b"do not overwrite");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn render_reply_has_base64_width_height_and_keeps_old_keys() {
-        let r = render_reply(b"abc", 7, 5, Some("x.png"), false);
-        assert_eq!(r["pngBase64"], "YWJj");
-        assert_eq!(r["width"], 7);
-        assert_eq!(r["height"], 5);
-        assert_eq!(r["bytes"], 3);
-        assert_eq!(r["path"], "x.png");
-        assert_eq!(r["truncated"], false);
-        assert!(render_reply(b"abc", 7, 5, None, true).get("path").is_none());
-        assert_eq!(render_reply(b"abc", 7, 5, None, true)["truncated"], true);
     }
 
     /// #3643: the command-line methods report the lines a request printed, also when the command

@@ -36,18 +36,20 @@ impl Session {
         // view hundreds of times its content, with the drawing sub-pixel and no way to zoom in
         // (#1602). The extents remain the fallback for a drawing that stores no view.
         let saved = crate::view::saved_view(&st.doc);
-        let ext = st.doc.extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
         let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
         let mut too_large = false;
         if let Some(v) = saved {
             st.set_view_quiet(View { twist, ..v });
-        } else if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
-            st.set_view_quiet(v);
         } else {
-            // Nothing to fit, or too large for a view: the default view, keeping the twist.
-            too_large = !ext.is_empty();
-            st.set_view_quiet(View { twist, ..st.view() });
+            // A saved view needs no full traversal of model geometry and nested blocks.
+            let ext = st.doc.extents(&Space::Model);
+            if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
+                st.set_view_quiet(v);
+            } else {
+                too_large = !ext.is_empty();
+                st.set_view_quiet(View { twist, ..st.view() });
+            }
         }
         st.open_fit_refused = too_large;
         self.end_running();

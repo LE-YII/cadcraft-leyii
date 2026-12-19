@@ -12,7 +12,7 @@ use cadcraft_geom::{Circle, Line, PolyVertex, Segment, Vec2, arc_to_bulge, circl
 
 /// The exact curve behind one input polyline.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Piece {
+pub(super) enum Piece {
     Line(Line),
     Circle(Circle),
 }
@@ -20,7 +20,7 @@ pub(crate) enum Piece {
 /// The exact piece behind each of `e`'s `n` outline polylines (one per primitive, in order, as
 /// `select::hit_polylines` makes them), or `None` for each when `e` isn't made of lines and
 /// circular arcs or the count doesn't match.
-pub(crate) fn pieces_of(e: &Entity, n: usize) -> Vec<Option<Piece>> {
+pub(super) fn pieces_of(e: &Entity, n: usize) -> Vec<Option<Piece>> {
     if !matches!(e.kind, EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Circle(_) | EntityKind::LwPolyline(_)) {
         return vec![None; n];
     }
@@ -47,7 +47,7 @@ fn same_circle(a: &Circle, b: &Circle) -> bool {
 /// as bulged vertices. `edges` names each edge's input polyline, `pieces` each polyline's exact
 /// curve; `tol` is the flattening tolerance the polylines were made with. Anything that doesn't
 /// check out stays as traced.
-pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<Piece>], tol: f64) -> Vec<PolyVertex> {
+pub(super) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<Piece>], tol: f64) -> Vec<PolyVertex> {
     let n = pts.len();
     let plain = || pts.iter().map(|p| PolyVertex::new(*p)).collect::<Vec<_>>();
     if n < 3 || edges.len() != n || !(tol.is_finite() && tol > 0.0) || pts.iter().any(|p| !p.is_finite()) {

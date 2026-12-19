@@ -269,8 +269,7 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     ] {
         assert!(text.contains(label), "{label} missing from:\n{text}");
     }
-    // HIGHLIGHT is typed, not offered (as in AutoCAD), so the highlight can't be switched off by
-    // accident; the effects are in Visual Effect Settings, not on the tab.
+    // Session highlighting and the effects are in Visual Effect Settings, not on the tab.
     for label in ["Highlight selected objects", "Preview effect", "Dashed"] {
         assert!(!text.contains(label), "{label} offered");
     }
@@ -317,6 +316,10 @@ fn the_visual_effect_choices_set_their_variables() {
         );
     h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
     h.run_steps(2);
+    h.get_by_label("Highlight selected objects").click();
+    h.run_steps(2);
+    assert!(!h.state().session.settings.highlight);
+    assert!(cadcraft_engine::cmd::options::profile(&h.state().session).get("HIGHLIGHT").is_none());
     for (label, v) in [("Thicken", 1), ("Both", 2), ("Dash", 0)] {
         h.get_by_label(label).click();
         h.run_steps(2);

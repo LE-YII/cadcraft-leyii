@@ -31,6 +31,24 @@ fn builds_lines_and_circles() {
 }
 
 #[test]
+fn screen_circle_retains_exact_geometry_without_changing_plot_or_dashes() {
+    let mut d = sample();
+    let screen = Options { tolerance: 0.25, on_screen: true, ..Default::default() };
+    let l = build(&d, &Space::Model, &screen);
+    let c = l.circle(&l.prims[1]).unwrap();
+    assert_eq!((c.center, c.radius), (Vec2::new(5., 5.), 3.));
+    let mesh = mesh::build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), false, &mut || false).unwrap();
+    assert_eq!((mesh.line_vertices(), mesh.quad_instances()), (2, 1));
+    let highlighted = |dashed| mesh::build_highlight_mesh(&l, &[1], Vec2::ZERO, [255; 4], 1.5, dashed).quad_instances();
+    assert_eq!(highlighted(false), 1);
+    assert_eq!(highlighted(true), l.points(&l.prims[1]).len() - 1);
+    assert!(build(&d, &Space::Model, &Options::default()).circles.is_empty());
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
+    d.layer_mut("0").unwrap().linetype = "DASHED".into();
+    assert!(build(&d, &Space::Model, &screen).circles.is_empty());
+}
+
+#[test]
 fn linetype_dashes_line() {
     let mut d = sample();
     d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
@@ -3599,7 +3617,7 @@ fn a_clipped_preview_keeps_what_its_list_left_out() {
     let square = [Vec2::new(-100.0, -100.0), Vec2::new(100.0, -100.0), Vec2::new(100.0, 100.0), Vec2::new(-100.0, 100.0)];
     let c = crate::clip_list(&l, &crate::clip::PolyClip::new(&square).unwrap());
     assert_eq!(c.prims.len(), 1);
-    assert!(c.truncated);
+    assert!(c.truncated && c.omitted);
     assert_eq!((c.undashed, c.expanded), (2, 3));
 }
 
@@ -3780,7 +3798,7 @@ fn prims_per_entity(l: &DisplayList) -> Vec<usize> {
 fn a_run_past_its_dash_limit_is_drawn_continuous_and_says_so() {
     let l = build_plot(&dashed_lines(&[1_000_001.0]), &Space::Model, &Options::default());
     assert_eq!(l.prims.len(), 1);
-    assert!(l.truncated);
+    assert!(l.truncated && !l.omitted);
     let l = build_plot(&dashed_lines(&[50_001.0]), &Space::Model, &Options::default());
     assert!(l.prims.len() > 50_001 && !l.truncated, "{}", l.prims.len());
     // The band of a wide polyline as well.

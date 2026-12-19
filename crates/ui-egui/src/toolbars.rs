@@ -427,12 +427,9 @@ pub(crate) fn native_sources(app: &mut CadApp, ctx: &egui::Context, sources: &[c
     let mut gesture = ctx.data(|d| d.get_temp::<(egui::ViewportId, Pos2)>(key));
     for source in sources {
         match source.kind {
-            SourceKind::Tab(Panel::ToolSets) => (),
+            SourceKind::Tab(Panel::ToolSets) => {}
             SourceKind::GroupBar(Panel::ToolSets) | SourceKind::WindowGrip(Panel::ToolSets)
-                if !app.ui.docking.layout().floating.iter().any(|w| w.contains(&Panel::ToolSets) && w.panels().count() > 1) =>
-            {
-                ()
-            }
+                if !app.ui.docking.layout().floating.iter().any(|w| w.contains(&Panel::ToolSets) && w.panels().count() > 1) => {}
             _ => continue,
         }
         if let Some(p) =

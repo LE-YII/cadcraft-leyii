@@ -1,7 +1,7 @@
 //! AREA's Object / Add area / Subtract area, DIST's Multiple points and MEASUREGEOM's Angle and
 //! Volume, typed as at the command line.
 
-use cadcraft_engine::Session;
+use cadcraft_engine::{Input, Session};
 use serde_json::json;
 
 fn run(lines: &[&str]) -> (Session, Vec<String>) {
@@ -432,4 +432,24 @@ fn tools_inquiry_volume_adds_and_subtracts_a_running_total() {
     let (_, log) = run(&["setvar lunits 4", "measuregeom", "v", "0,0", "10,0", "10,10", "0,10", "", "12"]);
     assert!(has(&log, "Volume = 1200"), "{log:?}");
     assert!(!has(&log, "'-"), "{log:?}");
+}
+
+#[test]
+fn volume_assigns_heights_in_pick_order_and_retries_the_same_object_after_overflow() {
+    let (mut s, _) = run(&["rectang 0,0 2,2", "rectang 10,0 13,3"]);
+    let mut handles = s.doc().unwrap().model.handles();
+    handles.reverse();
+    s.start("volume.measure").unwrap();
+    s.cmdline("a").unwrap();
+    s.cmdline("o").unwrap();
+    s.input(Input::Pick(handles)).unwrap();
+    s.cmdline("1e308").unwrap();
+    assert!(has(&s.log, "The volume is too large."));
+    s.cmdline("2").unwrap();
+    assert!(has(&s.log, "Total volume = 18.0000"), "{:?}", s.log);
+    s.cmdline("3").unwrap();
+    assert!(has(&s.log, "Total volume = 30.0000"), "{:?}", s.log);
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
 }

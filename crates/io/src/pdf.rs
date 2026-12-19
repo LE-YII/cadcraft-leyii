@@ -234,6 +234,10 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 /// [`plot`], also returning the dashed runs its pages drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+    plot_diagnostics(d, space, opts).map(|(bytes, diag)| (bytes, diag.undashed))
+}
+
+pub(super) fn plot_diagnostics(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, crate::RenderDiagnostics)> {
     validate_plot_offset_json(opts)?;
     // `layouts: [name | "Model"] | "all"` plots those sheets into one file, one page each,
     // instead of `space`; "all" = Model if it has objects, then the layouts in tab order.
@@ -260,7 +264,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 Ok((Space::Model, po))
             })
             .collect::<Result<Vec<_>>>()?;
-        return pdf_items_noted(d, &items, &o);
+        return pdf_items_diagnostics(d, &items, &o);
     }
     match opts.get("layouts") {
         Some(Value::String(a)) if a.eq_ignore_ascii_case("all") => {
@@ -268,7 +272,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
             layouts.sort_by_key(|l| l.tab_order);
             let model = (!d.model.is_empty()).then_some(Space::Model);
             let spaces: Vec<Space> = model.into_iter().chain(layouts.iter().map(|l| Space::Paper(l.name.clone()))).collect();
-            pdf_items_noted(d, &sheet_items(&spaces, &o), &o)
+            pdf_items_diagnostics(d, &sheet_items(&spaces, &o), &o)
         }
         Some(v) => {
             let names = v.as_array().ok_or_else(|| IoError::Format("`layouts` must be a list of layout names".into()))?;
@@ -283,9 +287,9 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                     None => Err(IoError::Format("`layouts` must be a list of layout names".into())),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            pdf_items_noted(d, &sheet_items(&spaces, &o), &o)
+            pdf_items_diagnostics(d, &sheet_items(&spaces, &o), &o)
         }
-        None => pdf_noted(d, space, &o),
+        None => pdf_diagnostics(d, space, &o),
     }
 }
 
@@ -364,7 +368,11 @@ pub fn pdf(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<Vec<u8>> {
 /// [`pdf`], also returning the dashed runs it drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
-    pdf_items_noted(d, &sheet_items(std::slice::from_ref(space), o), o)
+    pdf_diagnostics(d, space, o).map(|(bytes, diag)| (bytes, diag.undashed))
+}
+
+pub(super) fn pdf_diagnostics(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, crate::RenderDiagnostics)> {
+    pdf_items_diagnostics(d, &sheet_items(std::slice::from_ref(space), o), o)
 }
 
 /// The name of a sheet: `Model` or the layout's.
@@ -396,6 +404,10 @@ pub fn pdf_items(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> 
 /// [`pdf_items`], also returning the dashed runs its pages drew continuous because of a dash
 /// limit ([`cadcraft_render::DisplayList::undashed`]).
 pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+    pdf_items_diagnostics(d, items, o).map(|(bytes, diag)| (bytes, diag.undashed))
+}
+
+pub(super) fn pdf_items_diagnostics(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, crate::RenderDiagnostics)> {
     if items.iter().any(|(_, io)| io.offset.is_some_and(|offset| !valid_plot_offset(offset))) {
         return Err(IoError::Format("plot offset must contain two finite values within ±100000 mm".into()));
     }
@@ -451,9 +463,13 @@ impl Failure {
 }
 
 /// Write the file, one sheet at a time: each sheet's display list is built, written as its page
-/// and dropped before the next. Also the dashed runs the pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as_geometry: bool) -> std::result::Result<(Vec<u8>, usize), Failure> {
+/// and dropped before the next. Accumulate render limits across all pages.
+fn write_pdf(
+    d: &Drawing,
+    items: &[(Space, PdfOptions)],
+    o: &PdfOptions,
+    text_as_geometry: bool,
+) -> std::result::Result<(Vec<u8>, crate::RenderDiagnostics), Failure> {
     write::guard(|| {
         // Layers that are off plot on PDF layers that start hidden: draw them from a copy with
         // them on.
@@ -489,7 +505,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
-        let mut undashed = 0usize;
+        let mut diagnostics = crate::RenderDiagnostics::default();
         for (s, po) in items {
             // Once the budget is spent no link is built (scanned and cloned) for later pages.
             let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
@@ -501,12 +517,12 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
-            undashed = undashed.saturating_add(page.list.undashed);
+            diagnostics.include(&page.list);
         }
         if items.len() == 1 && !groups.ids.is_empty() {
             writer.document_mut().set_optional_content_page_mode(true);
         }
-        Ok((writer.finish()?, undashed))
+        Ok((writer.finish()?, diagnostics))
     })
 }
 

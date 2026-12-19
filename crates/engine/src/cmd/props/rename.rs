@@ -1,9 +1,11 @@
 //! RENAME for blocks and the remaining named tables, and -RENAME's prompts.
 
+use crate::cmd::blocks::references;
+use crate::cmd::resources::repoint;
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Drawing, Entity, EntityKind};
 use serde_json::json;
 
 use super::super::bad;
@@ -11,30 +13,6 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 pub(super) fn valid_name(n: &str) -> bool {
     !n.trim().is_empty() && n.len() <= 255 && !n.starts_with('*') && !n.chars().any(|c| "<>/\\\":;?*|,=`".contains(c))
-}
-
-/// Handles in `store` whose entity `uses` the old name.
-fn users(store: &EntityStore, uses: &dyn Fn(&EntityKind) -> bool) -> Vec<Handle> {
-    store.iter().filter(|e| uses(&e.kind)).map(|e| e.handle).collect()
-}
-
-/// Apply `fix` to every entity that `uses` the old name: model space, layouts and block definitions.
-fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mut EntityKind)) -> Result<()> {
-    let mut hs = users(&d.model, uses);
-    hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities, uses)));
-    for h in hs {
-        d.modify_entity(h, |e| fix(&mut e.kind))?;
-    }
-    for block in d.blocks.values_mut() {
-        let hs = users(&block.entities, uses);
-        if !hs.is_empty() {
-            let b = Arc::make_mut(block);
-            for h in hs {
-                b.entities.modify(h, |e| fix(&mut e.kind));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
@@ -56,26 +34,14 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     Arc::make_mut(&mut b).name = to.clone();
     d.blocks.insert(to.clone(), b);
     Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], &key, &to);
-    let uses = |k: &EntityKind| match k {
-        EntityKind::Insert(i) => i.block.eq_ignore_ascii_case(&key),
-        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| b.block.eq_ignore_ascii_case(&key)),
-        _ => false,
-    };
-    let fix = |k: &mut EntityKind| match k {
-        EntityKind::Insert(i) => i.block = to.clone(),
-        EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
-        _ => {}
-    };
-    repoint(d, &uses, &fix)?;
+    let lookup = |name: &str| name.eq_ignore_ascii_case(&key).then_some(to.as_str());
+    let uses = |e: &Entity| references::names(&e.kind).any(|name| lookup(&name).is_some());
+    repoint(d, &uses, &|e| references::remap(&mut e.kind, lookup))?;
     if d.header.str("INSNAME", "").eq_ignore_ascii_case(&key) {
         d.header.set_str("INSNAME", &to);
     }
     for ds in &mut d.dim_styles {
-        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
-            if a.eq_ignore_ascii_case(&key) {
-                *a = to.clone();
-            }
-        }
+        references::remap_style(ds, lookup);
     }
     Ok(())
 }
@@ -119,12 +85,12 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if d.header.str(current, "Standard").eq_ignore_ascii_case(&old) {
         d.header.set_str(current, &to);
     }
-    let uses = |k: &EntityKind| match k {
+    let uses = |e: &Entity| match &e.kind {
         EntityKind::MLeader(m) => table == "mleaderstyle" && m.style.eq_ignore_ascii_case(&old),
         EntityKind::Table(t) => table == "tablestyle" && t.style.eq_ignore_ascii_case(&old),
         _ => false,
     };
-    let fix = |k: &mut EntityKind| match k {
+    let fix = |e: &mut Entity| match &mut e.kind {
         EntityKind::MLeader(m) => m.style = to.clone(),
         EntityKind::Table(t) => t.style = to.clone(),
         _ => {}

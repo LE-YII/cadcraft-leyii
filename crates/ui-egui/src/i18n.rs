@@ -464,22 +464,34 @@ fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
     })
 }
 
+pub(crate) type FrameworkLanguage = (std::sync::Arc<craft_i18n::I18n>, craft_i18n::Lang);
+
 /// Share ordinary labels with craft-ui. Its catalog format differs for messages and plurals.
-pub(crate) fn framework_chinese() -> std::sync::Arc<craft_i18n::I18n> {
-    static CACHE: OnceLock<std::sync::Arc<craft_i18n::I18n>> = OnceLock::new();
+pub(crate) fn framework_chinese() -> Option<&'static FrameworkLanguage> {
+    static CACHE: OnceLock<Option<FrameworkLanguage>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
             let mut rows = String::new();
-            for (&(context, source), &translation) in catalog("zh").expect("embedded Chinese catalog") {
+            let Some(chinese) = catalog("zh") else {
+                log::warn!("Missing Chinese catalog; using English for framework labels");
+                return None;
+            };
+            for (&(context, source), &translation) in chinese {
                 if context.is_empty() && !source.contains(['\n', '\t']) && !translation.contains(['\n', '\t']) {
                     rows.push_str(&format!("\t{}\t{}\n", source.replace('\\', "\\\\"), translation.replace('\\', "\\\\")));
                 }
             }
             let (translations, problems) = craft_i18n::I18n::from_owned([("zh".into(), String::new(), rows)], &["zh"]);
-            debug_assert!(problems.is_empty(), "{problems:?}");
-            std::sync::Arc::new(translations)
+            if !problems.is_empty() {
+                log::warn!("Chinese framework catalog: {problems:?}");
+            }
+            let Some(lang) = translations.from_code("zh") else {
+                log::warn!("Chinese unavailable in framework catalog; using English for framework labels");
+                return None;
+            };
+            Some((std::sync::Arc::new(translations), lang))
         })
-        .clone()
+        .as_ref()
 }
 
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {

@@ -552,3 +552,43 @@ fn headless_output_survives_the_history_trim() {
     fill(&mut h);
     assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
 }
+
+#[test]
+fn render_tool_keeps_the_image_first_and_warns_only_on_truncation() {
+    use cadcraft_engine::doc::{Block, Common, Drawing, EntityKind, Insert, Space};
+
+    for (rows, truncated) in [(1, false), (201, true)] {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("Empty".into(), std::sync::Arc::new(Block::new("Empty")));
+        let ins = Insert { block: "Empty".into(), cols: 10_000, rows, ..Default::default() };
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut backend = Headless::default();
+        backend.session.open_drawing(d, "render", None);
+        let mut s = Server::new(Box::new(backend));
+        let request = json!({"name": "render", "arguments": {"width": 32, "height": 32}});
+        let r = call(&mut s, 1, "tools/call", request);
+        let result = &r["result"];
+        assert_eq!(result["structuredContent"]["truncated"], truncated);
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content.len(), if truncated { 2 } else { 1 });
+        if truncated {
+            assert_eq!(content[1]["type"], "text");
+            assert!(content[1]["text"].as_str().unwrap().contains("truncated"));
+        }
+    }
+}
+
+#[test]
+fn headless_render_reports_the_bytes_and_path_actually_written() {
+    let base = TestDir::fresh("cc-mcp-render");
+    let path = base.0.join("plots").join("test.png");
+    let mut h = Headless::default();
+    let reply = crate::Backend::call(&mut h, "ui.render", json!({"path":path,"width":64,"window":[[0,0],[10,5]]})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(reply["path"], json!(path));
+    assert_eq!(reply["createdFolder"], json!(path.parent().unwrap()));
+    assert_eq!(reply["bytes"], bytes.len());
+    assert_eq!(reply["pngBase64"], cadcraft_engine::cmd::file::base64_encode(&bytes));
+    assert_eq!(reply["height"], 32);
+}

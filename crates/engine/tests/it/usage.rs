@@ -285,3 +285,106 @@ fn a_complete_scan_is_marked_complete() {
     assert!(r.get("incompleteReason").is_none(), "a complete scan has no reason: {r}");
     assert!(!r["message"].as_str().unwrap().contains("incomplete"), "{}", r["message"]);
 }
+
+#[test]
+fn linetypes_follow_dimension_overrides_and_both_multiline_style_copies() {
+    use cadcraft_engine::doc::DimStyle;
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,0],"at":[0,5]})).unwrap();
+    s.execute("mline", &json!({"points":[[0,0],[10,0]]})).unwrap();
+    s.execute("leader", &json!({"points":[[0,0],[8,4]]})).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.linetypes.push(Linetype::simple("45", "", &[2., -1.]));
+    d.dim_styles.push(DimStyle { name: "Detail".into(), dim_linetype: "45".into(), ext_linetype1: "45".into(), ..Default::default() });
+    d.header.set_str("DIMLTEX2", "45");
+    d.header.set_str("DIMSTYLE", "Detail");
+    d.header.set_str("DIMLTYPE", "45"); // mirrors Detail, not a separate reference
+    for element in &mut d.mline_styles[0].elements {
+        element.linetype = "45".into();
+    }
+    let handles: Vec<_> = d.model.iter().map(|e| e.handle).collect();
+    for h in handles {
+        d.modify_entity(h, |e| match &mut e.kind {
+            EntityKind::Dimension(dm) => {
+                dm.overrides.insert("dimLinetype".into(), json!(45));
+                dm.overrides.insert("textHeight".into(), json!(45));
+            }
+            EntityKind::Leader(l) => {
+                l.overrides.insert("DIMLTEX1".into(), json!(" 45 "));
+            }
+            EntityKind::MLine(m) => {
+                for el in &mut m.def.elements {
+                    el.linetype = "45".into();
+                }
+            }
+            _ => panic!(),
+        })
+        .unwrap();
+    }
+    s.execute("rename", &json!({"table":"linetype","from":"45","to":"Draft"})).unwrap();
+    let r = usage(&mut s, json!({}));
+    let it = item(&r, "linetype", "Draft");
+    assert_eq!(it["entities"], 3);
+    assert_eq!(it["references"], 3);
+    assert_eq!(it["unused"], false);
+    let d = s.doc().unwrap();
+    assert_eq!(d.header.str("DIMLTEX2", ""), "Draft");
+    assert_eq!(d.header.str("DIMLTYPE", ""), "Draft");
+    assert_eq!(d.dim_style("Detail").unwrap().ext_linetype1, "Draft");
+    assert!(d.mline_styles[0].elements.iter().all(|el| el.linetype == "Draft"));
+    for e in d.model.iter() {
+        match &e.kind {
+            EntityKind::Dimension(dm) => {
+                assert_eq!(dm.overrides["dimLinetype"], "Draft");
+                assert_eq!(dm.overrides["textHeight"], 45);
+            }
+            EntityKind::Leader(l) => assert_eq!(l.overrides["DIMLTEX1"], "Draft"),
+            EntityKind::MLine(m) => assert!(m.def.elements.iter().all(|el| el.linetype == "Draft")),
+            _ => panic!(),
+        }
+    }
+    s.undo().unwrap();
+    let r = usage(&mut s, json!({}));
+    assert_eq!(item(&r, "linetype", "45")["entities"], 3);
+    s.redo().unwrap();
+    assert!(s.doc().unwrap().linetype("Draft").is_some());
+}
+
+#[test]
+fn tolerance_in_a_block_keeps_its_renamed_dimension_style() {
+    use cadcraft_engine::doc::{DimStyle, Tolerance};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.dim_styles.push(DimStyle { name: "Detail".into(), ..Default::default() });
+    let frame = Tolerance { insert: Vec3::ZERO, dir: Vec3::new(1., 0., 0.), style: "DETAIL".into(), text: "0.1".into() };
+    let frame = Entity::new(Handle(0x3010), EntityKind::Tolerance(frame));
+    d.blocks.insert("Frame".into(), block("Frame", vec![frame]));
+    let untouched = block("Other", vec![line(0x3020, "0", "ByLayer")]);
+    d.blocks.insert("Other".into(), untouched.clone());
+    s.execute("dimstyle.rename", &json!({"from":"Detail","to":"New"})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(Arc::ptr_eq(&untouched, &d.blocks["Other"]));
+    let e = d.blocks["Frame"].entities.iter().next().unwrap();
+    assert!(matches!(&e.kind,EntityKind::Tolerance(t) if t.style=="New"));
+    assert!(s.execute("dimstyle.delete", &json!({"name":"New"})).is_err());
+    s.execute("purge", &json!({"type":"dimstyles"})).unwrap();
+    assert!(s.doc().unwrap().dim_style("New").is_some());
+}
+
+#[test]
+fn proxy_parts_count_once_per_owner_and_follow_rename() {
+    use cadcraft_engine::doc::Unknown;
+    let mut s = drawing();
+    let proxy =
+        Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![line(0, "Empty", "SPARE"), line(0, "empty", "spare")] };
+    let owner = Entity::new(Handle(0x3200), EntityKind::Unknown(proxy));
+    s.doc_mut().unwrap().blocks.insert("Proxy".into(), block("Proxy", vec![owner]));
+    for (table, from, to) in [("layer", "Empty", "Graphics"), ("linetype", "SPARE", "Outline")] {
+        s.execute("rename", &json!({"table":table,"from":from,"to":to})).unwrap();
+        let r = usage(&mut s, json!({}));
+        let it = item(&r, table, to);
+        assert_eq!(it["blockEntities"], 1);
+        assert_eq!(it["insideBlocksOnly"], true);
+        assert_eq!(it["unused"], false);
+    }
+}

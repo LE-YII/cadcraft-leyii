@@ -143,9 +143,9 @@ fn viewport_extra(tags: &[Tag], from_dwg: bool) -> Vec<RawTag> {
     let keep: Vec<bool> = out
         .iter()
         .map(|t| {
-            !at_default(&out, t.code, &t.value)
-                && !(from_dwg && t.code == 1 && t.value.is_empty())
-                && !(from_dwg && no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0))
+            !(at_default(&out, t.code, &t.value)
+                || (from_dwg && t.code == 1 && t.value.is_empty())
+                || (from_dwg && no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0)))
         })
         .collect();
     let mut keep = keep.into_iter();
