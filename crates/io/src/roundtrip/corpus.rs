@@ -54,13 +54,15 @@ pub struct CorpusOptions {
     pub cross_format: bool,
     /// Count what each file holds, to report what opening it leaves out.
     pub census: bool,
+    /// Exercise a separate in-memory edit for exact native DWG inputs only.
+    pub probe_native_edit: bool,
     /// Keep the saved files in this folder (and reopen them from there).
     pub keep_saved: Option<PathBuf>,
 }
 
 impl Default for CorpusOptions {
     fn default() -> Self {
-        CorpusOptions { compare: Options::default(), cross_format: true, census: true, keep_saved: None }
+        CorpusOptions { compare: Options::default(), cross_format: true, census: true, probe_native_edit: false, keep_saved: None }
     }
 }
 
@@ -83,6 +85,13 @@ pub struct RouteReport {
     pub saved_path: Option<String>,
     pub save_error: Option<String>,
     pub reopen_error: Option<String>,
+    /// A successful comparison alone does not prove that the saved DWG reopened natively.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_reopen_reader: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_reopen_admission: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_reopen_version: Option<String>,
     /// What reopening reported (records the reader couldn't place or decode).
     pub reopen_notes: Vec<String>,
     /// What the writer itself left out of the saved file: records per DXF type (upper case) it
@@ -123,6 +132,14 @@ pub struct FileReport {
     pub format: Option<Format>,
     /// `AC1032` for a DWG, the `$ACADVER` of a DXF.
     pub version: String,
+    /// Actual import path, before the optional independent compatibility census.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_reader: Option<&'static str>,
+    /// Reconstruction evidence, or the first native gate that requested compatibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_admission: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dwg_edit_probe: Option<&'static str>,
     pub bytes: u64,
     pub open_error: Option<String>,
     /// What opening reported (a DWG's records the reader skipped, damaged records).
@@ -144,6 +161,41 @@ impl FileReport {
 }
 
 impl CorpusReport {
+    /// Opt-in, same-format native baseline. A returned original or a compatibility
+    /// conversion alone is not evidence that an edited drawing can be saved.
+    pub fn native_dwg_failures(&self) -> Vec<String> {
+        let exact = |reader, admission| {
+            matches!((reader, admission), (Some("native"), Some("standalone-exact")) | (Some("native-source"), Some("source-exact")))
+        };
+        let mut failures = Vec::new();
+        let mut found = false;
+        for f in &self.files {
+            if f.format != Some(Format::Dwg) {
+                if !f.opened() && Path::new(&f.path).extension().is_some_and(|s| s.eq_ignore_ascii_case("dwg")) {
+                    failures.push(format!("{}: unreadable DWG", f.path));
+                }
+                continue;
+            }
+            found = true;
+            if !f.opened() || !exact(f.dwg_reader, f.dwg_admission) {
+                failures.push(format!("{}: native input required ({})", f.path, f.dwg_admission.unwrap_or("open-error")));
+            } else if f.dwg_edit_probe != Some("ltscale-verified") {
+                failures.push(format!("{}: native edit required ({})", f.path, f.dwg_edit_probe.unwrap_or("not-tested")));
+            } else if !f.routes.iter().any(|r| {
+                r.route == "dwg → dwg"
+                    && r.lossless()
+                    && r.dwg_reopen_version.as_deref() == Some(f.version.as_str())
+                    && exact(r.dwg_reopen_reader, r.dwg_reopen_admission)
+            }) {
+                failures.push(format!("{}: exact same-version native DWG round trip required", f.path));
+            }
+        }
+        if !found {
+            failures.push("no DWG inputs".to_owned());
+        }
+        failures
+    }
+
     /// What makes a strict corpus run fail, one line each: a file that didn't open, a round trip
     /// that didn't save or reopen, and records a writer left out ([`RouteReport::not_written`]).
     /// Other differences are reported, not failed on.
@@ -176,6 +228,9 @@ pub struct CorpusReport {
     pub cadcraft_version: String,
     pub abs_tol: f64,
     pub rel_tol: f64,
+    /// Original DWGs only; neither DXF conversions nor reopens enter this baseline.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dwg_admissions: BTreeMap<String, usize>,
     pub files: Vec<FileReport>,
 }
 
@@ -195,6 +250,15 @@ fn notes(d: &Drawing) -> Vec<String> {
         v.push(format!("{n} record(s) of the {section} section couldn't be placed and were skipped"));
     }
     v
+}
+
+fn dwg_route(d: &Drawing, bridged: bool) -> &'static str {
+    match (bridged, d.foreign.dwg_source.is_empty()) {
+        (false, true) => "native",
+        (false, false) => "native-source",
+        (true, true) => "compatibility",
+        (true, false) => "compatibility-merge",
+    }
 }
 
 /// Save `d` as `to`, reopen it and compare. `keep` is the file to keep the saved bytes in (and
@@ -231,8 +295,15 @@ pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: O
             Err(e) => r.reopen_notes.push(format!("couldn't keep the saved file at {}: {e}", path.display())),
         }
     }
-    let reopened = match guard(|| crate::read(&bytes, &name)) {
-        Ok(Ok(d2)) => d2,
+    let reopened = match guard(|| crate::read_detailed(&bytes, Path::new(&name), &Default::default())) {
+        Ok(Ok(crate::SourceRead { drawing: d2, bridge, dwg_admission })) => {
+            if to == Format::Dwg {
+                r.dwg_reopen_reader = Some(dwg_route(&d2, bridge.is_some()));
+                r.dwg_reopen_admission = dwg_admission;
+                r.dwg_reopen_version = craft_dwg::version(&bytes);
+            }
+            d2
+        }
         Ok(Err(e)) => {
             r.reopen_error = Some(e.to_string());
             r.seconds = start.elapsed().as_secs_f64();
@@ -283,9 +354,9 @@ pub fn check_bytes(bytes: &[u8], rel: &str, opts: &CorpusOptions) -> FileReport 
     }
     let start = Instant::now();
     let name = format!("source.{}", format.ext());
-    let opened = guard(|| crate::read_source(bytes, std::path::Path::new(&name)));
+    let opened = guard(|| crate::read_detailed(bytes, Path::new(&name), &Default::default()));
     f.open_seconds = start.elapsed().as_secs_f64();
-    let (d, dxf) = match opened {
+    let crate::SourceRead { drawing: d, bridge: dxf, dwg_admission } = match opened {
         Ok(Ok(x)) => x,
         Ok(Err(e)) => {
             f.open_error = Some(e.to_string());
@@ -298,12 +369,26 @@ pub fn check_bytes(bytes: &[u8], rel: &str, opts: &CorpusOptions) -> FileReport 
     };
     if format == Format::Dxf {
         f.version = d.header.str("ACADVER", "");
+    } else {
+        f.dwg_reader = Some(dwg_route(&d, dxf.is_some()));
+        f.dwg_admission = dwg_admission;
+        #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+        if opts.probe_native_edit && matches!(dwg_admission, Some("standalone-exact" | "source-exact")) {
+            f.dwg_edit_probe = Some(guard(|| crate::dwg::probe_edit(&d, bytes)).unwrap_or("probe-panic"));
+        }
     }
     f.open_notes = notes(&d);
     f.drawing_census = guard(|| census_of(&d)).ok();
     if opts.census {
-        let source = dxf.as_deref().unwrap_or(bytes);
-        match guard(|| census(source)) {
+        // The optional file census is an independent check against the compatibility
+        // decoder. A direct open has no bridge bytes; never parse DWG as DXF or
+        // substitute the in-memory census (which would hide import differences).
+        match guard(|| match (format, dxf.as_deref()) {
+            (Format::Dwg, None) => craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT).map(|(data, _)| census(&data)),
+            _ => Ok(census(dxf.as_deref().unwrap_or(bytes))),
+        })
+        .flatten()
+        {
             Ok(Some(c)) => {
                 if let Ok(read) = guard(|| compare_census(&c, &d, &opts.compare)) {
                     f.read = read;
@@ -429,6 +514,7 @@ pub fn run(root: &Path, files: &[PathBuf], opts: &CorpusOptions, progress: &mut 
         cadcraft_version: env!("CARGO_PKG_VERSION").to_string(),
         abs_tol: opts.compare.abs_tol,
         rel_tol: opts.compare.rel_tol,
+        dwg_admissions: BTreeMap::new(),
         files: Vec::new(),
     };
     for (i, path) in files.iter().enumerate() {
@@ -438,6 +524,10 @@ pub fn run(root: &Path, files: &[PathBuf], opts: &CorpusOptions, progress: &mut 
             Ok(f) => f,
             Err(e) => FileReport { path: rel, open_error: Some(e), ..FileReport::default() },
         };
+        if f.format == Some(Format::Dwg) {
+            let key = format!("{} / {}", f.dwg_reader.unwrap_or("failed"), f.dwg_admission.unwrap_or("open-error"));
+            *report.dwg_admissions.entry(key).or_default() += 1;
+        }
         report.files.push(f);
     }
     report
@@ -545,10 +635,19 @@ impl CorpusReport {
             s.push_str(&format!("- **Lost on save** (records a writer can't write): {}\n\n", per_type(&unwritten)));
         }
         s.push_str(
-            "Each file is opened, saved in its own format and in the other one, and the saved file is reopened and compared with \
+            "Each file is opened, saved in the requested formats, and the saved file is reopened and compared with \
              the drawing first opened. *Read* counts what the file holds that the drawing read from it doesn't (for a DWG: its \
              DXF rendition). Lost/added/changed count items (entities, records, values).\n\n",
         );
+        if !self.dwg_admissions.is_empty() {
+            s.push_str(
+                "## DWG admission (inputs only)\n\nExact reconstruction is not an edit test. Compatibility lists the first failed native gate.\n\n",
+            );
+            for (key, n) in &self.dwg_admissions {
+                s.push_str(&format!("- `{key}`: {n}\n"));
+            }
+            s.push('\n');
+        }
         s.push_str("## Summary\n\n");
         s.push_str("| File | Format | Size | Open | Read lost | Round trip | Save | Reopen | Not written | Lost | Added | Changed |\n");
         s.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|\n");
@@ -588,6 +687,15 @@ impl CorpusReport {
         s.push_str(&format!("\n### `{}`\n\n", f.path));
         let fmt = f.format.map_or("unknown format".to_string(), |x| format!("{} {}", x.label(), f.version).trim().to_string());
         s.push_str(&format!("- {fmt}, {}\n", size(f.bytes)));
+        if let Some(reader) = f.dwg_reader {
+            s.push_str(&format!("- DWG reader: {reader}\n"));
+        }
+        if let Some(reason) = f.dwg_admission {
+            s.push_str(&format!("- DWG admission: `{reason}`\n"));
+        }
+        if let Some(probe) = f.dwg_edit_probe {
+            s.push_str(&format!("- DWG edit probe: `{probe}`\n"));
+        }
         match &f.open_error {
             Some(e) => {
                 s.push_str(&format!("- Open: {}: {}\n", status(&f.open_error), cell(e)));
@@ -647,6 +755,12 @@ impl CorpusReport {
                         t.changed
                     ));
                 }
+            }
+            if let Some(reader) = r.dwg_reopen_reader {
+                s.push_str(&format!("- DWG reopen reader: `{reader}`\n"));
+            }
+            if let Some(reason) = r.dwg_reopen_admission {
+                s.push_str(&format!("- DWG reopen admission: `{reason}` ({})\n", r.dwg_reopen_version.as_deref().unwrap_or("?")));
             }
             if !r.not_written.is_empty() {
                 s.push_str(&format!("- **Lost on save**, not written (the writer can't write these types): {}\n", per_type(&r.not_written)));

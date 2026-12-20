@@ -2014,6 +2014,18 @@ menu	View	视图
 	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	当前文件可能不完整，将替换当前文件并保留原有的 {name}。
 	Backup copies are off, so the current file will be replaced.	备份已关闭，将替换当前文件。
 	Save Anyway	仍然保存
+	Saving as DWG {version} would omit: {objects}.	保存为 DWG {version} 将丢失：{objects}。
+	Save under a new name as DWG 2018. Proxy data and visual style names and types are checked before writing. Verify the result in the original application.	可另存为 DWG 2018 新文件。写入前将回读核对代理数据、视觉样式名称和类型。请在原软件中复核显示与编辑效果。
+	Some proxy data may not survive conversion. Keep the original and verify a separate copy in the original application.	部分代理数据可能无法保留。请保留原图，另存副本并在原软件中复核。
+	If you choose Save Anyway: {backup}	若选择“仍然保存”：{backup}
+	Save as DWG 2018...	另存为 DWG 2018...
+	Save as DXF...	另存为 DXF...
+	Native DWG records	DWG 原生记录
+	DXF cannot preserve native DWG records such as document properties, file dependencies or plug-in data. A visible preview does not guarantee editing in the original plug-in. Keep the original DWG.	DXF 无法保留文档属性、文件依赖或插件数据等 DWG 原生记录。即使预览可见，原插件也不一定能继续编辑。请保留原始 DWG 文件。
+	The active drawing changed. Start the save again.	当前图纸已变更，请重新保存。
+	Choose a new .dwg file name. The original was not changed.	请选择尚不存在的 .dwg 文件名。原图未改动。
+	The checked DWG copy was not saved. See the command history for details.	DWG 副本未保存，请在命令历史中查看原因。
+	DWG 2018 copy saved. Check its appearance and editing in the original application.	已另存为 DWG 2018 副本。请在原软件中复核显示与编辑效果。
 	Source	来源
 	(select)	（选择）
 	Objects	对象
@@ -3271,3 +3283,24 @@ menu	View	视图
 	SHX / system font:	SHX / 系统字体：
 	A different SHX file already uses {name}. Rename the selected file or choose another.	已有内容不同的同名 SHX 文件 {name}。请将所选文件重命名，或选择其他文件。
 	The font list changed. Please try again.	字体列表已更改，请重试。
+	DWG 2000 cannot retain these colours, fills, transparency or tables. Nothing was saved. Use SAVEAS with a newer version.	当前图中的部分颜色、填充、透明度或表格无法用 DWG 2000 保留。原文件未改动，请另存为较新版本。
+	Too many edits to verify safely in this DWG. Nothing was saved.	本次修改超出 DWG 安全校验范围，未保存。
+	Keep the original DWG version to save this drawing. Nothing was saved.	请使用原图的 DWG 版本保存，本次未保存。
+	Cannot preserve all data in the original DWG. Changes were not saved. You can export a separate DXF.	无法确认能完整保留原 DWG 的数据，本次修改未保存。可另外导出 DXF 副本。
+	These edits cannot be written safely to this DWG. Nothing was saved.	当前修改无法安全写入此 DWG，本次未保存。
+	The DWG did not pass verification. Nothing was saved.	DWG 回读校验未通过，本次未保存。
+	Cannot preserve native plug-in data with these edits. Nothing was saved.	当前修改无法与插件原始数据安全合并，本次未保存。
+	Keep the original DWG version to preserve plug-in data. Nothing was saved.	为保留插件数据，请使用原图的 DWG 版本。本次未保存。
+	An edited entity is linked to plug-in data. Nothing was saved.	修改的图元与插件数据有关联，本次未保存。
+	DWG verification found a change in plug-in data or edits. Nothing was saved.	回读 DWG 时发现插件记录或编辑结果不一致，本次未保存。
+	Cannot verify plug-in data. Saving this DWG could leave only the preview. Nothing was saved.	无法确认插件对象的数据完整，保存后可能只剩预览图形。本次未保存。
+	Cannot save DWG: document or plug-in records could not be read completely.	未能完整读取文档或插件记录，已停止保存 DWG。
+	Cannot preserve plug-in class information in this DWG. Nothing was saved.	无法在此 DWG 中保留插件的类信息，本次未保存。
+	Use DWG 2004 or later to keep document properties and file dependencies. Nothing was saved.	要保留文档属性和文件依赖，请选择 DWG 2004 或更高版本。本次未保存。
+	Document properties or file dependencies changed during DWG verification. Nothing was saved.	回读校验发现文档属性或文件依赖发生变化，本次未保存。
+	Invalid DWG document records. Nothing was saved.	DWG 文档记录无效，本次未保存。
+	Some graphics may require a third-party plug-in	部分图形可能需要第三方插件才能显示
+	{missing} of {total} entities cannot be displayed ({percent}%).	全图共 {total} 个图元，其中 {missing} 个无法显示，占 {percent}%。
+	Plug-in entities: {count}. CADCraft can draw previews for {shown} of them.	检测到 {count} 个插件图元，其中 {shown} 个可通过代理图形显示。
+	For the complete drawing, open it with the original plug-in or ask the author to export standard CAD entities.	如需查看完整图纸，请使用原插件打开，或请制图方导出为普通 CAD 图元。
+	Counts include model space, layouts and each referenced block definition once.	按模型空间和布局中的图元统计，引用的块定义内图元只计一次。

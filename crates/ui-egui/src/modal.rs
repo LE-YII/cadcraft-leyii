@@ -22,6 +22,7 @@ pub(crate) enum FilePrompt {
     Close,
     #[cfg(windows)]
     ReadOnly,
+    MissingGraphics,
     MissingFonts,
 }
 
@@ -44,6 +45,9 @@ impl FilePrompt {
         if app.opening.asking() {
             return Some(Self::ReadOnly);
         }
+        if app.opening.proxies.pending() {
+            return Some(Self::MissingGraphics);
+        }
         app.opening.fonts.pending().then_some(Self::MissingFonts)
     }
 
@@ -55,6 +59,7 @@ impl FilePrompt {
             Self::Close => crate::closing::prompt(app, ctx),
             #[cfg(windows)]
             Self::ReadOnly => crate::opening::prompt(app, ctx),
+            Self::MissingGraphics => crate::opening::proxies::show(app, ctx),
             Self::MissingFonts => crate::opening::fonts::show(app, ctx),
         }
     }

@@ -5459,7 +5459,7 @@ fn proxies_keep_their_class_when_classes_are_rewritten() {
 /// it writes in its own order (its default classes first), so the DXF's numbers named other
 /// classes there: a 2018 drawing's piping proxies came out as LARGE_RADIAL_DIMENSION and
 /// SECTIONOBJECT, and the ODA File Converter refused the file ("AcDbProxyObject can't be cast to
-/// AcDbBlockTableRecord"). A DWG before 2013 leaves them out (acadrust writes no class for them).
+/// AcDbBlockTableRecord"). A downgrade to pre-2013 still leaves them out.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn proxies_keep_their_class_in_dwg() {
@@ -5480,7 +5480,7 @@ fn proxies_keep_their_class_in_dwg() {
             })
             .collect();
         objects.sort();
-        // Before 2013 acadrust writes no class for a proxy, so the DWG leaves the proxies out.
+        // This fixture is a downgrade, not a same-version legacy save.
         let legacy = version < Version::R2013;
         let expected = if legacy { vec![] } else { vec![Some("VISUALSTYLE".to_string()), Some("WIDGETX".to_string())] };
         assert_eq!(objects, expected, "{version:?}: proxy objects");

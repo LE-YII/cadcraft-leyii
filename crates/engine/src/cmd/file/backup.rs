@@ -102,6 +102,16 @@ fn dwg_complete(head: &[u8], len: u64) -> Option<bool> {
                 let size = u64::from(u32::from_le_bytes(r.get(5..9)?.try_into().ok()?));
                 end = end.max(seek + size);
             }
+            // AC1015 has a separate preview address outside the numbered
+            // locators. Our writer puts it last. Even an empty preview needs
+            // both 16-byte sentinels, a 4-byte length and a 1-byte count.
+            // This is a lower bound, not validation of an embedded image.
+            if version == b"AC1015" {
+                let preview = u32::from_le_bytes(head.get(0x0D..0x11)?.try_into().ok()?);
+                if preview != 0 {
+                    end = end.max(u64::from(preview) + 16 + 4 + 1 + 16);
+                }
+            }
             Some(len >= end)
         }
         _ => None,

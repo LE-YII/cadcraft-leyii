@@ -254,7 +254,7 @@ fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui
 /// Up and Down in the current layer list move the focus from layer name to layer name, scrolling
 /// it into view, instead of down a column of row buttons (#3400). From the combo, Down goes to the
 /// current layer. `rows` holds each row's name and whether anything in the row has the focus.
-fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)], combo_focused: bool, current: Option<usize>) {
+fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)], combo_focused: bool, current: Option<usize>) -> Option<usize> {
     let step = ui.input(|i| {
         let plain = |k| i.key_pressed(k) && !i.modifiers.any();
         if plain(egui::Key::ArrowDown) {
@@ -266,12 +266,12 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
         }
     });
     if step == 0 || rows.is_empty() {
-        return;
+        return None;
     }
     let target = match rows.iter().position(|(_, focused)| *focused) {
         Some(i) => i.saturating_add_signed(step).min(rows.len() - 1),
         None if combo_focused && step > 0 => current.unwrap_or(0),
-        None => return,
+        None => return None,
     };
     let label = &rows[target].0;
     ui.memory_mut(|m| {
@@ -280,6 +280,31 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
         m.request_focus(label.id);
     });
     label.scroll_to_me(None);
+    Some(target)
+}
+
+/// Only the open list owns these keystrokes. A physical press can also produce a Text event;
+/// consume both, but advance only once. Keep the preview out of the document and undo history.
+fn layer_initial(ui: &egui::Ui, layers: &[LayerRow], preview: &mut Option<usize>) -> bool {
+    let mut matched = false;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            let initial = match event {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() || modifiers.shift_only() => key.name(),
+                egui::Event::Text(text) if matches!(text.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z']) => return false,
+                _ => return true,
+            };
+            let [letter @ b'A'..=b'Z'] = initial.as_bytes() else { return true };
+            let starts = |i: usize| layers[i].0.as_bytes().first().is_some_and(|b| b.eq_ignore_ascii_case(letter));
+            let start = preview.filter(|&i| starts(i)).map_or(0, |i| i + 1);
+            if let Some(i) = (start..layers.len()).chain(0..start).find(|&i| starts(i)) {
+                *preview = Some(i);
+                matched = true;
+            }
+            false
+        });
+    });
+    matched
 }
 
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
@@ -287,10 +312,13 @@ const LAYER_MENU_HEIGHT: f32 = 300.0;
 
 enum LayerEdit {
     Select(String),
+    Current(String),
     Set(Value),
 }
 
-fn sorted_layers(d: &cadcraft_doc::Drawing) -> Vec<(String, bool, bool, bool, Color)> {
+type LayerRow = (String, bool, bool, bool, Color);
+
+fn sorted_layers(d: &cadcraft_doc::Drawing) -> Vec<LayerRow> {
     let mut layers: Vec<_> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_cached_key(|l| crate::layers::natural_lower(&l.0));
     layers
@@ -336,18 +364,34 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
     let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(4, 2)).corner_radius(2);
     let width = rect.width().max(152.).min(ui.ctx().content_rect().width());
     let popup = egui::Popup::from_toggle_button_response(&resp).frame(frame).width(width);
-    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    let preview_id = resp.id.with("layer-preview");
+    let mut pending = ui.data_mut(|data| data.remove_temp::<String>(preview_id));
+    let was_open = popup.is_open();
+    let shown = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        // A palette may paint after the canvas. Take focus on opening, before the command
+        // line gets a chance to read the first letter in the next frame.
+        if !was_open {
+            resp.request_focus();
+            pending = None;
+        }
         // Popup::width only seeds the first layout. Keep the outer edges aligned even for short names.
         ui.set_width((width - frame.total_margin().sum().x).max(0.));
         ui.spacing_mut().item_spacing = vec2(0., 0.);
         ui.spacing_mut().button_padding = vec2(4., 0.);
         ui.spacing_mut().interact_size.y = 18.;
         let layers = sorted_layers(d);
+        let mut preview = pending.as_ref().and_then(|name| layers.iter().position(|l| &l.0 == name));
+        let jump = layer_initial(ui, &layers, &mut preview);
+        if let Some(i) = preview
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            edit = Some(LayerEdit::Current(layers[i].0.clone()));
+        }
         // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
         let scroll = egui::ScrollArea::vertical().id_salt("layers_current_menu").auto_shrink([false, true]).max_height(LAYER_MENU_HEIGHT);
         scroll.show(ui, |ui| {
             let mut rows = Vec::with_capacity(layers.len());
-            for (name, on, frozen, locked, color) in &layers {
+            for (i, (name, on, frozen, locked, color)) in layers.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
                     if on_off.clicked() {
@@ -368,8 +412,13 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
                         open_color = Some(name.clone());
                     }
                     sw.on_hover_text(crate::tl!("Color"));
-                    let button = egui::Button::selectable(name.eq_ignore_ascii_case(cur), (name.as_str(), egui::Atom::grow()));
+                    let selected = preview.map_or_else(|| name.eq_ignore_ascii_case(cur), |index| index == i);
+                    let button = egui::Button::selectable(selected, (name.as_str(), egui::Atom::grow()));
                     let label = ui.add(button.truncate().corner_radius(1).min_size(vec2(ui.available_width(), 18.)));
+                    if jump && selected {
+                        label.request_focus();
+                        label.scroll_to_me(Some(egui::Align::Center));
+                    }
                     if label.clicked() {
                         edit = Some(LayerEdit::Select(name.clone()));
                     }
@@ -377,13 +426,26 @@ fn layer_combo(ui: &mut egui::Ui, d: &cadcraft_doc::Drawing, cur: &str, w: f32) 
                     rows.push((label, focused));
                 });
             }
-            arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(cur)));
+            let moved = arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(cur)));
+            pending = preview.map(|i| layers[moved.unwrap_or(i)].0.clone());
         });
     });
+    let popup_id = egui::Popup::default_response_id(&resp);
+    if let Some(name) = pending
+        && edit.is_none()
+        && open_color.is_none()
+        && !crate::framework::escape_pressed(ui.ctx())
+    {
+        if was_open && (resp.clicked() || shown.as_ref().is_some_and(|p| p.response.clicked_elsewhere())) {
+            edit = Some(LayerEdit::Current(name));
+        } else if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+            ui.data_mut(|data| data.insert_temp(preview_id, name));
+        }
+    }
     // The drop-down and its color editor share one popup slot. Transfer the
     // active layer by name so that the editor outlives the closing list.
-    if matches!(edit, Some(LayerEdit::Select(_))) {
-        egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if matches!(edit, Some(LayerEdit::Select(_) | LayerEdit::Current(_))) {
+        egui::Popup::close_id(ui.ctx(), popup_id);
     }
     if let Some(name) = open_color {
         ui.data_mut(|data| data.insert_temp(color_id, name));
@@ -506,7 +568,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     match edit {
-        Some(LayerEdit::Select(n)) => set_current = Some(n),
+        Some(LayerEdit::Select(n) | LayerEdit::Current(n)) => set_current = Some(n),
         Some(LayerEdit::Set(params)) => {
             let _ = app.run("layer.set", params);
         }

@@ -50,12 +50,21 @@
 | 文件命令与文档切换 | `engine/src/cmd/file.rs` 负责注册、公共入口、浏览器文件交付和文档生命周期；脚本在 `file/script.rs` |
 | OPEN、后台读取与 RECOVER 来源状态 | `engine/src/cmd/file/open.rs` 的 `DrawingSource`；恢复入口 `engine/src/cmd/audit.rs` |
 | QSAVE、SAVEAS、document.bytes | `engine/src/cmd/file/save.rs`；保存图纸时由 `plotstyle_folder::save_snapshot` 暂存引用表，交付成功才提交；备份策略 `file/backup.rs`，版本及格式丢失提示 `file/loss.rs` |
+| 原版本 DWG 快速保存 | `engine/src/disk_stamp.rs` 记录实际版本；`engine/src/cmd/file/loss.rs`、`save.rs` 共用版本选择，`dwg2000.rs` 拦截不兼容内容；[子进程回归](../apps/cadcraft-cli/tests/legacy_dwg_save.rs) |
+| 旧版 DWG 丢失警告与受检副本 | `ui-egui/src/save_loss.rs` 提供 DWG 2018 新文件入口；`engine/src/cmd/file/checked_copy.rs` 核对代理与视觉样式并排他创建；真实样图验收见 [分支待办](leyii-backlog.md) |
 | IMPORT、PDFIMPORT、EXPORT | `engine/src/cmd/exchange.rs` 注册，`exchange/{import,export}.rs` 负责命令；与 OPEN 共用 `file/pdf.rs`，与保存共用 `file/save.rs` 的 `encode_output` |
 | 布局、图纸空间视口 | `engine/src/cmd/layout.rs` 注册；`layout/{tabs,prompts,saveas}.rs` 管理布局，`params.rs` 共用名称解析及默认布局；`viewport_ops.rs` 负责视口构造、命中测试与批量修改，`viewports.rs` 处理 MVIEW 选项和裁剪，`vplayer.rs` 处理图层提示 |
 | PAGESETUP、PLOT、EXPORTPDF | `engine/src/cmd/layout/{pagesetup,plot,plot_prompts}.rs`；设备和样式见 `engine/src/cmd/plotters.rs`、`layout/plotstyle.rs` |
 | PREVIEW、PUBLISH、PDFBOOK | `engine/src/cmd/exchange/preview.rs` 生成预览；`exchange/publish.rs` 按布局或图框分组；PUBLISH 在调用第一个 PLOT 前检查整批输出文件名冲突 |
 | Windows 图纸占用、只读打开、另存 | `engine/src/drawlock/windows.rs`、`engine/src/cmd/file/{open,save}.rs`、`ui-egui/src/opening.rs`、`ui-egui/src/menus.rs` |
-| DWG | 根 `Cargo.toml` 固定外部 `craft-dwg`，桥接见 `io/src/lib.rs`；原生可用 |
+| 插件图形缺失提示 | `ui-egui/src/opening/proxies.rs` 统计可绘制性、按图纸排队；`modal.rs` 负责与其他文件提示互斥 |
+| DWG 原生增量保存 | [计算变更](../crates/io/src/dwg_delta.rs)、[隔离合并与回读](../vendor/craft-dwg/src/merge.rs)、[引用保护](../vendor/craft-dwg/src/merge/links.rs)；`engine/src/autosave.rs` 选择恢复格式 |
+| DWG 插件对象保留 | [未知实体核对](../vendor/craft-dwg/src/records/opaque.rs)、[原生类表字段](../vendor/craft-dwg/src/records/classes.rs)、[六版对象对照](../crates/io/src/dxf_write/dwg_stages/plugin.rs)、[独立验收边界](leyii-backlog.md#dwg-p2) |
+| DWG 文档属性与文件依赖 | [原生记录与回读校验](../vendor/craft-dwg/src/records.rs)、`worker.rs` 协议 v15；`doc/src/foreign.rs` 按图纸保留，`io/src/desktop_read.rs` 处理缓存；[子进程测试](../apps/cadcraft-cli/tests/dwg_records.rs) |
+| DWG 非模板数据库 | [原生数据库准入、局部修改与回读](../vendor/craft-dwg/src/direct/database.rs)、[句柄、字典、属性和阵列测试](../crates/io/src/dwg/direct/tests/database.rs)；区别于按模板创建和未知插件对象 MERGE |
+| DWG 工程图验收 | [准入原因码](../vendor/craft-dwg/src/fallback.rs)、[往返报告](../crates/io/src/roundtrip/corpus.rs)、[命令行门禁](../apps/cadcraft-cli/src/roundtrip.rs) `roundtrip --same-format --require-native-dwg`；内存编辑试验见 `io/src/dwg.rs::probe_edit` |
+| DWG 工程图对象 | [填充](../vendor/craft-dwg/src/direct/hatch.rs)、[尺寸与标注样式](../vendor/craft-dwg/src/direct/dimension.rs)、[关联与显示块](../vendor/craft-dwg/src/direct/links.rs)、[曲线与三维网格](../vendor/craft-dwg/src/direct/curves.rs)、[图纸空间与视口](../vendor/craft-dwg/src/direct/sheets.rs)、[单位与多布局源图](../vendor/craft-dwg/src/direct/settings.rs)；编辑模型投影在 `io/src/dwg/direct.rs` 及同名子模块，范围见[当前支持清单](leyii-backlog.md#dwg-direct) |
+| DWG | [格式分流](../crates/io/src/dwg.rs)、[保留原图的读取与同版修订](../vendor/craft-dwg/src/direct/source.rs)；[原生模型映射](../crates/io/src/dwg/direct.rs)、[独立编解码](../vendor/craft-dwg/src/direct.rs)、[原生普通文字](../vendor/craft-dwg/src/direct/text.rs)、[文字样式与字体引用](../vendor/craft-dwg/src/direct/styles.rs)、[线型和显示属性](../vendor/craft-dwg/src/direct/lines.rs)、[块与嵌套参照](../vendor/craft-dwg/src/direct/blocks.rs)、[单行块属性](../vendor/craft-dwg/src/direct/attributes.rs)、[读写与 DXF 隔离测试](../crates/io/src/dwg/direct/tests.rs)；旧版预检和类表筛选 `io/src/dxf_write.rs`、`io/src/dxf_raw.rs`；[本地 craft-dwg 补丁](../vendor/craft-dwg/CADCRAFT.md) 在工作进程校验候选文件 |
 | PDF/SVG/PNG、打印样式/设备 | `io/src/{pdf,svg,plotter}.rs`、`render/src/raster.rs` |
 | 三端共享文件适配器 | `apps/cadcraft-host/src/lib.rs` + `engine/src/cmd/file/services.rs`；各格式接口和可选回退在 `file/hooks.rs` |
 | 原生启动、文件/窗口服务 | `apps/cadcraft/src/main.rs`、`launch_args.rs`、`apps/cadcraft/build.rs` |

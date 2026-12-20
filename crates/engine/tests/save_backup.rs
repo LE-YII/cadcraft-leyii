@@ -229,16 +229,23 @@ fn a_dwg_cut_off_anywhere_keeps_the_good_backup() {
         s.execute("qsave", &json!({})).unwrap();
         assert_eq!(circles(&backup_path(&path)), 1, "{version}: the first save is backed up");
         let whole = std::fs::read(&path).unwrap();
+        // QSAVE must actually test AC1015, not an automatic upgrade to 2004.
+        assert!(whole.starts_with(if version == 2000 { b"AC1015" } else { b"AC1032" }));
         let head = &whole[..whole.len().min(4096)];
         assert!(looks_complete(head, &whole[whole.len().saturating_sub(256)..], whole.len() as u64), "{version}: whole");
         for keep in [whole.len() / 2, whole.len() * 9 / 10, whole.len() - 1] {
             assert!(!looks_complete(head, &[], keep as u64), "{version}: cut to {keep} of {}", whole.len());
         }
-        // Another program leaves it cut off at 90%: the next save keeps the good backup.
-        std::fs::write(&path, &whole[..whole.len() * 9 / 10]).unwrap();
-        add_circle(&mut s, 10.0);
-        s.execute("qsave", &json!({ "overwrite": true })).unwrap();
-        assert_eq!(circles(&backup_path(&path)), 1, "{version}: the cut-off file didn't replace it");
+        // In the 2000 file the final byte belongs to the unnumbered preview,
+        // after every section the locator table lists. Protect the good backup
+        // even if just that byte is missing.
+        let good = std::fs::read(backup_path(&path)).unwrap();
+        for keep in [whole.len() * 9 / 10, whole.len() - 1] {
+            std::fs::write(&path, &whole[..keep]).unwrap();
+            add_circle(&mut s, 10.0);
+            s.execute("qsave", &json!({ "overwrite": true })).unwrap();
+            assert!(std::fs::read(backup_path(&path)).unwrap() == good, "{version}: cut to {keep} replaced a good backup");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

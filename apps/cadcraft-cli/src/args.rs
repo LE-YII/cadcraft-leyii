@@ -346,6 +346,9 @@ pub(crate) struct RoundtripArgs {
     /// Save only in each file's own format
     #[arg(long)]
     pub(crate) same_format: bool,
+    /// Require exact native DWG open, same-version round trip and in-memory LTSCALE edit verification
+    #[arg(long)]
+    pub(crate) require_native_dwg: bool,
     /// Don't count what each file holds (faster; no "read lost" column)
     #[arg(long)]
     pub(crate) no_census: bool,

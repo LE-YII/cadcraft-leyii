@@ -41,18 +41,26 @@ fn proxies_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<Str
     }
 }
 
-/// The version a drawing is saved in at `path` when none is asked for: its `$ACADVER` (2018 by
-/// default), and for DWG at least 2004 (the io layer's rule: R2000 DWG has no true colours).
+/// Version for QSAVE and its interactive preflight. Only the drawing's own
+/// DWG inherits its on-disk version. A DXF with the same header is not a DWG.
 pub fn drawing_version(s: &Session, path: &str) -> Version {
-    let v = s.try_state().and_then(|st| acadver(st.drawing())).unwrap_or_default();
-    if is_dxf_file(path) { v } else { v.max(Version::R2004) }
+    let Some(st) = s.try_state() else { return Version::default() };
+    if let Some(version) = st.disk.and_then(|stamp| stamp.dwg_version)
+        && Format::from_path(path) == Some(Format::Dwg)
+        && let Some(own) = st.path.as_deref()
+        && Format::from_path(own) == Some(Format::Dwg)
+        && super::save::same_drawing_path(own, path)
+    {
+        return version;
+    }
+    own_version(st.drawing(), path)
 }
 
-/// The version `d` is saved in at `path` when none is asked for, as [`drawing_version`] says for
-/// the active drawing.
+/// Default for conversions and exports. R2000 DXF can carry true colours
+/// that R2000 DWG cannot, so DWG conversion still defaults to at least 2004.
 pub(crate) fn own_version(d: &Drawing, path: &str) -> Version {
     let v = acadver(d).unwrap_or_default();
-    if is_dxf_file(path) { v } else { v.max(Version::R2004) }
+    if is_dxf_file(path) || !d.foreign.dwg_source.is_empty() { v } else { v.max(Version::R2004) }
 }
 
 /// The version `d`'s `$ACADVER` names.
@@ -81,10 +89,17 @@ const DWG_WRITES: [&str; 1] = ["OLE2FRAME"];
 /// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
 /// another program's proxy entity whose class the file names: the DWG writes it with that class.
-/// Before 2013, or when its group 91 names no class of the file, the DWG leaves the proxy out and
-/// it is counted.
+/// For legacy proxies the I/O hook counts omissions from the actual saved view.
+/// A host without it must not assume a legacy writer keeps any proxies.
 pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut out: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    // The native encoder never emits the bridge's partial view. It returns
+    // a verified candidate or an error, not a DWG with these omissions.
+    if d.foreign.dwg_source.starts_with(version.code().as_bytes()) {
+        return out;
+    }
+    let compatibility = hooks::dwg_compat_lost();
+    let legacy_view = version < Version::R2013 && compatibility.is_some();
     let stored = if version >= Version::R2013 { d.foreign.data_store_entities() } else { Default::default() };
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for e in stores.flat_map(|s| s.iter()) {
@@ -101,22 +116,23 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
             if DWG_WRITES.contains(&u.dxf_type.as_str()) {
                 continue;
             }
-            if version >= Version::R2013 && u.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY") && d.foreign.proxy_class(&u.tags).is_some() {
+            if u.dxf_type.trim().eq_ignore_ascii_case("ACAD_PROXY_ENTITY")
+                && (legacy_view || (version >= Version::R2013 && d.foreign.proxy_class(&u.tags).is_some()))
+            {
                 continue;
             }
             let n = out.entry(u.dxf_type.clone()).or_insert(0);
             *n = n.saturating_add(1);
         }
     }
-    // Another program's proxy objects (in the OBJECTS section) follow the same rule as its proxy
-    // entities: the DWG writer leaves them out before 2013, or when their class can't be named.
-    for o in d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("ACAD_PROXY_OBJECT")) {
-        if version < Version::R2013 || d.foreign.proxy_class(&o.tags).is_none() {
+    // Older hosts still get a conservative warning, never a second count.
+    for o in d.foreign.objects.iter().filter(|o| o.kind.trim().eq_ignore_ascii_case("ACAD_PROXY_OBJECT")) {
+        if !legacy_view && (version < Version::R2013 || d.foreign.proxy_class(&o.tags).is_none()) {
             let n = out.entry("ACAD_PROXY_OBJECT".to_string()).or_insert(0);
             *n = n.saturating_add(1);
         }
     }
-    if let Some(compatibility) = hooks::dwg_compat_lost() {
+    if let Some(compatibility) = compatibility {
         for (kind, count) in compatibility(d, version) {
             let total = out.entry(kind).or_default();
             *total = total.saturating_add(count);
@@ -148,7 +164,7 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
@@ -157,12 +173,18 @@ fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<St
     s.try_state().map(|st| dxf_lost(st.drawing(), version)).unwrap_or_default()
 }
 
-/// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
+/// One per drawing, not a count of the opaque records or entities in the snapshot.
+pub const DWG_NATIVE_RECORDS: &str = "DWG_NATIVE_RECORDS";
+
+/// What a DXF of `version` leaves out of `d`: native DWG records, solid modeler entities whose ACIS geometry that
 /// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
 /// and before 2007 proxies whose strings it can't hold, with the objects that go with them
 /// (#3229). The two never name the same record: a solid lost before 2013 is lost in 2007 too.
-fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
+pub fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
+    if !d.foreign.dwg_records.is_empty() || !d.foreign.dwg_source.is_empty() {
+        lost.insert(DWG_NATIVE_RECORDS.into(), 1);
+    }
     for (kind, n) in proxies_lost(d, version) {
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
@@ -212,9 +234,17 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
     let list = |solids: bool| -> Vec<String> {
-        lost.iter().filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids).map(|(t, n)| format!("{n} {t}")).collect()
+        lost.iter()
+            .filter(|(t, _)| t.as_str() != DWG_NATIVE_RECORDS && MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
+            .map(|(t, n)| format!("{n} {t}"))
+            .collect()
     };
     let mut parts = Vec::new();
+    if lost.contains_key(DWG_NATIVE_RECORDS) {
+        parts.push(
+            "DXF does not preserve native DWG records (document properties, file dependencies or plug-in data). Keep the original DWG.".to_string(),
+        );
+    }
     let solids = list(true);
     if !solids.is_empty() {
         let why = if version >= Version::R2013 {
@@ -249,16 +279,15 @@ fn report_not_saved(s: &mut Session, r: &mut Value, lost: &std::collections::BTr
     }
 }
 
-/// A file save and `document.bytes` describe the same omissions. DWG counts are
-/// captured before saving; DXF inspects the host drawing even in the Block Editor.
+/// A file save and `document.bytes` describe the same omissions, captured before
+/// changing the host drawing's file identity or version.
 pub(super) fn report_saved(s: &mut Session, r: &mut Value, path: &str, version: Version, lost: &std::collections::BTreeMap<String, usize>) {
     if drops_unknown(path) {
         report_not_saved(s, r, lost);
         let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
         report_dwg_notes(s, r, notes);
     } else if is_dxf_file(path) {
-        let lost = host_dxf_lost(s, version);
-        report_lost(s, r, "drawing.dxf", version, &lost);
+        report_lost(s, r, "drawing.dxf", version, lost);
     }
 }
 

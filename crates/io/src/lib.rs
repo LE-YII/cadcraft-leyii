@@ -2,6 +2,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod dwg;
+mod dwg_delta;
+use dwg::read_bridge;
 /// What a DXF file holds that CADCraft doesn't model, kept and written back (#528).
 mod dxf_raw;
 
@@ -36,7 +39,7 @@ mod svg_read;
 /// Multilines and their styles (MLINE, MLINESTYLE).
 mod dxf_mline;
 
-use cadcraft_doc::read_control::{ReadControl, ReadStage};
+use cadcraft_doc::read_control::ReadControl;
 use cadcraft_doc::{Drawing, Space};
 use cadcraft_geom::Bounds2;
 use std::path::{Path, PathBuf};
@@ -114,8 +117,7 @@ pub fn read_controlled(bytes: &[u8], name: impl AsRef<Path>, control: &ReadContr
     read_source_with(bytes, name.as_ref(), control).map(|(d, _)| d)
 }
 
-/// [`read`], also returning the DXF rendition a DWG was read through (`None` for other files),
-/// which the round-trip harness counts.
+/// Also return compatibility DXF bytes when used. Native opens have no DXF rendition.
 pub(crate) fn read_source(bytes: &[u8], name: &Path) -> Result<(Drawing, Option<Vec<u8>>)> {
     read_source_with(bytes, name, &ReadControl::default())
 }
@@ -128,21 +130,22 @@ thread_local! {
 
 /// [`read_source`] with a [`ReadControl`] ([`read_controlled`]).
 fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<(Drawing, Option<Vec<u8>>)> {
+    read_detailed(bytes, name, control).map(|r| (r.drawing, r.bridge))
+}
+
+/// Ephemeral evidence from the actual open, not part of the drawing or its notes.
+struct SourceRead {
+    drawing: Drawing,
+    bridge: Option<Vec<u8>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dwg_admission: Option<&'static str>,
+}
+
+fn read_detailed(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<SourceRead> {
     let stop = || if control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) };
     stop()?;
     if craft_dwg::is_dwg(bytes) {
-        control.stage(ReadStage::ConvertingDwg);
-        let decoded = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT);
-        #[cfg(test)]
-        if CANCEL_IN_DECODE.with(std::cell::Cell::get) {
-            control.cancel();
-        }
-        // A cancel that came while the DWG was converted wins over the conversion's own failure.
-        stop()?;
-        let (dxf, notes) = decoded.map_err(dwg_error)?;
-        let mut d = read_bridge(&dxf, control)?;
-        d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
-        return Ok((d, Some(dxf)));
+        return dwg::read(bytes, control);
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),
@@ -154,15 +157,12 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
         (_, e) => Err(IoError::Unsupported(e.to_string())),
     }?;
     stop()?;
-    Ok((d, None))
-}
-
-fn read_bridge(dxf: &[u8], control: &ReadControl) -> Result<Drawing> {
-    let d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
-        IoError::Cancelled => IoError::Cancelled,
-        e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
-    })?;
-    if control.cancelled() { Err(IoError::Cancelled) } else { Ok(d) }
+    Ok(SourceRead {
+        drawing: d,
+        bridge: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        dwg_admission: None,
+    })
 }
 
 /// Write a drawing in the format chosen by the name's extension. Images (PNG, SVG, PDF) show
@@ -189,10 +189,7 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
                 (false, false) => craft_dxf::write_ascii_in(&tags, &code_page),
             })
         }
-        // The DWG bridge reads our R2000 DXF and writes the DWG at the version asked for. Without
-        // one, at least 2004: R2000 DWG has no true colours, transparency, table styles or
-        // gradients, so a drawing from an R2000 DXF doesn't lose them by default.
-        Some(Format::Dwg) if !opts.binary => write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg),
+        Some(Format::Dwg) if !opts.binary => dwg::write(d, opts.version).map(|(dwg, _)| dwg),
         _ if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{}`", ext(name)))),
         _ => write_framed(d, name, None),
     }
@@ -204,23 +201,9 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
 pub fn write_noted(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let name = name.as_ref();
     if matches!(Format::from_path(name), Some(Format::Dwg)) && !opts.binary {
-        return write_dwg(d, opts.version.unwrap_or_else(|| save_version(d).max(Version::R2004)));
+        return dwg::write(d, opts.version);
     }
     write_with(d, name, opts).map(|b| (b, craft_dwg::Unwritten::new()))
-}
-
-/// The DWG bridge reads our R2000 DXF and writes the DWG at `version`, in the DWG worker when
-/// there is one. The objects CADCraft keeps without modelling them are still in the groups of the
-/// file they came from (`Foreign::version`, not `$ACADVER`, which SAVEAS changes), and the bridge
-/// reads them as that version.
-fn write_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
-    let (bridge, omitted) = dxf_write::dwg_bridge(d, version);
-    let (bytes, mut unwritten) = craft_dwg::encode_kept_noted(bridge.as_bytes(), version.code(), d.foreign.version.as_deref()).map_err(dwg_error)?;
-    for (kind, omitted) in omitted {
-        let count = unwritten.entry(kind).or_default();
-        *count = count.saturating_add(omitted);
-    }
-    Ok((bytes, unwritten))
 }
 
 /// Like [`write`], but image formats (PNG, SVG, PDF) show `window` (a model-space rectangle in

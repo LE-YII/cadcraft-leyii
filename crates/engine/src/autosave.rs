@@ -1,7 +1,8 @@
 //! Autosave (SAVETIME, SAVEFILEPATH) and the files Drawing Recovery offers after a crash.
 //!
 //! Every SAVETIME minutes after a change, each drawing with unsaved changes made since its last
-//! autosave is written as DXF to `<SAVEFILEPATH>/<drawing>_<instance>_<uid>.sv$`. The file goes
+//! autosave is written to `<SAVEFILEPATH>/<drawing>_<instance>_<uid>.sv$` (DXF, or
+//! DWG for native records that cannot travel through DXF). The file goes
 //! away when the drawing is saved or closed and when the app exits normally, so a file left behind
 //! means the app (or the machine) went down; the next start offers it for recovery. A running app
 //! holds an operating-system lock on its lock file (`<instance>.lock`) and keeps the file fresh, so
@@ -435,7 +436,24 @@ mod native {
     }
 
     fn write_file(write: WriteHook, doc: &Drawing, path: &str) -> std::result::Result<(), String> {
-        let bytes = write(doc, "autosave.dxf")?;
+        // Recovery reads by magic. A DXF here would silently sever the native
+        // plug-in records; never replace a good recovery file with a lossy fallback.
+        // SAVEAS to a DXF can change ACADVER without replacing the native merge
+        // base. Restore that base's version only on the recovery snapshot.
+        let source = &doc.foreign.dwg_source;
+        let bytes = if !source.is_empty() {
+            let version =
+                craft_dxf::Version::ALL.iter().find(|v| source.starts_with(v.code().as_bytes())).ok_or("DWG: unknown native recovery version")?;
+            let mut snapshot = std::borrow::Cow::Borrowed(doc);
+            if doc.header.str("ACADVER", "") != version.code() {
+                snapshot.to_mut().header.set_str("ACADVER", version.code());
+            }
+            write(&snapshot, "autosave.dwg")?
+        } else if !doc.foreign.dwg_records.is_empty() {
+            write(doc, "autosave.dwg")?
+        } else {
+            write(doc, "autosave.dxf")?
+        };
         if let Some(dir) = Path::new(path).parent() {
             create_folder(dir).map_err(|e| e.to_string())?;
         }

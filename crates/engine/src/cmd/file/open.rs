@@ -68,6 +68,11 @@ impl DrawingSource {
 }
 
 impl ReadFile {
+    /// Read-only access for host diagnostics on the open worker, before installation.
+    pub fn drawing(&self) -> &Drawing {
+        &self.drawing
+    }
+
     /// Let the open worker check style fonts after the drawing directory was registered.
     pub fn text_styles(&self) -> impl Iterator<Item = &cadcraft_doc::TextStyle> {
         self.drawing.text_styles.iter()

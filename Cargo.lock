@@ -801,6 +801,7 @@ dependencies = [
 name = "cadcraft-cli"
 version = "0.22.1"
 dependencies = [
+ "acadrust",
  "cadcraft-engine",
  "cadcraft-host",
  "cadcraft-io",
@@ -1560,11 +1561,12 @@ dependencies = [
 [[package]]
 name = "craft-dwg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
 dependencies = [
  "acadrust",
  "craft-dxf",
  "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

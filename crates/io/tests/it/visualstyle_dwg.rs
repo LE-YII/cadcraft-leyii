@@ -29,7 +29,7 @@ fn source(version: &str) -> String {
 }
 
 #[test]
-fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
+fn legacy_visualstyles_are_preserved_in_2007_but_not_downgraded_to_it() {
     cadcraft_io::dwg_worker::allow_in_process();
     for from in ["AC1021", "AC1024"] {
         let drawing = cadcraft_io::read_dxf(source(from).as_bytes()).unwrap();
@@ -45,12 +45,31 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
                 .objects
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
-            if version == Version::R2007 {
+            assert_eq!(report, cadcraft_io::dwg_compat_lost(&drawing, version));
+            if version == Version::R2007 && from != version.code() {
                 assert_eq!(report.get("VISUALSTYLE"), Some(&styles()));
                 assert!(!retained);
             } else {
                 assert!(!report.contains_key("VISUALSTYLE"));
                 assert!(retained);
+                if version == Version::R2007 {
+                    // acadrust #376: marker and value must be adjacent, with the old
+                    // ACAD xdata still present. A count-only round trip missed this.
+                    use acadrust::xdata::XDataValue::{Integer16, String as Text};
+                    let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&bytes)).read().unwrap();
+                    let mut count = 0;
+                    for (h, o) in &doc.objects {
+                        if let acadrust::objects::ObjectType::VisualStyle(s) = o
+                            && s.description.starts_with("Synthetic")
+                        {
+                            let values = &doc.object_xdata(*h).unwrap().get_record("ACAD").unwrap().values;
+                            assert!(values.windows(2).any(|v| v == [Text("AcDbSavedByObjectVersion".into()), Integer16(0)]), "{values:?}");
+                            assert!(values.windows(2).any(|v| v == [Text("AcRTDxfName".into()), Text("VISUALSTYLE".into())]), "{values:?}");
+                            count += 1;
+                        }
+                    }
+                    assert_eq!(count, 2);
+                }
             }
             let (dxf, report) = cadcraft_io::write_noted(&drawing, "styles.dxf", &options).unwrap();
             assert!(report.is_empty());
@@ -64,7 +83,7 @@ fn legacy_visualstyles_are_reported_and_left_out_of_2007_dwg_only() {
 #[test]
 fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     cadcraft_io::dwg_worker::allow_in_process();
-    let mut drawing = cadcraft_io::read_dxf(source("AC1021").as_bytes()).unwrap();
+    let mut drawing = cadcraft_io::read_dxf(source("AC1024").as_bytes()).unwrap();
     let foreign = std::sync::Arc::make_mut(&mut drawing.foreign);
     let orphan = foreign.objects.iter_mut().find(|object| object.kind == "VISUALSTYLE").unwrap();
     orphan.tags.iter_mut().find(|tag| tag.code == 330).unwrap().value = "FF".into();

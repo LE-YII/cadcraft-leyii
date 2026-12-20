@@ -420,7 +420,7 @@ fn vertex_ids(tags: &[Tag]) -> Vec<VertexId> {
 }
 
 /// Every entity of the drawing (model space, layouts, blocks).
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
+pub(crate) fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
     std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().map(|b| &b.entities))
@@ -2020,18 +2020,17 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
 }
 
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
-/// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
-/// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
+/// A target before 2007 cannot hold a proxy's separate string stream (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(
     tags: &mut Vec<Tag>,
     d: &Drawing,
     reactors: &HashMap<Handle, Vec<String>>,
     modern: bool,
-    target_modern: bool,
-    strings: bool,
+    target: Version,
     bridge: bool,
 ) -> HashSet<Handle> {
+    let target_modern = target >= Version::R2013;
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
@@ -2058,9 +2057,19 @@ pub(crate) fn finish(
     for (i, n) in recs.iter().filter(|r| r.kind == "CLASS").filter_map(|r| val(body(r), 1)).map(|n| up(&n)).chain(appended).enumerate() {
         numbers.entry(n).or_insert(500_i64.saturating_add(i64::try_from(i).unwrap_or(i64::MAX)));
     }
-    let renumber = |old| proxy_class_number(f, &numbers, old);
+    // Only the old DWG class-table rebuild merges by name. Reject ambiguous
+    // identities *before* resolving owners so dictionary entries go with them.
+    let legacy = (bridge && !target_modern).then(|| legacy_classes(f, target));
+    let renumber = |old, entity| {
+        if let Some(classes) = &legacy
+            && classes.get(&class_index(old)?) != Some(&entity)
+        {
+            return None;
+        }
+        proxy_class_number(f, &numbers, old)
+    };
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
-    let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
+    let no_room = |t: &[(i32, &str)]| target < Version::R2007 && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
     let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern);
     for list in planned.values_mut() {
@@ -2073,7 +2082,7 @@ pub(crate) fn finish(
             if no_room(&groups) {
                 return false;
             }
-            let Some(n) = renumber(class_number(groups.iter().copied())) else { return false };
+            let Some(n) = renumber(class_number(groups.iter().copied()), true) else { return false };
             set_class_number(t, n);
             true
         });
@@ -2122,7 +2131,7 @@ pub(crate) fn finish(
         let kept = |h: &str| kept.get(h) == Some(&true);
         let dropped = |o: &ForeignObject| {
             let groups: Vec<(i32, &str)> = o.tags.iter().map(|r| (r.code, r.value.as_str())).collect();
-            no_room(&groups) || renumber(class_number(groups.iter().copied())).is_none()
+            no_room(&groups) || renumber(class_number(groups.iter().copied()), false).is_none()
         };
         for o in f.objects.iter().filter(|o| is_proxy(&o.kind) && dropped(o)) {
             alive_memo.insert(o.handle.hex(), false);
@@ -2194,7 +2203,7 @@ pub(crate) fn finish(
         if r.kind == "ENDSEC" && r.sec == "OBJECTS" {
             for o in all.iter().filter(|o| map.alive.contains_key(&o.handle.hex()) && !merged.contains_key(&o.handle.hex())) {
                 let o = contexts.get(&o.handle.hex()).unwrap_or(*o);
-                let number = is_proxy(&o.kind).then(|| renumber(class_number(o.tags.iter().map(|r| (r.code, r.value.as_str()))))).flatten();
+                let number = is_proxy(&o.kind).then(|| renumber(class_number(o.tags.iter().map(|r| (r.code, r.value.as_str()))), false)).flatten();
                 match number {
                     Some(n) => {
                         let mut tags: Vec<Tag> = o.tags.iter().map(tag).collect();
@@ -2270,6 +2279,38 @@ fn kept_dictionaries(
         }
     }
     (attached, merged)
+}
+
+/// Unique legacy source CLASS positions, with the kind they declare (281).
+/// A partial source table, a version conversion or a missing declaration is not proof.
+fn legacy_classes(f: &Foreign, target: Version) -> HashMap<usize, bool> {
+    if target < Version::R2000 || f.version.as_deref() != Some(target.code()) || !f.complete_class_table || f.classes.len() != f.class_order.len() {
+        return HashMap::new();
+    }
+    let mut names = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for name in &f.class_order {
+        let key = name.trim().to_uppercase();
+        if !names.insert(key.clone()) {
+            duplicates.insert(key);
+        }
+    }
+    f.classes
+        .iter()
+        .zip(&f.class_order)
+        .enumerate()
+        .filter_map(|(i, (class, name))| {
+            let field = |code| class.iter().find(|t| t.code == code).map(|t| t.value.trim());
+            if name.is_empty() || up(field(1)?) != *name || field(2)?.is_empty() || duplicates.contains(&name.trim().to_uppercase()) {
+                return None;
+            }
+            match field(281)? {
+                "0" => Some((i, false)),
+                "1" => Some((i, true)),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// Complete source tables keep positional identities even when names repeat.

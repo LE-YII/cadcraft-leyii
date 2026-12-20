@@ -66,6 +66,10 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     // open_drawing has already said so when the host's own extents were too large for a view.
     let host_too_large = st.open_fit_refused;
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
+    if !st.doc.foreign.dwg_source.is_empty() {
+        let view = cadcraft_doc::foreign::DwgXrefs::capture(&st.saved, &st.doc);
+        Arc::make_mut(&mut Arc::make_mut(&mut st.doc).foreign).dwg_xrefs = Some(Arc::new(view));
+    }
     st.saved = st.doc.clone();
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
     let mut too_large = false;

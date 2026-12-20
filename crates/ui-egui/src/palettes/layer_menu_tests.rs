@@ -137,3 +137,93 @@ fn properties_current_layer_menu_scrolls_to_its_last_layer() {
     // kind of list.
     last_layer_scrolls_into_view(many_layers(), properties_section, "Many 00");
 }
+
+fn classic_layers(app: CadApp) -> Harness<'static, CadApp> {
+    let mut builder = Harness::builder().with_size(vec2(420., 480.));
+    if std::env::var_os("CRAFT_UI_SUITE_SHOTS").is_some() {
+        builder = builder.wgpu();
+    }
+    let mut h = builder.build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui_frame_begin(ui);
+            super::classic::show(app, ui, crate::toolbars::Bar::Layers, false);
+            ui.add_space(360.);
+            ui.label("Outside");
+            crate::cmdline::keyboard(app, ui.ctx());
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.get_by_label("Many 00").click();
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn layer_initial_cycles_in_display_order_and_commits_on_outside_click() {
+    use egui::Key;
+    let mut app = many_layers();
+    for name in ["AXIS_TEXT", "axis", "ASHADE", "Beam", "WALL"] {
+        app.run("layer.new", json!({"name": name})).unwrap();
+    }
+    let mut h = classic_layers(app);
+    for (key, expected) in [
+        (Key::A, "ASHADE"),
+        (Key::A, "axis"),
+        (Key::A, "AXIS_TEXT"),
+        (Key::A, "ASHADE"),
+        (Key::B, "Beam"),
+        (Key::A, "ASHADE"),
+        (Key::Z, "ASHADE"),
+        (Key::W, "WALL"),
+    ] {
+        h.key_press(key);
+        h.event(egui::Event::Text(key.name().to_ascii_lowercase()));
+        h.run_steps(5);
+        assert!(h.get_by_label(expected).is_focused(), "expected {expected} after {key:?}");
+        assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "Many 00");
+        assert!(h.state().cmd.buffer.is_empty());
+    }
+    let mut painted = Vec::new();
+    for shape in &h.output().shapes {
+        texts(&shape.shape, shape.clip_rect, &mut painted);
+    }
+    assert!(painted.iter().any(|(text, at, clip)| text == "WALL" && clip.contains_rect(*at)));
+    if let Some(dir) = std::env::var_os("CRAFT_UI_SUITE_SHOTS") {
+        std::fs::create_dir_all(&dir).unwrap();
+        h.render().unwrap().save(std::path::PathBuf::from(dir).join("layer-jump.png")).unwrap();
+    }
+    h.get_by_label("Outside").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "WALL");
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}
+
+#[test]
+fn layer_initial_escape_resets_and_enter_confirms_without_moving_selection() {
+    use egui::Key;
+    let mut app = many_layers();
+    let line = app.run("line", json!({"points":[[0,0],[10,0]]})).unwrap();
+    app.run("select", json!({"handles":[line["handles"][0].clone()]})).unwrap();
+    let id = app.session.selection()[0];
+    let mut h = classic_layers(app);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    for key in [Key::M, Key::M, Key::Escape] {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "Many 00");
+    h.get_by_label("Many 00").click();
+    h.run_steps(4);
+    for key in [Key::M, Key::ArrowDown, Key::Enter] {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let doc = h.state().session.doc().unwrap();
+    assert_eq!(doc.header.str("CLAYER", "0"), "Many 01");
+    assert_eq!(doc.entity(id).unwrap().common.layer, "Many 00");
+}

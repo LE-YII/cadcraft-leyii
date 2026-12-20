@@ -33,3 +33,7 @@ thiserror = { workspace = true }
 # in the binary.
 clap_complete = { workspace = true }
 clap_mangen = { workspace = true }
+
+# Build native test inputs and inspect real worker output without the DXF bridge.
+[target.'cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))'.dev-dependencies]
+acadrust = { git = "https://github.com/storytold/acadrust.git", rev = "468b9d8e317755209020d5d3f2f1c8a76210c47f" }

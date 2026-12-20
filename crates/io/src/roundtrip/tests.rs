@@ -454,6 +454,7 @@ fn report_renders_as_markdown_and_json() {
         cadcraft_version: "0".into(),
         abs_tol: 1e-6,
         rel_tol: 1e-9,
+        dwg_admissions: Default::default(),
         files: vec![check_bytes(&dxf, "synthetic/a.dxf", &opts), check_bytes(b"AC1032 broken", "dwg/broken.dwg", &opts)],
     };
     let md = report.to_markdown();

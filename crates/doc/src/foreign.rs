@@ -84,9 +84,56 @@ impl ForeignExtra {
     }
 }
 
+/// Only the runtime differences made by OPEN's xref resolver. Replay them on
+/// the decoded DWG baseline without reading external files during a save.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DwgXrefs {
+    blocks: BTreeMap<String, std::sync::Arc<crate::Block>>,
+    layers: Vec<crate::Layer>,
+    linetypes: Vec<crate::Linetype>,
+    text_styles: Vec<crate::TextStyle>,
+    dim_styles: Vec<crate::DimStyle>,
+    mleader_styles: Vec<crate::MLeaderStyle>,
+    table_styles: Vec<crate::TableStyle>,
+}
+
+impl DwgXrefs {
+    /// Resolution replaces xref blocks and their dependents and only appends symbols.
+    pub fn capture(before: &crate::Drawing, after: &crate::Drawing) -> Self {
+        Self {
+            blocks: after.blocks.iter().filter(|(k, b)| b.xref_path.is_some() || xref_dependent(k)).map(|(k, b)| (k.clone(), b.clone())).collect(),
+            layers: after.layers.iter().skip(before.layers.len()).cloned().collect(),
+            linetypes: after.linetypes.iter().skip(before.linetypes.len()).cloned().collect(),
+            text_styles: after.text_styles.iter().skip(before.text_styles.len()).cloned().collect(),
+            dim_styles: after.dim_styles.iter().skip(before.dim_styles.len()).cloned().collect(),
+            mleader_styles: after.mleader_styles.iter().skip(before.mleader_styles.len()).cloned().collect(),
+            table_styles: after.table_styles.iter().skip(before.table_styles.len()).cloned().collect(),
+        }
+    }
+
+    pub fn replay(&self, base: &mut crate::Drawing) {
+        base.blocks.retain(|name, _| !xref_dependent(name));
+        base.blocks.extend(self.blocks.clone());
+        base.layers.extend_from_slice(&self.layers);
+        base.linetypes.extend_from_slice(&self.linetypes);
+        base.text_styles.extend_from_slice(&self.text_styles);
+        base.dim_styles.extend_from_slice(&self.dim_styles);
+        base.mleader_styles.extend_from_slice(&self.mleader_styles);
+        base.table_styles.extend_from_slice(&self.table_styles);
+    }
+}
+
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
+    /// Bounded, immutable native document records from the DWG worker. Never
+    /// interpreted as DXF tags, paths to load, or editable header variables.
+    pub dwg_records: std::sync::Arc<[u8]>,
+    /// Original, bounded DWG bytes for verified revisions and plug-in merges. Shared across undo
+    /// snapshots; never re-open the user's path to obtain a merge base.
+    pub dwg_source: std::sync::Arc<[u8]>,
+    /// Present only on native merge drawings opened with external references.
+    pub dwg_xrefs: Option<std::sync::Arc<DwgXrefs>>,
     /// Original two-point text (justified, aligned or fit) and style, by entity handle and
     /// attribute position.
     /// Kept with imported metadata so new entities never inherit another entity's fitting.
@@ -167,7 +214,9 @@ impl Foreign {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
+        self.dwg_records.is_empty()
+            && self.dwg_source.is_empty()
+            && self.objects.is_empty()
             && self.dictionary.is_empty()
             && self.entities.is_empty()
             && self.records.is_empty()

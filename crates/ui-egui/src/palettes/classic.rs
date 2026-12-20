@@ -224,6 +224,8 @@ pub(crate) fn show(app: &mut CadApp, ui: &mut egui::Ui, bar: Bar, vertical: bool
             command = cmd;
             match edit {
                 Some(super::LayerEdit::Select(name)) => set("layer", json!(name), "layer.current", "name"),
+                // Confirming a keyboard preview must not move preselected objects on an outside click.
+                Some(super::LayerEdit::Current(name)) => action = Some(("layer.current", json!({"name":name}))),
                 Some(super::LayerEdit::Set(params)) => action = Some(("layer.set", params)),
                 None => (),
             }

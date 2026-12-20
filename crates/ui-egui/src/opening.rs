@@ -19,6 +19,13 @@ use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
 use crate::theme::Tokens;
 
 pub(super) mod fonts;
+pub(super) mod proxies;
+
+#[derive(Default)]
+pub(super) struct Reports {
+    pub fonts: fonts::Report,
+    pub proxies: proxies::Report,
+}
 
 type Outcome = Result<ReadFile, String>;
 
@@ -50,7 +57,7 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
 struct Job {
     path: PathBuf,
     started: Instant,
-    rx: Receiver<(Message, fonts::Report)>,
+    rx: Receiver<(Message, Reports)>,
     control: ReadControl,
 }
 
@@ -59,6 +66,7 @@ struct Job {
 pub struct Opening {
     jobs: Vec<Job>,
     pub(super) fonts: fonts::Notices,
+    pub(super) proxies: proxies::Notices,
     #[cfg(windows)]
     questions: std::collections::VecDeque<(PathBuf, cadcraft_engine::drawlock::Conflict)>,
     #[cfg(windows)]
@@ -112,15 +120,18 @@ impl Opening {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
             let result = read(&p, &reader);
             let report = match &result {
-                Message::Read(Ok(file)) if check_fonts => fonts::check(file.text_styles(), &reader),
-                _ => fonts::Report::default(),
+                Message::Read(Ok(file)) => Reports {
+                    fonts: if check_fonts { fonts::check(file.text_styles(), &reader) } else { fonts::Report::default() },
+                    proxies: proxies::Report::scan(file.drawing(), &reader),
+                },
+                _ => Reports::default(),
             };
             let _ = tx.send((result, report));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
-            let _ = tx.send((Message::Read(Err(format!("open: {}: could not start a reader thread", path.display()))), fonts::Report::default()));
+            let _ = tx.send((Message::Read(Err(format!("open: {}: could not start a reader thread", path.display()))), Reports::default()));
             self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control });
             return;
         }
@@ -152,10 +163,10 @@ impl Opening {
 
     /// The finished reads, as (path, result). A reader that died without answering is an error.
     pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
-        self.poll_with_fonts().into_iter().map(|(path, result, _)| (path, result)).collect()
+        self.poll_with_reports().into_iter().map(|(path, result, _)| (path, result)).collect()
     }
 
-    pub(super) fn poll_with_fonts(&mut self) -> Vec<(PathBuf, Outcome, fonts::Report)> {
+    pub(super) fn poll_with_reports(&mut self) -> Vec<(PathBuf, Outcome, Reports)> {
         let mut done = Vec::new();
         self.jobs.retain(|j| match j.rx.try_recv() {
             #[cfg(windows)]
@@ -169,7 +180,7 @@ impl Opening {
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => {
-                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display())), fonts::Report::default()));
+                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display())), Reports::default()));
                 false
             }
         });

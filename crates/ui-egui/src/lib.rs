@@ -708,6 +708,74 @@ impl CadApp {
         self
     }
 
+    // Menu shortcuts, typed commands and dialog continuations all report
+    // the same refusal, without translating the engine/automation protocol.
+    fn command_error(error: &cadcraft_engine::EngineError) -> String {
+        match error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "save" && msg == cadcraft_engine::cmd::file::DWG_2000_UNSUPPORTED => {
+                crate::tl!("DWG 2000 cannot retain these colours, fills, transparency or tables. Nothing was saved. Use SAVEAS with a newer version.")
+                    .to_owned()
+            }
+            cadcraft_engine::EngineError::BadParams { cmd, msg }
+                if matches!(cmd.as_str(), "save" | "saveas" | "export") && msg.starts_with("DWG: ") =>
+            {
+                match msg.as_str() {
+                    "DWG: native edit limit exceeded" => crate::tl!("Too many edits to verify safely in this DWG. Nothing was saved.").to_owned(),
+                    "DWG: source-backed editing requires the original DWG version" => {
+                        crate::tl!("Keep the original DWG version to save this drawing. Nothing was saved.").to_owned()
+                    }
+                    "DWG: cannot verify reconstruction of the original DWG; edited output is blocked" => {
+                        crate::tl!("Cannot preserve all data in the original DWG. Changes were not saved. You can export a separate DXF.").to_owned()
+                    }
+                    "DWG: cannot safely write these edits to the original native drawing" => {
+                        crate::tl!("These edits cannot be written safely to this DWG. Nothing was saved.").to_owned()
+                    }
+                    "DWG: native model did not survive write verification" => {
+                        crate::tl!("The DWG did not pass verification. Nothing was saved.").to_owned()
+                    }
+                    "DWG: cannot safely merge these edits with native plug-in records" => {
+                        crate::tl!("Cannot preserve native plug-in data with these edits. Nothing was saved.").to_owned()
+                    }
+                    "DWG: native plug-in records require the original DWG version" => {
+                        crate::tl!("Keep the original DWG version to preserve plug-in data. Nothing was saved.").to_owned()
+                    }
+                    "DWG: an edited entity is linked to application data" => {
+                        crate::tl!("An edited entity is linked to plug-in data. Nothing was saved.").to_owned()
+                    }
+                    "DWG: native plug-in records or edits changed on readback" => {
+                        crate::tl!("DWG verification found a change in plug-in data or edits. Nothing was saved.").to_owned()
+                    }
+                    "DWG: could not verify plug-in entity data beyond its preview; DWG output is blocked" => {
+                        crate::tl!("Cannot verify plug-in data. Saving this DWG could leave only the preview. Nothing was saved.").to_owned()
+                    }
+                    "DWG: native document or application records could not be preserved completely; DWG output is blocked" => {
+                        crate::tl!("Cannot save DWG: document or plug-in records could not be read completely.").to_owned()
+                    }
+                    "DWG: this version cannot retain document properties or file dependencies; use DWG 2004 or later" => {
+                        crate::tl!("Use DWG 2004 or later to keep document properties and file dependencies. Nothing was saved.").to_owned()
+                    }
+                    "DWG: document properties or file dependencies changed on readback" => {
+                        crate::tl!("Document properties or file dependencies changed during DWG verification. Nothing was saved.").to_owned()
+                    }
+                    "DWG: could not preserve application class metadata" => {
+                        crate::tl!("Cannot preserve plug-in class information in this DWG. Nothing was saved.").to_owned()
+                    }
+                    "DWG: invalid native document records" => crate::tl!("Invalid DWG document records. Nothing was saved.").to_owned(),
+                    _ => error.to_string(),
+                }
+            }
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
+                "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
+                "A segment is too small for the tile capture precision." => {
+                    crate::tl!("A segment is too small for the tile capture precision.").to_owned()
+                }
+                "No complete line segments in the selected tile." => crate::tl!("No complete line segments in the selected tile.").to_owned(),
+                _ => error.to_string(),
+            },
+            _ => error.to_string(),
+        }
+    }
+
     /// Run a command programmatically (or a UI command).
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if self.file_providers.busy() && matches!(id, "close" | "closeall" | "revert") {
@@ -719,17 +787,7 @@ impl CadApp {
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
-        let r = self.session.execute(id, &params).map_err(|error| match &error {
-            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
-                "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
-                "A segment is too small for the tile capture precision." => {
-                    crate::tl!("A segment is too small for the tile capture precision.").to_owned()
-                }
-                "No complete line segments in the selected tile." => crate::tl!("No complete line segments in the selected tile.").to_owned(),
-                _ => error.to_string(),
-            },
-            _ => error.to_string(),
-        });
+        let r = self.session.execute(id, &params).map_err(|error| Self::command_error(&error));
         self.sync_bars();
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
@@ -759,7 +817,7 @@ impl CadApp {
         }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
+            self.session.echo(Self::command_error(&e));
         }
     }
 
@@ -826,7 +884,7 @@ impl CadApp {
         let e = match (r, fallback) {
             (Ok(()), _) => return None,
             (Err(cadcraft_engine::EngineError::UnknownCommand(_)), Some(f)) => return self.cmdline(f),
-            (Err(e), _) => e.to_string(),
+            (Err(e), _) => Self::command_error(&e),
         };
         self.session.echo(e.clone());
         Some(e)
@@ -1044,7 +1102,7 @@ impl CadApp {
     /// Add the files whose background read has finished; report the ones that failed as a failed
     /// OPEN is reported. Called every frame.
     pub fn finish_opening(&mut self) {
-        for (path, outcome, fonts) in self.opening.poll_with_fonts() {
+        for (path, outcome, reports) in self.opening.poll_with_reports() {
             // A drawing may have been opened or saved at this path while the read was pending.
             if self.select_open_drawing(&path) {
                 continue;
@@ -1061,10 +1119,8 @@ impl CadApp {
             };
             if let Err(e) = &r {
                 self.session.echo(e.clone());
-            } else if let Some(st) = self.session.try_state() {
-                self.opening.fonts.add(st.uid, fonts);
             }
-            self.opened(r);
+            self.opened_with_reports(r, Some(reports));
         }
     }
 
@@ -1161,6 +1217,10 @@ impl CadApp {
     }
 
     fn opened(&mut self, r: Result<Value, String>) {
+        self.opened_with_reports(r, None);
+    }
+
+    fn opened_with_reports(&mut self, r: Result<Value, String>, reports: Option<opening::Reports>) {
         match r {
             Err(e) => {
                 self.open_error = Some(e.clone());
@@ -1175,6 +1235,16 @@ impl CadApp {
                 let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
                 self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
                 let doc = v.get("index").and_then(Value::as_u64).and_then(|i| self.session.docs.get(usize::try_from(i).ok()?));
+                if let Some(d) = doc {
+                    let proxies = if let Some(reports) = reports {
+                        self.opening.fonts.add(d.uid, reports.fonts);
+                        reports.proxies
+                    } else {
+                        // Byte-based opens and RECOVER have no background reader.
+                        opening::proxies::Report::scan(&d.doc, &Default::default())
+                    };
+                    self.opening.proxies.add(d.uid, proxies);
+                }
                 if let Some(path) = doc.and_then(|d| d.path.clone()) {
                     self.remember_recent(path);
                 }

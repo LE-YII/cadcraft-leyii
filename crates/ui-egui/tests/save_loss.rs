@@ -20,7 +20,20 @@ fn unknown(kind: &str) -> EntityKind {
 
 /// A drawing with objects of `types`, which DWG can't keep, opened from a DWG file on disk.
 fn opened(tag: &str, types: &[&str]) -> (CadApp, PathBuf) {
-    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        use cadcraft_engine::cmd::file::{set_dwg_compat_lost, set_write_as};
+        // Ordinary saves use a stub; the explicit-version path exercises the real DWG bridge.
+        assert!(set_io(IoHooks {
+            read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
+            write: |_, _| Ok(b"0\nEOF\n".to_vec()),
+            plot: None
+        }));
+        assert!(set_write_as(
+            |d, n, o| cadcraft_io::write_with(d, n, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
+        ));
+        assert!(set_dwg_compat_lost(cadcraft_io::dwg_compat_lost));
+    });
     let dir = std::env::temp_dir().join(format!("cadcraft-loss-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -126,4 +139,168 @@ fn a_hostile_list_of_types_is_capped() {
     assert!(s.chars().count() < 500, "{}", s.len());
     assert!(s.ends_with("42 more types"), "{s}");
     cleanup(&path);
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[path = "../../engine/tests/support/legacy_dwg.rs"]
+mod legacy_dwg;
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod checked_copy {
+    use super::*;
+    use cadcraft_ui_egui::{framework, i18n, save_loss, theme};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    // Keep an optional WARP device exclusive until its harness drops (#3828).
+    static SHOTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn warning_dialog(app: CadApp, shot: &str) -> Harness<'static, CadApp> {
+        let dir = std::env::var_os("CADCRAFT_SAVE_SHOTS").map(PathBuf::from);
+        let builder = Harness::builder()
+            .with_context_setup(|ctx| {
+                framework::install_headless(ctx);
+                theme::install_fonts(ctx, "zh");
+                // Headless builders may not have any CJK fonts.
+                ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            })
+            .with_size(egui::vec2(900., 500.));
+        let builder = if dir.is_some() { builder.wgpu() } else { builder };
+        let mut h = builder.build_ui_state(
+            |ui, app: &mut CadApp| {
+                theme::apply(ui.ctx(), egui::Theme::Dark, false);
+                i18n::with_language("zh", || save_loss::prompt(app, ui.ctx()));
+            },
+            app,
+        );
+        h.run_steps(3);
+        if let Some(dir) = dir {
+            h.render().unwrap().save(dir.join(shot)).unwrap();
+        }
+        h
+    }
+
+    #[test]
+    fn native_dxf_save_as_asks_before_conversion_and_keeps_the_chosen_path_and_version() {
+        let (mut app, path) = opened("native-dxf", &[]);
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().foreign).dwg_records = b"D2".as_slice().into();
+        let target = path.with_file_name("converted.dxf");
+        let picked = target.to_string_lossy().into_owned();
+        app.services.pick_save = Some(Box::new(move |_| Some(picked.clone())));
+        app.ui.save_version = "2007".into();
+        menus::activate(&mut app, "ui.saveas");
+        assert_eq!(app.save_loss.as_ref().map(Pending::path), target.to_str());
+        assert!(!target.exists());
+        app.answer_save_loss(Choice::Cancel);
+        assert_eq!(app.session.state().unwrap().path.as_deref(), path.to_str());
+        assert!(app.session.state().unwrap().is_dirty() && !target.exists());
+        menus::activate(&mut app, "ui.saveas");
+        app.ui.save_version = "2018".into();
+        let _turn = SHOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = warning_dialog(app, "native-dxf.png");
+        h.get_by_label("仍然保存").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        assert_eq!(app.session.state().unwrap().path.as_deref(), target.to_str());
+        assert_eq!(cadcraft_io::read_dxf(&std::fs::read(&target).unwrap()).unwrap().header.str("ACADVER", ""), "AC1021");
+        assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+        assert!(!app.hold_lossy_save());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn ctrl_s_uses_the_open_dwg_2000_not_the_save_as_preference() {
+        use cadcraft_io::{SaveOptions, Version};
+        cadcraft_io::dwg_worker::allow_in_process();
+        let (mut app, path) = opened("native2000", &[]);
+        let d = legacy_dwg::drawing(Version::R2000, 2, 0);
+        let source = cadcraft_io::write_with(&d, &path, &SaveOptions { version: Some(Version::R2000), binary: false }).unwrap();
+        std::fs::write(&path, &source).unwrap();
+        app.session = Session::empty();
+        app.session.execute("open", &json!({"path":path})).unwrap();
+        app.ui.save_version = "2018".into();
+        app.run("line", json!({"points":[[0,1],[2,3]]})).unwrap();
+        menus::activate(&mut app, "qsave");
+        assert!(!app.shows_modal() && !app.session.state().unwrap().is_dirty());
+        assert_eq!(app.ui.save_version, "2018");
+        let saved = std::fs::read(&path).unwrap();
+        assert!(saved.starts_with(b"AC1015") && saved != source);
+        let back = cadcraft_io::read(&saved, &path).unwrap();
+        assert_eq!(back.foreign.objects.iter().filter(|o| o.kind == "ACAD_PROXY_OBJECT").count(), 2);
+        app.run("color", json!({"color":"10,20,30"})).unwrap();
+        app.run("line", json!({"points":[[0,4],[2,4]]})).unwrap();
+        i18n::with_language("zh", || menus::activate(&mut app, "qsave"));
+        assert!(app.session.log.iter().any(|line| line.contains("原文件未改动")), "{:?}", app.session.log);
+        assert!(app.session.state().unwrap().is_dirty());
+        assert!(std::fs::read(&path).unwrap() == saved);
+        drop(app);
+        cleanup(&path);
+    }
+
+    fn legacy(tag: &str) -> (CadApp, PathBuf) {
+        cadcraft_io::dwg_worker::allow_in_process();
+        let (mut app, path) = opened(tag, &[]);
+        let input = b"0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$HANDSEED\n5\n400\n0\nENDSEC\n\
+            0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nCUSTOMOBJECT\n2\nSyntheticObject\n3\nSynthetic\n90\n17\n91\n1\n280\n1\n281\n0\n0\nENDSEC\n\
+            0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nProbe\n350\n50\n\
+            0\nACAD_PROXY_OBJECT\n5\n50\n330\nC\n100\nAcDbProxyObject\n90\n499\n91\n500\n93\n16\n310\nABCD\n94\n0\n95\n27\n70\n0\n0\nENDSEC\n0\nEOF\n";
+        *app.session.doc_mut().unwrap() = cadcraft_io::read_dxf(input).unwrap();
+        // The carried groups came from a newer file: downgrading still needs consent.
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().foreign).version = Some("AC1024".into());
+        app.ui.save_version = "2007".into();
+        (app, path)
+    }
+
+    #[test]
+    fn same_version_legacy_proxy_needs_no_confirmation() {
+        let (mut app, path) = legacy("same-version");
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().foreign).version = Some("AC1021".into());
+        assert!(!app.hold_lossy_save());
+        assert!(app.save_loss.is_none());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn save_warning_offers_a_new_2018_dwg_without_changing_preferences() {
+        let (mut app, path) = legacy("checked");
+        let target = path.with_file_name("Plan-2018.dwg");
+        let copy = target.to_string_lossy().into_owned();
+        app.services.pick_save = Some(Box::new(move |name| {
+            assert_eq!(name, "Plan-2018.dwg");
+            Some(copy.clone())
+        }));
+        menus::activate(&mut app, "qsave");
+        let _turn = SHOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut h = warning_dialog(app, "save-loss.png");
+        h.get_by_label("另存为 DWG 2018...").click();
+        h.run_steps(3);
+        assert!(h.state().save_loss.is_none());
+        assert_eq!(h.state().ui.save_version, "2007");
+        assert_eq!(h.state().session.state().unwrap().path.as_deref(), target.to_str());
+        assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+        let bytes = std::fs::read(&target).unwrap();
+        assert!(bytes.starts_with(b"AC1032"));
+        let back = cadcraft_io::read(&bytes, "Plan-2018.dwg").unwrap();
+        assert!(back.foreign.objects.iter().any(|o| o.kind == "ACAD_PROXY_OBJECT" && o.tags.iter().any(|t| t.code == 310 && t.value == "ABCD")));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn cancelled_copy_and_unmapped_proxy_never_overwrite_the_dwg() {
+        let (mut app, path) = legacy("declined");
+        app.services.pick_save = Some(Box::new(|_| None));
+        menus::activate(&mut app, "qsave");
+        app.answer_save_loss(Choice::CheckedDwgCopy);
+        let old = path.to_string_lossy().into_owned();
+        app.services.pick_save = Some(Box::new(move |_| Some(old.clone())));
+        menus::activate(&mut app, "qsave");
+        app.answer_save_loss(Choice::CheckedDwgCopy);
+        std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().foreign).class_order.clear();
+        app.services.pick_save = Some(Box::new(|_| panic!("no checked copy for an unmapped class")));
+        menus::activate(&mut app, "qsave");
+        assert_eq!(app.save_loss.as_ref().unwrap().summary(), "1 ACAD_PROXY_OBJECT");
+        app.answer_save_loss(Choice::CheckedDwgCopy);
+        assert_eq!(app.session.state().unwrap().path.as_deref(), path.to_str());
+        assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+        cleanup(&path);
+    }
 }

@@ -14,13 +14,17 @@ use std::hash::{DefaultHasher, Hasher};
 pub struct DiskStamp {
     len: u64,
     hash: u64,
+    // The exact DWG signature belongs to the last successful read/write, not
+    // the undoable drawing header or the provenance of its foreign records.
+    pub(crate) dwg_version: Option<craft_dxf::Version>,
 }
 
 impl DiskStamp {
     pub fn of(bytes: &[u8]) -> Self {
         let mut h = DefaultHasher::new();
         h.write(bytes);
-        DiskStamp { len: bytes.len() as u64, hash: h.finish() }
+        let dwg_version = craft_dxf::Version::ALL.iter().copied().find(|v| bytes.starts_with(v.code().as_bytes()));
+        DiskStamp { len: bytes.len() as u64, hash: h.finish(), dwg_version }
     }
 }
 

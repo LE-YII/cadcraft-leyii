@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 // Cache only a successful conversion, not the mutable drawing, file access or
 // external references. A new open still reads the file and checks every byte.
 struct Bridge {
-    source: Vec<u8>,
+    source: Arc<[u8]>,
     dxf: Box<[u8]>,
     notes: Vec<String>,
+    records: Arc<[u8]>,
 }
 
 static LAST: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
@@ -25,9 +26,16 @@ pub fn read_desktop(bytes: &[u8], name: &str, control: &ReadControl) -> Result<D
         return Err(IoError::Cancelled);
     }
     let cached = LAST.lock().ok().and_then(|c| c.clone());
-    if let Some(hit) = cached.filter(|entry| entry.source == bytes) {
+    if let Some(hit) = cached.filter(|entry| entry.source.as_ref() == bytes) {
         let mut d = crate::read_bridge(&hit.dxf, control)?;
         d.read_notes.clone_from(&hit.notes);
+        if !hit.records.is_empty() {
+            let foreign = Arc::make_mut(&mut d.foreign);
+            foreign.dwg_records = hit.records.clone();
+            if craft_dwg::delta::required(&hit.records) {
+                foreign.dwg_source = hit.source.clone();
+            }
+        }
         return Ok(d);
     }
     let (d, bridge) = crate::read_source_with(bytes, Path::new(name), control)?;
@@ -35,9 +43,14 @@ pub fn read_desktop(bytes: &[u8], name: &str, control: &ReadControl) -> Result<D
         && !control.cancelled()
         && d.read_notes.len() <= 256
         && d.read_notes.iter().all(|n| n.len() <= 4096)
-        && bytes.len().saturating_add(dxf.len()) <= MAX_BYTES
+        && bytes.len().saturating_add(dxf.len()).saturating_add(d.foreign.dwg_records.len()) <= MAX_BYTES
     {
-        let entry = Arc::new(Bridge { source: bytes.to_vec(), dxf: dxf.into_boxed_slice(), notes: d.read_notes.clone() });
+        let entry = Arc::new(Bridge {
+            source: if d.foreign.dwg_source.is_empty() { bytes.into() } else { d.foreign.dwg_source.clone() },
+            dxf: dxf.into_boxed_slice(),
+            notes: d.read_notes.clone(),
+            records: d.foreign.dwg_records.clone(),
+        });
         if let Ok(mut cached) = LAST.lock() {
             *cached = Some(entry);
         }

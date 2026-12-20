@@ -550,11 +550,14 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 }) {
                     return Err(crate::tl!("This drawing is read-only. Choose a different file name.").to_string());
                 }
+                if app.hold_native_dxf_conversion(&p, &params) {
+                    return Ok(Value::Null);
+                }
                 // Onto the drawing's own file, which another program changed: ask first.
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
                     return Ok(Value::Null);
                 }
-                app.session.execute("saveas", &params).map_err(|e| e.to_string())
+                app.session.execute("saveas", &params).map_err(|e| CadApp::command_error(&e))
             })
             .unwrap_or(Ok(Value::Null))
         }

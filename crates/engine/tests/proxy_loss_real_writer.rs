@@ -13,17 +13,49 @@ use temp_dir::TempDir;
 
 /// The real reader and writer, and the real proxy-loss count.
 fn install() {
-    set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        assert!(set_io(IoHooks {
+            read: |b, name| {
+                let mut d = cadcraft_io::read(b, name).map_err(|e| e.to_string())?;
+                // Inject readback faults after decoding: a count-only test would pass.
+                let fault = match std::path::Path::new(name).file_name().and_then(|s| s.to_str()) {
+                    Some("changed-proxy.dwg") => Some(("ACAD_PROXY_OBJECT", 310, "FFFF")),
+                    Some("changed-target.dwg") => Some(("ACAD_PROXY_OBJECT", 340, "0")),
+                    Some("changed-owner.dwg") => Some(("ACAD_PROXY_OBJECT", 330, "30")),
+                    Some("changed-kind.dwg") => {
+                        let obj = std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.kind == "ACAD_PROXY_OBJECT").unwrap();
+                        obj.tags.iter_mut().find(|t| t.code == 340).unwrap().code = 330;
+                        None
+                    }
+                    Some("changed-style.dwg") => Some(("VISUALSTYLE", 2, "Different")),
+                    Some("competing.dwg") => {
+                        // Another writer creates the chosen name during verification.
+                        std::fs::write(name, b"other drawing").unwrap();
+                        None
+                    }
+                    Some("warning.dwg") => {
+                        d.read_notes.push("incomplete drawing".into());
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some((kind, code, value)) = fault {
+                    let o = std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.kind == kind).unwrap();
+                    o.tags.iter_mut().find(|t| t.code == code).unwrap().value = value.into();
+                }
+                Ok(d)
+            },
+            write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
+            plot: None,
+        }));
+        assert!(set_write_as(|d, name, o: &SaveAs| {
+            cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
+        }));
+        assert!(set_proxies_lost(cadcraft_io::proxies_lost));
+        assert!(cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost));
+        assert!(cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes));
     });
-    set_write_as(|d, name, o: &SaveAs| {
-        cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
-    });
-    set_proxies_lost(cadcraft_io::proxies_lost);
-    cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
-    cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// A proxy entity of class 500 (WIDGETX) in `owner`, with a string stream of `strings` bytes.
@@ -89,19 +121,244 @@ fn not_saved(r: &Value) -> Value {
     r.get("notSaved").cloned().unwrap_or(Value::Null)
 }
 
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[path = "support/legacy_dwg.rs"]
+mod legacy_dwg;
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn legacy_drawing(proxies: usize, styles: usize) -> Drawing {
+    legacy_dwg::drawing(cadcraft_io::Version::R2007, proxies, styles)
+}
+
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-fn legacy_visualstyles_warn_only_for_2007_dwg() {
+fn checked_dwg_copy_preserves_the_legacy_mix_across_two_saves() {
+    use cadcraft_engine::cmd::file::loss_on_save;
     install();
     cadcraft_io::dwg_worker::allow_in_process();
-    let source = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1021\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
-                  0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n30\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n0\n30\n0\n11\n10\n21\n5\n31\n0\n0\nENDSEC\n\
-                  0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nACAD_VISUALSTYLE\n350\n20\n\
-                  0\nDICTIONARY\n5\n20\n330\nC\n100\nAcDbDictionary\n281\n1\n3\nSynthetic\n350\n21\n\
-                  0\nVISUALSTYLE\n5\n21\n330\n20\n100\nAcDbVisualStyle\n2\nSynthetic\n70\n0\n71\n1\n72\n1\n73\n1\n90\n0\n40\n1.0\n41\n0.5\n63\n7\n\
-                  74\n2\n91\n0\n64\n7\n65\n7\n75\n1\n175\n1\n42\n30.0\n92\n0\n66\n7\n43\n1.0\n76\n1\n77\n0\n78\n0\n67\n7\n79\n1\n\
-                  170\n0\n171\n0\n290\n0\n174\n0\n93\n0\n44\n0.0\n173\n0\n291\n0\n0\nENDSEC\n0\nEOF\n";
-    let drawing = cadcraft_io::read_dxf(source.as_bytes()).unwrap();
+    let dir = TempDir::new("checked-dwg");
+    let original = dir.file("old.dwg", b"untouched");
+    let source = legacy_drawing(439, 26);
+    let (_, omissions) = cadcraft_io::write_noted(&source, "old.dwg", &Default::default()).unwrap();
+    assert!(omissions.is_empty(), "{omissions:?}");
+    for version in [2013, 2018] {
+        let mut s = Session::empty();
+        s.protect_drawings = true;
+        s.open_drawing(source.clone(), "old.dwg", Some(original.clone()));
+        assert_eq!(loss_on_save(&s, &original), omissions);
+        let path = dir.path_str(&format!("copy-{version}.dwg"));
+        let r = s.execute("saveas", &json!({"path":path,"version":version,"checkedDwgCopy":true})).unwrap();
+        assert_eq!(r["checkedDwgCopy"], true);
+        assert_eq!(not_saved(&r), Value::Null);
+        assert_eq!(s.state().unwrap().path.as_deref(), Some(path.as_str()));
+        for pass in 0..2 {
+            let bytes = std::fs::read(&path).unwrap();
+            let back = cadcraft_io::read(&bytes, &path).unwrap();
+            assert!(back.read_notes.is_empty());
+            let proxies: Vec<_> = back.foreign.objects.iter().filter(|o| o.kind == "ACAD_PROXY_OBJECT").collect();
+            assert_eq!(proxies.len(), 439);
+            let line = back.model.iter().find(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Line(_))).unwrap().handle.hex();
+            for o in &proxies {
+                assert_eq!(back.foreign.proxy_class(&o.tags), Some("CUSTOMOBJECT"));
+                assert!(o.tags.iter().any(|t| t.code == 340 && t.value == line));
+            }
+            let payloads: std::collections::BTreeSet<_> =
+                proxies.iter().map(|o| o.tags.iter().find(|t| t.code == 310).unwrap().value.clone()).collect();
+            assert_eq!(payloads, (0..439).map(|i| format!("{i:04X}")).collect());
+            let styles: Vec<_> = back.foreign.objects.iter().filter(|o| o.kind == "VISUALSTYLE").collect();
+            assert_eq!(styles.len(), 26);
+            for o in styles {
+                assert!(o.tags.iter().any(|t| t.code == 40 && t.value.parse::<f64>() == Ok(0.5)));
+            }
+            if pass == 0 {
+                s = Session::empty();
+                s.protect_drawings = true;
+                s.open_drawing(back, "copy.dwg", Some(path.clone()));
+                s.execute("line", &json!({"points":[[0,1],[2,3]]})).unwrap();
+                s.execute("qsave", &json!({})).unwrap();
+            }
+        }
+        assert_eq!(std::fs::read(&original).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn legacy_qsave_keeps_the_version_and_rejects_a_broken_reference_before_writing() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("legacy-qsave");
+    let path = dir.file("source.dwg", b"untouched");
+    let mut s = Session::empty();
+    s.open_drawing(legacy_drawing(439, 26), "source.dwg", Some(path.clone()));
+    assert!(cadcraft_engine::cmd::file::loss_on_save(&s, &path).is_empty());
+    s.execute("line", &json!({"points":[[0,1],[2,3]]})).unwrap();
+    let r = s.execute("qsave", &json!({})).unwrap();
+    assert_eq!(not_saved(&r), Value::Null);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"AC1021"));
+    let back = cadcraft_io::read(&bytes, &path).unwrap();
+    assert_eq!(back.foreign.objects.iter().filter(|o| o.kind == "ACAD_PROXY_OBJECT").count(), 439);
+    assert_eq!(back.foreign.objects.iter().filter(|o| o.kind == "VISUALSTYLE").count(), 26);
+    let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let obj = f.objects.iter_mut().find(|o| o.kind == "ACAD_PROXY_OBJECT").unwrap();
+    obj.tags.iter_mut().find(|t| t.code == 340).unwrap().value = "FFFFF".into();
+    assert!(s.execute("qsave", &json!({})).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn legacy_unsafe_classes_are_counted_once_before_and_after_writing() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    for case in ["duplicate", "missing", "wrong-kind", "blank", "conversion", "strings"] {
+        let mut d = legacy_drawing(1, 0);
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        match case {
+            "duplicate" => {
+                f.class_order.push(f.class_order[0].clone());
+                let mut other = f.classes[0].clone();
+                other.iter_mut().find(|t| t.code == 2).unwrap().value = "OtherClass".into();
+                f.classes.push(other);
+            }
+            "missing" => f.class_order.clear(),
+            "wrong-kind" => f.classes[0].iter_mut().find(|t| t.code == 281).unwrap().value = "1".into(),
+            "blank" => f.classes[0].iter_mut().find(|t| t.code == 2).unwrap().value.clear(),
+            "conversion" => f.version = Some("AC1024".into()),
+            _ => {
+                f.version = Some("AC1018".into());
+                d.header.set_str("ACADVER", "AC1018");
+                let o = f.objects.iter_mut().find(|o| o.kind == "ACAD_PROXY_OBJECT").unwrap();
+                o.tags.push(cadcraft_engine::doc::RawTag { code: 96, value: "5".into() });
+            }
+        }
+        let (_, report) = cadcraft_io::write_noted(&d, "old.dwg", &Default::default()).unwrap();
+        assert_eq!(json!(report), json!({"ACAD_PROXY_OBJECT":1}), "{case}");
+        let mut s = Session::empty();
+        s.open_drawing(d, "old.dwg", None);
+        assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&s, "old.dwg"), report, "{case}");
+    }
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn checked_dwg_copy_refuses_an_existing_target_and_a_missing_class() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("refused-dwg");
+    let original = dir.file("original.dwg", b"original");
+    let mut s = Session::empty();
+    s.open_drawing(legacy_drawing(1, 1), "original.dwg", Some(original.clone()));
+    let competing = dir.path_str("competing.dwg");
+    assert!(s.execute("saveas", &json!({"path":competing,"version":2018,"checkedDwgCopy":true})).is_err());
+    assert_eq!(std::fs::read(&competing).unwrap(), b"other drawing");
+    let target = dir.path_str("new.dwg");
+    for params in
+        [json!({"path":original,"version":2018}), json!({"path":target,"version":2007}), json!({"path":dir.path_str("new.dxf"),"version":2018})]
+    {
+        let mut p = params;
+        p["checkedDwgCopy"] = json!(true);
+        assert!(s.execute("saveas", &p).is_err());
+    }
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign).class_order.clear();
+    let before = s.state().unwrap().doc.clone();
+    assert!(s.execute("saveas", &json!({"path":target,"version":2018,"checkedDwgCopy":true})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    assert_eq!(s.state().unwrap().path.as_deref(), Some(original.as_str()));
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    assert!(!dir.join("new.dwg").exists());
+    assert!(!dir.join("new.dxf").exists());
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn checked_dwg_copy_stops_before_publishing_changed_data() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("changed-dwg");
+    let original = dir.file("original.dwg", b"original");
+    let mut s = Session::empty();
+    s.open_drawing(legacy_drawing(1, 1), "original.dwg", Some(original.clone()));
+    s.execute("line", &json!({"points":[[2,3],[7,8]]})).unwrap();
+    let before = s.state().unwrap().doc.clone();
+    for name in ["changed-proxy.dwg", "changed-target.dwg", "changed-owner.dwg", "changed-kind.dwg", "changed-style.dwg", "warning.dwg"] {
+        let target = dir.path_str(name);
+        let err = s.execute("saveas", &json!({"path":target,"version":2018,"checkedDwgCopy":true})).unwrap_err();
+        assert!(err.to_string().contains(if name == "warning.dwg" { "warnings" } else { "changed on DWG readback" }), "{err}");
+        assert!(!dir.join(name).exists());
+        let st = s.state().unwrap();
+        assert!(st.is_dirty());
+        assert!(std::sync::Arc::ptr_eq(&before, &st.doc));
+        assert_eq!(st.path.as_deref(), Some(original.as_str()));
+    }
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn checked_dwg_copy_accepts_a_remapped_pointer_between_named_proxies() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("linked-copy");
+    let mut d = legacy_drawing(2, 0);
+    let obj = std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.handle.0 == 0x100).unwrap();
+    obj.tags.iter_mut().find(|t| t.code == 340).unwrap().value = "101".into();
+    let mut s = Session::empty();
+    s.open_drawing(d, "source.dwg", None);
+    let target = dir.path_str("linked.dwg");
+    s.execute("saveas", &json!({"path":target,"version":2018,"checkedDwgCopy":true})).unwrap();
+    let back = cadcraft_io::read(&std::fs::read(&target).unwrap(), &target).unwrap();
+    let named = |key| back.foreign.dictionary.iter().find(|(k, _)| k == key).unwrap().1;
+    let first = back.foreign.objects.iter().find(|o| o.handle == named("Probe0")).unwrap();
+    assert!(first.tags.iter().any(|t| t.code == 340 && t.value == named("Probe1").hex()));
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn checked_dwg_copy_refuses_dangling_pointers_even_if_the_writer_replaces_them_with_null() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("dangling-copy");
+    let path = dir.file("source.dwg", b"original");
+    let mut s = Session::empty();
+    s.open_drawing(legacy_drawing(1, 0), "source.dwg", Some(path.clone()));
+    let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let obj = f.objects.iter_mut().find(|o| o.kind == "ACAD_PROXY_OBJECT").unwrap();
+    obj.tags.iter_mut().find(|t| t.code == 340).unwrap().value = "FFFFF".into();
+    for version in [2013, 2018] {
+        let target = dir.path_str("candidate.dwg");
+        let err = s.execute("saveas", &json!({"path":target,"version":version,"checkedDwgCopy":true})).unwrap_err();
+        assert!(err.to_string().contains("reference target"), "{err}");
+        assert!(!dir.join("candidate.dwg").exists());
+        assert_eq!(s.state().unwrap().path.as_deref(), Some(path.as_str()));
+        assert!(s.state().unwrap().is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    }
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn checked_dwg_copy_handles_an_entity_in_model_space() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("entity-dwg");
+    let mut s = Session::empty();
+    let d = drawing("AC1021", |owner| vec![proxy("AAA1", owner, "0", "500")]);
+    s.open_drawing(d, "entities.dwg", None);
+    let target = dir.path_str("copy.dwg");
+    s.execute("saveas", &json!({"path":target,"version":2018,"checkedDwgCopy":true})).unwrap();
+    let back = cadcraft_io::read(&std::fs::read(&target).unwrap(), &target).unwrap();
+    assert!(back.model.iter().any(|e|matches!(&e.kind,cadcraft_engine::doc::EntityKind::Unknown(u) if u.dxf_type=="ACAD_PROXY_ENTITY" && u.tags.iter().any(|t|t.code==310 && t.value=="AABB"))));
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn legacy_visualstyles_warn_only_when_downgrading_to_2007_dwg() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut drawing = legacy_drawing(0, 1);
+    std::sync::Arc::make_mut(&mut drawing.foreign).version = Some("AC1024".into());
     let mut session = Session::empty();
     session.open_drawing(drawing, "styles.dxf", None);
     assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
@@ -145,6 +402,8 @@ fn a_dwg_save_notes_the_linetypes_it_cuts() {
     let one_note = |r: &Value| matches!(r["warnings"].as_array().map(Vec::as_slice), Some([note]) if note.as_str().is_some_and(|t| t.contains("1 linetype") && t.contains("255")));
     let notes_since = |s: &Session, n: usize| s.log[n..].iter().filter(|l| l.contains("dash elements")).count();
     let dwg = dir.path_str("out.dwg");
+    assert!(s.execute("saveas", &json!({"path":dwg,"version":2018,"checkedDwgCopy":true})).is_err());
+    assert!(!dir.join("out.dwg").exists());
     let writes = [
         ("saveas", json!({ "path": dwg })),
         ("document.bytes", json!({ "format": "dwg" })),

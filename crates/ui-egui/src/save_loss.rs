@@ -2,8 +2,10 @@
 //! another program keeps (`cadcraft_engine::cmd::file::not_saved`), a DXF can't hold every solid
 //! or proxy of every version (`cadcraft_engine::cmd::file::loss_on_save`), and QSAVE replaces the file
 //! that still has it, so File ▸ Save, its shortcut or typing QSAVE says what would go first:
-//! Save Anyway / Save As... / Cancel. Save As from a DWG warning suggests DXF, which keeps the
-//! objects; File ▸ Save As suggests the user's default format. Agreeing lasts for that same loss
+//! Save Anyway / Save As... / Cancel. For supported legacy DWGs also offer a checked
+//! DWG 2018 copy. Regular Save As from a DWG warning suggests DXF; File ▸ Save As
+//! suggests the user's default format. Converting native records to DXF asks before
+//! writing the selected file. Agreeing lasts for that same loss
 //! on that same file, so later saves in the session don't ask again; the file no longer holds
 //! what was agreed to.
 //!
@@ -16,7 +18,9 @@ use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
 use cadcraft_engine::autosave::isavebak;
-use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
+use cadcraft_engine::cmd::file::{
+    DWG_NATIVE_RECORDS, Version, backup_path, drawing_version, dwg_notes, dxf_lost, loss_on_save, not_saved_as, save_keeps_current,
+};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -30,6 +34,7 @@ const MAX_NAME_CHARS: usize = 40;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     SaveAnyway,
+    CheckedDwgCopy,
     SaveAs,
     Cancel,
 }
@@ -48,6 +53,9 @@ pub struct Pending {
     loss: Accepted,
     /// The version the file would be saved in: which DXF keeps what it loses depends on it.
     version: Version,
+    checked_copy: bool,
+    /// The exact picker result for a conversion, never a QSAVE of the original.
+    save_as: Option<Value>,
 }
 
 impl Pending {
@@ -59,8 +67,14 @@ impl Pending {
     /// The objects the file wouldn't keep, as "2 MLINE, 1 3DSOLID".
     pub fn summary(&self) -> String {
         let lost = &self.loss.lost;
-        let name = |t: &str| t.chars().take(MAX_NAME_CHARS).collect::<String>();
-        let mut parts: Vec<String> = lost.iter().take(MAX_LISTED).map(|(t, n)| format!("{n} {}", name(t))).collect();
+        let item = |(t, n): (&String, &usize)| {
+            if t == DWG_NATIVE_RECORDS {
+                crate::tl!("Native DWG records").to_owned()
+            } else {
+                format!("{n} {}", t.chars().take(MAX_NAME_CHARS).collect::<String>())
+            }
+        };
+        let mut parts: Vec<String> = lost.iter().take(MAX_LISTED).map(item).collect();
         if lost.len() > MAX_LISTED {
             parts.push(crate::tf!("{count} more types", count = lost.len() - MAX_LISTED));
         }
@@ -83,29 +97,89 @@ impl CadApp {
             return false;
         }
         let version = drawing_version(&self.session, &loss.path);
-        self.save_loss = Some(Pending { loss, version });
+        // Preflight once, not on each paint. The engine checks the current host
+        // drawing again when the picker returns, then reopens the actual bytes.
+        let checked_copy = !cfg!(target_arch = "wasm32")
+            && self.services.pick_save.is_some()
+            && version < Version::R2013
+            && std::path::Path::new(&loss.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"))
+            && loss.lost.keys().all(|k| cadcraft_doc::foreign::is_proxy(k) || k.eq_ignore_ascii_case("VISUALSTYLE"))
+            && not_saved_as(st.drawing(), Version::R2018).is_empty()
+            && dwg_notes(st.drawing()).is_empty();
+        self.save_loss = Some(Pending { loss, version, checked_copy, save_as: None });
+        true
+    }
+
+    /// No DXF version can preserve a native DWG snapshot. Ask before the
+    /// picker continuation writes anything, including a brand new file.
+    pub(crate) fn hold_native_dxf_conversion(&mut self, path: &str, params: &Value) -> bool {
+        if cadcraft_doc::Format::from_path(path) != Some(cadcraft_doc::Format::Dxf) {
+            return false;
+        }
+        let Ok(st) = self.session.state() else { return false };
+        let version = params.get("version").and_then(Value::as_str).and_then(Version::parse).unwrap_or_else(|| drawing_version(&self.session, path));
+        let lost = dxf_lost(st.drawing(), version);
+        if !lost.contains_key(DWG_NATIVE_RECORDS) {
+            return false;
+        }
+        let loss = Accepted { uid: st.uid, path: path.to_owned(), lost };
+        self.save_loss = Some(Pending { loss, version, checked_copy: false, save_as: Some(params.clone()) });
         true
     }
 
     /// Answer the open warning (no-op without one).
     pub fn answer_save_loss(&mut self, choice: Choice) {
-        let Some(Pending { loss, .. }) = self.save_loss.take() else { return };
+        let Some(Pending { loss, checked_copy, save_as, .. }) = self.save_loss.take() else { return };
         // The drawing can go away, or stop being the active one, while the warning is up.
         let i = self.session.docs.iter().position(|d| d.uid == loss.uid);
         match (choice, i) {
             (Choice::Cancel, _) | (_, None) => self.session.echo(crate::tf!("Save cancelled: {path} was not changed.", path = loss.path)),
+            (Choice::CheckedDwgCopy, Some(i)) => {
+                if !checked_copy {
+                    return;
+                }
+                self.activate_doc(i);
+                let stem = std::path::Path::new(&loss.path).file_stem().and_then(|s| s.to_str()).unwrap_or("Drawing");
+                let answer = self.pick_then(crate::Pick::Save(format!("{stem}-2018.dwg")), move |app, path| {
+                    if !app.session.state().is_ok_and(|st| st.uid == loss.uid && st.path.as_ref() == Some(&loss.path)) {
+                        return Err(crate::tl!("The active drawing changed. Start the save again.").to_string());
+                    }
+                    if std::path::Path::new(&path).extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("dwg"))
+                        || std::path::Path::new(&path).exists()
+                    {
+                        return Err(crate::tl!("Choose a new .dwg file name. The original was not changed.").to_string());
+                    }
+                    let saved = app
+                        .run("saveas", json!({"path":path,"version":2018,"checkedDwgCopy":true}))
+                        .map_err(|_| crate::tl!("The checked DWG copy was not saved. See the command history for details.").to_string())?;
+                    app.set_status(crate::tl!("DWG 2018 copy saved. Check its appearance and editing in the original application."));
+                    Ok(saved)
+                });
+                if let Some(Err(message)) = answer {
+                    self.set_status(message);
+                }
+            }
             (Choice::SaveAs, Some(i)) => {
                 self.activate_doc(i);
-                // A DWG warning says DXF keeps the objects, so this dialog suggests DXF. A DXF
-                // warning is about an older version, and File ▸ Save As passes no format, so both
-                // keep suggesting the user's default.
-                let dxf = std::path::Path::new(&loss.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
-                let params = if dxf { Value::Null } else { json!({ "format": "dxf" }) };
+                // Suggest a format that can carry the data without changing preferences.
+                let params = if loss.lost.contains_key(DWG_NATIVE_RECORDS) {
+                    json!({ "format": "dwg" })
+                } else if cadcraft_doc::Format::from_path(&loss.path) == Some(cadcraft_doc::Format::Dxf) {
+                    Value::Null
+                } else {
+                    json!({ "format": "dxf" })
+                };
                 let _ = self.run("ui.saveas", params);
             }
             (Choice::SaveAnyway, Some(i)) => {
                 self.activate_doc(i);
                 let path = loss.path.clone();
+                if let Some(params) = save_as {
+                    if !self.hold_changed_save(&path, crate::save_changed::Save::SaveAs(params.clone())) && self.run("saveas", params).is_ok() {
+                        self.save_loss_accepted = Some(loss);
+                    }
+                    return;
+                }
                 self.save_loss_accepted = Some(loss);
                 // A file another program changed meanwhile is asked about next.
                 if !self.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
@@ -163,30 +237,54 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
     let backup = backup_path(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut choice = None;
     crate::modal::instant(ctx, egui::Id::unique("cc_save_loss_prompt")).show(ctx, |ui| {
-        ui.set_width(420.0);
+        ui.set_width(if pending.checked_copy { 510.0 } else { 420.0 });
         ui.label(RichText::new(crate::tf!("Saving {name} will remove content", name = file)).strong());
         ui.add_space(4.0);
-        ui.label(crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()));
-        let keeps = match keeps_hint(path, &pending.loss.lost, pending.version) {
-            Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
+        let is_dwg = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dwg"));
+        if is_dwg {
+            ui.label(crate::tf!("Saving as DWG {version} would omit: {objects}.",version = pending.version.year(), objects = pending.summary()));
+        } else {
+            ui.label(crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()));
+        }
+        let keeps = if pending.loss.lost.contains_key(DWG_NATIVE_RECORDS) {
+            crate::tl!("DXF cannot preserve native DWG records such as document properties, file dependencies or plug-in data. A visible preview does not guarantee editing in the original plug-in. Keep the original DWG.")
+        } else if pending.checked_copy {
+            crate::tl!("Save under a new name as DWG 2018. Proxy data and visual style names and types are checked before writing. Verify the result in the original application.")
+        } else if is_dwg && pending.loss.lost.keys().any(|k| cadcraft_doc::foreign::is_proxy(k)) {
+            crate::tl!("Some proxy data may not survive conversion. Keep the original and verify a separate copy in the original application.")
+        } else {
+            match keeps_hint(path, &pending.loss.lost, pending.version) {
+                Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
+            }
         };
         ui.label(RichText::new(keeps).color(t.text_dim));
-        let on_disk = if save_keeps_current(path) {
-            crate::tf!("The current file is kept as {name} until the next save.", name = backup)
-        } else if isavebak() {
-            crate::tf!("The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.", name = backup)
-        } else {
-            crate::tl!("Backup copies are off, so the current file will be replaced.").to_string()
-        };
-        ui.label(RichText::new(on_disk).color(t.text_dim));
+        if pending.save_as.is_none() || path.exists() {
+            let on_disk = if save_keeps_current(path) {
+                crate::tf!("The current file is kept as {name} until the next save.", name = backup)
+            } else if isavebak() {
+                crate::tf!("The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.", name = backup)
+            } else {
+                crate::tl!("Backup copies are off, so the current file will be replaced.").to_string()
+            };
+            let on_disk = if pending.checked_copy { crate::tf!("If you choose Save Anyway: {backup}", backup = on_disk) } else { on_disk };
+            ui.label(RichText::new(on_disk).color(t.text_dim));
+        }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let size = vec2(96.0, 22.0);
-            let save_as = ui.add(egui::Button::new(RichText::new(crate::tl!("Save As...")).color(t.text)).fill(t.accent).min_size(size));
-            if save_as.clicked() {
+            let primary = |label| egui::Button::new(RichText::new(label).color(t.text)).fill(t.accent).min_size(size);
+            let save_as = if pending.checked_copy {
+                if ui.add(primary(crate::tl!("Save as DWG 2018..."))).clicked() {
+                    choice = Some(Choice::CheckedDwgCopy);
+                }
+                egui::Button::new(crate::tl!("Save as DXF..."))
+            } else {
+                primary(crate::tl!("Save As..."))
+            };
+            if ui.add(save_as.min_size(size)).clicked() {
                 choice = Some(Choice::SaveAs);
             }
             if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {

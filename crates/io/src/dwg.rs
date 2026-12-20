@@ -1,0 +1,153 @@
+//! DWG routing. Only the compatibility branch touches DXF; the public DXF reader and writer
+//! do not interpret native model frames, merge markers or source bytes.
+use crate::{
+    Drawing, IoError, ReadControl, Result, SourceRead, Version, cadcraft_dwg_message, dwg_delta, dwg_error, dxf_read, dxf_write, save_version,
+};
+use cadcraft_doc::{Entity, EntityKind, read_control::ReadStage};
+use craft_dwg::delta::Shape;
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod direct;
+
+pub(super) fn shape(e: &Entity) -> Option<Shape> {
+    let xyz = |p: cadcraft_geom::Vec3| [p.x, p.y, p.z];
+    match &e.kind {
+        EntityKind::Line(l) => Some(Shape::Line(xyz(l.a), xyz(l.b))),
+        EntityKind::Circle(c) => Some(Shape::Circle(xyz(c.center), c.radius)),
+        EntityKind::Arc(a) => Some(Shape::Arc(xyz(a.center), a.radius, a.start, a.end)),
+        EntityKind::Point(p) if p.angle == 0.0 => Some(Shape::Point(xyz(p.p))),
+        _ => None,
+    }
+}
+
+pub(super) fn read(bytes: &[u8], control: &ReadControl) -> Result<SourceRead> {
+    control.stage(ReadStage::ConvertingDwg);
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let decoded = craft_dwg::direct::open(bytes);
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    let decoded = craft_dwg::decode_with_records(bytes, craft_dwg::Limits::DEFAULT);
+    #[cfg(test)]
+    if crate::CANCEL_IN_DECODE.with(std::cell::Cell::get) {
+        control.cancel();
+    }
+    // A cancel that came while the DWG was converted wins over the conversion's own failure.
+    if control.cancelled() {
+        return Err(IoError::Cancelled);
+    }
+    let decoded = decoded.map_err(dwg_error)?;
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let (decoded, reason) = match decoded {
+        craft_dwg::direct::Opened::Native(ref model) | craft_dwg::direct::Opened::Source { ref model, .. } if !direct::supported(model) => {
+            (craft_dwg::decode_with_records(bytes, craft_dwg::Limits::DEFAULT).map_err(dwg_error)?, "host-projection")
+        }
+        craft_dwg::direct::Opened::Native(model) => {
+            return Ok(SourceRead { drawing: direct::drawing(model, control)?, bridge: None, dwg_admission: Some("standalone-exact") });
+        }
+        craft_dwg::direct::Opened::Source { model, exact } => {
+            let marker = model.profile.marker();
+            let mut d = direct::drawing(model, control)?;
+            let code = craft_dwg::version(bytes).ok_or_else(|| IoError::Format("DWG: invalid source version".into()))?;
+            d.header.set_str("ACADVER", &code);
+            if !exact {
+                d.read_notes.push(craft_dwg::direct::UNVERIFIED.into());
+            }
+            let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+            foreign.dwg_records = marker.into();
+            foreign.dwg_source = bytes.into();
+            return Ok(SourceRead { drawing: d, bridge: None, dwg_admission: Some(if exact { "source-exact" } else { "source-view-only" }) });
+        }
+        craft_dwg::direct::Opened::Compatibility(view) => {
+            let reason = view.fallback.map_or("not-probed", craft_dwg::Fallback::code);
+            (view, reason)
+        }
+    };
+    #[cfg(all(target_os = "freebsd", target_arch = "aarch64"))]
+    let reason = "not-probed";
+    let craft_dwg::Conversion { bytes: dxf, notes, records, .. } = decoded;
+    let mut d = read_bridge(&dxf, control)?;
+    if !records.is_empty() {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        if craft_dwg::delta::required(&records) {
+            foreign.dwg_source = bytes.into();
+        }
+        foreign.dwg_records = records.into();
+    }
+    d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
+    Ok(SourceRead {
+        drawing: d,
+        bridge: Some(dxf),
+        #[cfg(not(target_arch = "wasm32"))]
+        dwg_admission: Some(reason),
+    })
+}
+
+pub(super) fn read_bridge(dxf: &[u8], control: &ReadControl) -> Result<Drawing> {
+    let d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
+        IoError::Cancelled => IoError::Cancelled,
+        e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
+    })?;
+    if control.cancelled() { Err(IoError::Cancelled) } else { Ok(d) }
+}
+
+fn default_dwg(d: &Drawing) -> Version {
+    if d.foreign.dwg_source.is_empty() { save_version(d).max(Version::R2004) } else { save_version(d) }
+}
+
+/// Explicit corpus opt-in only. Exercise a real edit through CREATE/REVISE,
+/// never MERGE or a compatibility writer. No candidate is delivered to disk.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+pub(super) fn probe_edit(d: &Drawing, original: &[u8]) -> &'static str {
+    let mut edited = d.clone();
+    let scale = if d.header.f64("LTSCALE", 1.) == 1. { 2. } else { 1. };
+    edited.header.set_f64("LTSCALE", scale);
+    let version = default_dwg(d);
+    let Ok(Some(bytes)) = native_bytes(&edited, version) else { return "native-write-failed" };
+    if bytes == original || bytes.get(..6) != original.get(..6) {
+        return "unchanged-or-version-mismatch";
+    }
+    let Ok(back) = read(&bytes, &ReadControl::default()) else { return "native-reopen-failed" };
+    if back.bridge.is_some() || !matches!(back.dwg_admission, Some("standalone-exact" | "source-exact")) {
+        return "native-reopen-not-exact";
+    }
+    if !d.foreign.dwg_source.is_empty() {
+        std::sync::Arc::make_mut(&mut edited.foreign).dwg_source = bytes.into();
+    }
+    if edited != back.drawing {
+        return "edit-mismatch";
+    }
+    "ltscale-verified"
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn native_bytes(d: &Drawing, version: Version) -> Result<Option<Vec<u8>>> {
+    if craft_dwg::direct::Profile::from_marker(&d.foreign.dwg_records).is_some() {
+        return direct::revise(d, version).map(Some);
+    }
+    if version == Version::R2018
+        && let Some(model) = direct::model(d)
+    {
+        return craft_dwg::direct::write(&model).map_err(dwg_error);
+    }
+    Ok(None)
+}
+
+pub(super) fn write(d: &Drawing, version: Option<Version>) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
+    let version = version.unwrap_or_else(|| default_dwg(d));
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    if let Some(bytes) = native_bytes(d, version)? {
+        return Ok((bytes, Default::default()));
+    }
+    // Native preservation takes precedence. Never reconstruct an opaque source from a simple view.
+    if !d.foreign.dwg_source.is_empty() || craft_dwg::delta::required(&d.foreign.dwg_records) {
+        return dwg_delta::write(d, version).map(|bytes| (bytes, Default::default()));
+    }
+    // The compatibility encoder restores verified native records outside the bridge DXF.
+    let (bridge, omitted) = dxf_write::dwg_bridge(d, version);
+    let (bytes, mut unwritten) =
+        craft_dwg::encode_with_records(bridge.as_bytes(), version.code(), d.foreign.version.as_deref(), &d.foreign.dwg_records).map_err(dwg_error)?;
+    for (kind, omitted) in omitted {
+        let count = unwritten.entry(kind).or_default();
+        *count = count.saturating_add(omitted);
+    }
+    Ok((bytes, unwritten))
+}

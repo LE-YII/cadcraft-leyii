@@ -336,7 +336,9 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         let ordinate = matches!(nd.kind, DimKind::Ordinate { .. });
         for name in POINTS {
             if !(moved.iter().any(|m| m == name) || ordinate && name == "defpt")
-                && !(linear && (name == "p13" || name == "p14"))
+                // Only the dimension line follows automatically: p13/p14 may be free,
+                // and p15/p16 are not definition points of a linear dimension.
+                && (!linear || name == "defpt")
                 && let Some(slot) = def_point_mut(&mut nd, name)
             {
                 slot.x += first.x;

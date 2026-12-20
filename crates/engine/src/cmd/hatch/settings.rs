@@ -210,7 +210,15 @@ impl HatchSettings {
             background: None,
             // A user-defined hatch's families come from its angle, spacing and double flag, not
             // from a pattern definition; any other hatch takes the loaded pattern's, if any.
-            pattern_lines: if user_defined { cadcraft_doc::library::user_defined_lines(self.double) } else { self.lines.clone() },
+            // A gradient is a solid, not the unrelated HPNAME pattern that was
+            // current when the command ran. It has no PAT rows to transform.
+            pattern_lines: if self.gradient.is_some() {
+                Vec::new()
+            } else if user_defined {
+                cadcraft_doc::library::user_defined_lines(self.double)
+            } else {
+                self.lines.clone()
+            },
             pixel_size: None,
         })
     }

@@ -22,6 +22,9 @@ mod common;
 #[cfg(test)]
 pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;
+#[cfg(test)]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_stages;
 mod entity;
 mod header;
 mod layout;
@@ -229,9 +232,15 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+    let (mut tags, unwritten) = dwg_view(d, dwg);
+    bridge_markers(&mut tags);
+    (craft_dxf::write_ascii(&tags), unwritten)
+}
+
+fn dwg_view(d: &Drawing, dwg: Version) -> (Vec<Tag>, craft_dwg::Unwritten) {
     let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
     let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 {
+    if dwg == Version::R2007 && d.foreign.version.as_deref() != Some(dwg.code()) {
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             let mut source = d.clone();
@@ -240,22 +249,47 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
             unwritten.insert("VISUALSTYLE".into(), omitted);
         }
     }
-    bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), unwritten)
-}
-
-/// Version-specific DWG compatibility omissions, counted from the actual saved view.
-/// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
-pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
-    let mut lost = craft_dwg::Unwritten::new();
-    if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
-        let omitted = legacy_visualstyles_kept(d, &kept);
-        if omitted != 0 {
-            lost.insert("VISUALSTYLE".into(), omitted);
+    if dwg < Version::R2013 {
+        // Count exactly what made it through class selection, placement and owner pruning.
+        let (mut objects, mut entities) = legacy_proxy_counts(&d.committed());
+        if objects != 0 || entities != 0 {
+            for t in tags.iter().filter(|t| t.code == 0) {
+                let Some(kind) = t.str_ref() else { continue };
+                if kind.trim().eq_ignore_ascii_case("ACAD_PROXY_OBJECT") {
+                    objects = objects.saturating_sub(1);
+                } else if kind.trim().eq_ignore_ascii_case("ACAD_PROXY_ENTITY") {
+                    entities = entities.saturating_sub(1);
+                }
+            }
+            for (kind, n) in [("ACAD_PROXY_OBJECT", objects), ("ACAD_PROXY_ENTITY", entities)] {
+                if n != 0 {
+                    unwritten.insert(kind.into(), n);
+                }
+            }
         }
     }
-    lost
+    (tags, unwritten)
+}
+
+fn legacy_proxy_counts(d: &Drawing) -> (usize, usize) {
+    let objects = d.foreign.objects.iter().filter(|o| o.kind.trim().eq_ignore_ascii_case("ACAD_PROXY_OBJECT")).count();
+    let entities = crate::dxf_raw::all_entities(d)
+        .filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type.trim().eq_ignore_ascii_case("ACAD_PROXY_ENTITY")))
+        .count();
+    (objects, entities)
+}
+
+/// Version-specific DWG omissions. Includes all pre-2013 proxies; the engine falls back
+/// to its conservative estimate only when the host has no compatibility hook.
+pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    if version >= Version::R2013 {
+        return craft_dwg::Unwritten::new();
+    }
+    let downgrade = version == Version::R2007 && d.foreign.version.as_deref() != Some(version.code());
+    if legacy_proxy_counts(d) == (0, 0) && !(downgrade && d.foreign.objects.iter().any(legacy_visual_style)) {
+        return craft_dwg::Unwritten::new();
+    }
+    dwg_view(d, version).1
 }
 
 /// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
@@ -281,7 +315,7 @@ fn legacy_visualstyles_kept(d: &Drawing, kept: &HashSet<cadcraft_doc::Handle>) -
 }
 
 /// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
-/// property pairs. The bridge cannot faithfully save this layout as a 2007 DWG.
+/// property pairs. Only same-version 2007 saves get checked legacy output.
 fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
         return false;

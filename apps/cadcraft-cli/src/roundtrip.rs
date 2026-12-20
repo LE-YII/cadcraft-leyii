@@ -53,7 +53,8 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
         // A folder it couldn't read isn't an empty one.
         return Err(if missed.is_empty() { RoundtripError::Empty(root) } else { RoundtripError::Strict(missed) }.into());
     }
-    let mut opts = corpus::CorpusOptions { cross_format: !a.same_format, census: !a.no_census, ..Default::default() };
+    let mut opts =
+        corpus::CorpusOptions { cross_format: !a.same_format, census: !a.no_census, probe_native_edit: a.require_native_dwg, ..Default::default() };
     opts.compare.abs_tol = a.tolerance;
     if a.keep_saved {
         opts.keep_saved = Some(out.join("saved"));
@@ -82,8 +83,12 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
     io.outln(format_args!("        {}", json.display()));
     // CADCRAFT_CORPUS_STRICT=1: a file that doesn't open, save or reopen, or records a writer
     // leaves out, fail the run (the report is written first).
-    if std::env::var("CADCRAFT_CORPUS_STRICT").is_ok_and(|v| v == "1") {
-        let mut failed = report.strict_failures();
+    let strict = std::env::var("CADCRAFT_CORPUS_STRICT").is_ok_and(|v| v == "1");
+    if strict || a.require_native_dwg {
+        let mut failed = if strict { report.strict_failures() } else { Vec::new() };
+        if a.require_native_dwg {
+            failed.extend(report.native_dwg_failures());
+        }
         failed.extend(missed);
         if !failed.is_empty() {
             return Err(CliError::from(RoundtripError::Strict(failed)));

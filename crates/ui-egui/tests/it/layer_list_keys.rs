@@ -101,3 +101,32 @@ fn each_row_button_names_its_layer() {
         }
     }
 }
+
+#[test]
+fn typing_in_the_layer_popup_then_clicking_the_canvas_sets_the_current_layer() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({"name": "WALL"})).unwrap();
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::ComboBox, "0").click();
+    steps(&mut h, 3);
+    h.input_mut().events.push(egui::Event::Text("w".into()));
+    tap(&mut h, Key::W);
+    assert!(h.state().cmd.buffer.is_empty());
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "0");
+    let pos = egui::pos2(800., 500.);
+    h.hover_at(pos);
+    steps(&mut h, 2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        steps(&mut h, 2);
+    }
+    assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "WALL");
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+}

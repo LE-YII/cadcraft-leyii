@@ -3,8 +3,10 @@
 //! no file system, saved files reach the user through the host's [`crate::cmd::file::set_deliver`].
 
 mod backup;
+mod checked_copy;
 /// COMPARE (drawing comparison).
 pub mod compare;
+mod dwg2000;
 mod hooks;
 mod loss;
 mod open;
@@ -25,6 +27,7 @@ use serde_json::{Value, json};
 pub(crate) use backup::backup;
 pub use backup::{backup_path, completeness, looks_complete, looks_like_drawing, save_keeps_current};
 pub use craft_dxf::Version;
+pub use dwg2000::UNSUPPORTED as DWG_2000_UNSUPPORTED;
 #[cfg(test)]
 pub(super) use hooks::install_test_io;
 #[cfg(test)]
@@ -37,7 +40,7 @@ pub use hooks::{
 };
 pub(crate) use hooks::{plot_noted, write_noted};
 pub(super) use loss::report_loss;
-pub use loss::{drawing_version, drops_unknown, loss_on_save, not_saved, not_saved_as, not_saved_message};
+pub use loss::{DWG_NATIVE_RECORDS, drawing_version, drops_unknown, dxf_lost, loss_on_save, not_saved, not_saved_as, not_saved_message};
 pub(crate) use loss::{lost_message, lost_writing, own_version, report_dwg_notes, report_lost, report_notes};
 #[cfg(windows)]
 pub use open::read_desktop;
@@ -86,7 +89,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "Save As..."])
             .key("Cmd+Shift+S")
             .params(
-                "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file), overwrite?: bool}",
+                "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file), overwrite?: bool, checkedDwgCopy?: bool (new DWG 2013/2018 file only; verify proxy payloads and visual style names/types before writing)}",
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),

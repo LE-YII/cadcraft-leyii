@@ -2,8 +2,8 @@
 //! and commit the new identity and saved state only after delivery succeeds.
 #[cfg(target_arch = "wasm32")]
 use super::deliver;
-use super::loss::{drawing_version, not_saved_as, report_notes, report_saved};
-use super::{IoHooks, SaveAs, Version, base64_encode, file_name, io, is_drawing_file, is_dxf_file, write_as, write_noted};
+use super::loss::{drawing_version, lost_writing, own_version, report_notes, report_saved};
+use super::{IoHooks, SaveAs, Version, base64_encode, checked_copy, file_name, io, is_drawing_file, is_dxf_file, write_as, write_noted};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{MAX_DRAWING_BYTES, backup};
 use crate::cmd::{bad, plotstyle_folder, str_param};
@@ -74,13 +74,29 @@ pub(in crate::cmd) fn encode_output(hooks: &IoHooks, d: &Drawing, cmd: &str, pat
     r.map_err(|e| bad(cmd, e))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveMode {
+    Normal,
+    Overwrite,
+    CheckedDwgCopy,
+}
+
 /// `overwrite`: save over the drawing's own file although another program changed it.
-fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
-    match p.get("overwrite") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(bad(cmd, "`overwrite` must be true or false")),
+fn save_mode(cmd: &str, p: &Value) -> Result<SaveMode> {
+    let overwrite = match p.get("overwrite") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err(bad(cmd, "`overwrite` must be true or false")),
+    };
+    if cmd == "saveas" {
+        match p.get("checkedDwgCopy") {
+            None | Some(Value::Null | Value::Bool(false)) => (),
+            Some(Value::Bool(true)) if overwrite => return Err(bad(cmd, "checkedDwgCopy cannot overwrite an existing file")),
+            Some(Value::Bool(true)) => return Ok(SaveMode::CheckedDwgCopy),
+            _ => return Err(bad(cmd, "`checkedDwgCopy` must be true or false")),
+        }
     }
+    Ok(if overwrite { SaveMode::Overwrite } else { SaveMode::Normal })
 }
 
 /// Whether `a` and `b` name the same file: the same text, or the same file once resolved
@@ -89,6 +105,18 @@ fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
 fn same_file(a: &str, b: &str) -> bool {
     std::path::Path::new(a) == std::path::Path::new(b)
         || (crate::file_access::check_read(a).is_ok() && matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b))
+}
+
+/// Also used by preflight. Never resolve a destination outside the write roots.
+pub(super) fn same_drawing_path(own: &str, path: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        own == path || (crate::file_access::check_write(path).is_ok() && same_file(own, path))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        own == path
+    }
 }
 
 /// A read-only tab stays read-only even after the other writer closes. Check the
@@ -170,21 +198,47 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
+fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode) -> Result<(usize, Vec<String>)> {
+    let checked = mode == SaveMode::CheckedDwgCopy;
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
     }
     #[cfg(not(target_arch = "wasm32"))]
     check_output(s, cmd, path)?;
+    if checked {
+        checked_copy::check_target(path, opts)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if s.state()?.path.as_deref().is_some_and(|own| same_file(own, path)) {
+            return Err(bad(cmd, "choose a new path for the checked DWG copy"));
+        }
+    }
     #[cfg(windows)]
     let protected = is_drawing_file(path) && (s.protect_drawings || !matches!(s.state()?.access, crate::drawlock::Access::Unmanaged));
     #[cfg(windows)]
     let own = protected && s.state()?.path.as_deref().is_some_and(|p| same_file(p, path));
-    check_disk(s, cmd, path, overwrite)?;
+    check_disk(s, cmd, path, mode == SaveMode::Overwrite)?;
     // Save the host drawing even in the Block Editor. Images show the active view.
     let st = s.state()?;
     let snapshot = if is_drawing_file(path) { plotstyle_folder::save_snapshot(st.drawing()) } else { st.doc.clone() };
+    if cmd == "save" && opts.version == Some(Version::R2000) && super::dwg2000::requires_newer_version(&snapshot) {
+        return Err(bad(cmd, super::dwg2000::UNSUPPORTED));
+    }
     let (bytes, notes) = write_bytes(&snapshot, cmd, path, opts)?;
+    if cmd == "save"
+        && let Some(version) = opts.version
+        && !bytes.starts_with(version.code().as_bytes())
+    {
+        return Err(bad(cmd, "the DWG writer did not return the requested version"));
+    }
+    if checked {
+        checked_copy::verify(&snapshot, path, &bytes, opts)?;
+    }
+    // A native merge may involve multiple isolated reads. Check again before
+    // delivery, not only before starting that work. Explicit overwrite keeps
+    // its normal semantics; no external file ever becomes the merge base.
+    if !snapshot.foreign.dwg_source.is_empty() {
+        check_disk(s, cmd, path, mode == SaveMode::Overwrite)?;
+    }
     #[cfg(windows)]
     let n = if protected {
         use crate::drawlock::Access;
@@ -197,7 +251,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
                 Err(e) => return Err(bad(cmd, format!("{path}: {e}"))),
             }
         };
-        let result = commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, Some(&mut lease)));
+        let result = commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked, Some(&mut lease)));
         if own || result.is_ok() {
             s.state_mut()?.access = lease;
             if s.state()?.read_only() {
@@ -206,10 +260,10 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
         result?
     } else {
-        commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, None))?
+        commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked, None))?
     };
     #[cfg(not(windows))]
-    let n = commit_save(s, path, &bytes, snapshot, store)?;
+    let n = commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked))?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
         st.binary_dxf = opts.binary;
@@ -230,10 +284,19 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
 /// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
-fn store(path: &str, bytes: &[u8], #[cfg(windows)] lease: Option<&mut crate::drawlock::Access>) -> Result<()> {
+fn store(path: &str, bytes: &[u8], checked: bool, #[cfg(windows)] lease: Option<&mut crate::drawlock::Access>) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
+        if checked {
+            let target = std::path::Path::new(path);
+            checked_copy::publish(target, bytes)?;
+            #[cfg(windows)]
+            if let Some(lease) = lease {
+                *lease = crate::drawlock::Access::acquire(target).unwrap_or(crate::drawlock::Access::ReadOnly);
+            }
+            return Ok(());
+        }
         // A file in a folder still to be made has nothing to back up.
         if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
             backup(std::path::Path::new(path))
@@ -250,6 +313,9 @@ fn store(path: &str, bytes: &[u8], #[cfg(windows)] lease: Option<&mut crate::dra
     }
     #[cfg(target_arch = "wasm32")]
     {
+        if checked {
+            return Err(bad("saveas", "checked DWG copies require the desktop app"));
+        }
         let name = file_name(path);
         let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
         deliver(&name, "application/octet-stream", bytes).map_err(|e| bad("save", format!("{name}: {e}")))
@@ -292,22 +358,23 @@ pub(super) fn run_qsave(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    save_reporting(s, &path, None, overwrite_param("qsave", p)?)
+    save_reporting(s, &path, None, save_mode("qsave", p)?)
 }
 
 pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = save_options("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?;
-    save_reporting(s, path, Some(opts), overwrite_param("saveas", p)?)
+    save_reporting(s, path, Some(opts), save_mode("saveas", p)?)
 }
 
 pub(super) fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let path = format!("drawing.{fmt}");
-    let version = opts.version.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = not_saved_as(s.doc()?, version);
-    let d: &Drawing = if is_drawing_file(&path) { s.state()?.drawing() } else { s.doc()? };
+    let drawing = s.state()?.drawing();
+    let version = opts.version.unwrap_or_else(|| own_version(drawing, &path));
+    let lost = lost_writing(drawing, &path, version);
+    let d: &Drawing = if is_drawing_file(&path) { drawing } else { s.doc()? };
     let (bytes, notes) = write_bytes(d, "document.bytes", &path, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
@@ -342,16 +409,31 @@ pub(in crate::cmd) fn report_new_folder(s: &mut Session, r: &mut Value, folder: 
 
 /// QSAVE inherits the encoding of the open drawing. SAVEAS has explicit options
 /// (even when all default) and reports the chosen format in its response.
-fn save_reporting(s: &mut Session, path: &str, requested: Option<SaveAs>, overwrite: bool) -> Result<Value> {
+fn save_reporting(s: &mut Session, path: &str, requested: Option<SaveAs>, mode: SaveMode) -> Result<Value> {
+    let checked = mode == SaveMode::CheckedDwgCopy;
+    let st = s.state()?;
+    let default = own_version(st.drawing(), path);
     let (cmd, opts) = match requested {
         Some(opts) => ("saveas", opts),
-        None => ("save", SaveAs { binary: s.state()?.binary_dxf && is_dxf_file(path), ..SaveAs::default() }),
+        None => {
+            let inherited = drawing_version(s, path);
+            // Keep the ordinary writer (including its notes) unless the actual
+            // disk format differs from the default, notably for AC1015.
+            let version = (inherited != default).then_some(inherited);
+            ("save", SaveAs { version, binary: st.binary_dxf && is_dxf_file(path), ..SaveAs::default() })
+        }
     };
-    let version = opts.version.unwrap_or_else(|| drawing_version(s, path));
-    let lost = not_saved_as(s.doc()?, version);
+    let version = opts.version.unwrap_or(default);
+    let lost = lost_writing(st.drawing(), path, version);
+    if checked && (!lost.is_empty() || !super::dwg_notes(st.drawing()).is_empty()) {
+        return Err(bad(cmd, "the requested DWG version would still omit or truncate data; no copy was saved"));
+    }
     let folder = new_folder(path);
-    let (n, notes) = save_as(s, cmd, path, &opts, overwrite)?;
+    let (n, notes) = save_as(s, cmd, path, &opts, mode)?;
     let mut r = saved(path, n);
+    if checked {
+        r["checkedDwgCopy"] = json!(true);
+    }
     report_notes(s, &mut r, notes);
     if requested.is_some() && is_drawing_file(path) {
         r["version"] = json!(version.year());

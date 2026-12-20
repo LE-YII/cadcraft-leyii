@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
-# Patched third-party crates under [patch.crates-io], not ours to lint or test.
-exclude = ["vendor/wgpu-hal", "vendor/craft-ui-panels"]
+# Patched third-party crates, not workspace members.
+exclude = ["vendor/wgpu-hal", "vendor/craft-ui-panels", "vendor/craft-dwg"]
 # default-members
 
 [workspace.package]
@@ -144,8 +144,9 @@ lto = "thin"
 codegen-units = 16
 debug = 0
 
-# Localized floating-window commands (see vendor/craft-ui-panels/CADCRAFT.md).
+# Local patches: see vendor/{craft-ui-panels,craft-dwg}/CADCRAFT.md.
 [patch."https://github.com/storytold/craft-libs"]
+craft-dwg = { path = "vendor/craft-dwg" }
 craft-ui-panels = { path = "vendor/craft-ui-panels" }
 
 # PDF backends for craft-pdf: pinned to the same reviewed craft-libs revision as craft-pdf itself
