@@ -1,7 +1,7 @@
 //! Compact grouped plot form. The footer lives outside the scroll area on small displays.
 use super::{
     EDIT_TABLE, MODEL_AREAS, NEW_TABLE, PageChange, PageChoices, PlotPresets, PlotState, RichText, Stroke, Tokens, apply_page_change, area_label,
-    device_label, device_selector, expr_field, paper_selector, parse_ratio, sheet_sketch, style_selector, vec2,
+    device_label, device_selector, paper_selector, sheet_sketch, style_selector, vec2,
 };
 
 const LEFT: f32 = 516.;
@@ -51,39 +51,15 @@ fn placement(ui: &mut egui::Ui, st: &mut PlotState, supported: bool) {
     });
 }
 
-fn scale(ui: &mut egui::Ui, st: &mut PlotState, label: egui::Id) {
-    const RATIOS: &[&str] =
-        &["1:1", "1:2", "1:5", "1:10", "1:20", "1:25", "1:50", "1:75", "1:100", "1:150", "1:200", "1:250", "1:500", "1:1000", "2:1", "5:1", "10:1"];
+fn scale(ui: &mut egui::Ui, st: &mut PlotState, choices: &PageChoices, unit_mm: f64) {
+    let salt = super::plot_salt(st);
     let p = &mut st.page;
     ui.checkbox(&mut p.scale_to_fit, crate::tl!("Fit to paper"));
-    ui.add_enabled_ui(!p.scale_to_fit, |ui| {
-        let ratio = RATIOS.iter().copied().find(|r| parse_ratio(r) == Some(p.scale));
-        egui::ComboBox::from_id_salt("plot_ratios")
-            .width(ui.available_width())
-            .selected_text(ratio.unwrap_or(crate::tl!("Custom")))
-            .show_ui(ui, |ui| {
-                for &r in RATIOS {
-                    if ui.selectable_label(ratio == Some(r), r).clicked()
-                        && let Some(v) = parse_ratio(r)
-                    {
-                        p.scale = v;
-                    }
-                }
-            })
-            .response
-            .labelled_by(label);
-        ui.horizontal(|ui| {
-            let custom = ui.label(crate::tl!("Custom"));
-            if let Some(v) =
-                expr_field(ui, ui.make_persistent_id("plot_scale"), &ratio.map(str::to_owned).unwrap_or_else(|| p.scale.to_string()), Some(custom.id))
-                    .and_then(|t| parse_ratio(&t))
-            {
-                p.scale = v;
-            }
-        });
-    })
-    .response
-    .on_hover_text(crate::tl!("Paper units per drawing unit, or a ratio such as 1:50"));
+    egui::Grid::new(salt.with("scale_grid")).num_columns(2).min_col_width(0.).show(ui, |ui| {
+        if let Some(v) = super::plot_scale::rows(ui, salt, (p.scale, unit_mm), &choices.scales, !p.scale_to_fit, false) {
+            p.scale = v;
+        }
+    });
 }
 
 fn area(ui: &mut egui::Ui, st: &mut PlotState, label: egui::Id) -> bool {
@@ -130,7 +106,7 @@ pub(super) fn show(
     let screen = ui.ctx().content_rect().size();
     let height = (screen.y - 136.).clamp(110., 450.);
     ui.set_width((screen.x - 46.).clamp(280., WIDTH + 12.));
-    let salt = egui::Id::unique(("plot", st.target.as_str()));
+    let salt = super::plot_salt(st);
     let mut menu = None;
     let mut pick = false;
     let model = st.target == "Model";
@@ -161,6 +137,13 @@ pub(super) fn show(
                         if let Some((k, v)) = paper_selector(ui, salt, &st.page, choices, id, ui.available_width()) {
                             apply_page_change(&mut st.page, k, &v);
                         }
+                        let custom = device.is_none_or(|dev| !dev.system) && cadcraft_engine::cmd::plotters::custom_paper(device, &st.page);
+                        let unit = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
+                        egui::Grid::new(salt.with("size_grid")).num_columns(2).show(ui, |ui| {
+                            if let Some(value) = super::custom_size_fields(ui, salt, &st.page, unit, custom) {
+                                apply_page_change(&mut st.page, "size", &value);
+                            }
+                        });
                     });
                     group(ui, crate::tl!("Number of copies"), 150., 66., |ui, id| {
                         ui.add_enabled(device.is_some_and(|dv| dv.system), egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(id);
@@ -176,10 +159,17 @@ pub(super) fn show(
                         }
                     });
                     column(ui, HALF, |ui| {
-                        group(ui, crate::tl!("Plot scale"), HALF, 199., |ui, id| {
-                            scale(ui, st, id);
+                        group(ui, crate::tl!("Plot scale"), HALF, 199., |ui, _| {
+                            let unit = if model {
+                                cadcraft_render::paper::model_unit_mm(&st.page)
+                            } else {
+                                cadcraft_render::paper::page_unit_mm(d, &st.page)
+                            };
+                            scale(ui, st, choices, unit);
                             ui.separator();
-                            if st.page.plot_area == "window" {
+                            if super::svg_plots_at_one(d, &st.target, &st.page, &choices.devices) {
+                                ui.weak(super::svg_at_one_note());
+                            } else if st.page.plot_area == "window" {
                                 corners(ui, st);
                             } else if st.page.scale_to_fit {
                                 ui.weak(crate::tl!("Clear Fit to paper to choose a scale."));

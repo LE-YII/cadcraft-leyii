@@ -1,11 +1,12 @@
 //! End-to-end hatch command tests, including LISP, scripts and DXF round trips.
 use super::settings::HatchSettings;
+use super::trace::join_collinear;
 use super::{pattern_choices, specs};
 use crate::{Input, Picker, Session};
 use cadcraft_color::Color;
 use cadcraft_doc::library::MIN_HATCH_PATTERN_SCALE;
-use cadcraft_doc::{EntityKind, Hatch, Space};
-use cadcraft_geom::{Bounds2, Vec2};
+use cadcraft_doc::{EntityKind, Handle, Hatch, HatchLoop, Space};
+use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use serde_json::{Value, json};
 
 /// The drawing's only hatch and its handle (hatches go to the back of the draw order, so not the last entity).
@@ -536,4 +537,454 @@ fn inline_patterns_are_shared_only_after_successful_hatching() {
     assert_eq!(lookup(&mut other), Some(json!("Original")));
     other.execute("hatch.patterns", &json!({"text":replacement})).unwrap();
     assert_eq!(lookup(&mut s), Some(json!("Replacement")));
+}
+
+#[test]
+fn a_routines_hatch_starts_at_the_internal_point_after_select_objects() {
+    let circle = |s: &mut Session, x: f64, r: f64| s.execute("circle", &json!({ "center": [x, 0], "radius": r })).unwrap();
+    // "Select objects" used before by a routine, then by a person.
+    for person in [false, true] {
+        let mut s = Session::new();
+        circle(&mut s, 20.0, 1.0);
+        if person {
+            for answer in ["-hatch", "s"] {
+                s.cmdline(answer).unwrap();
+            }
+            s.cancel();
+        } else {
+            s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+        }
+        let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        circle(&mut s, 0.0, 3.3);
+        circle(&mut s, 0.0, 3.1);
+        s.cmdline("(command \"-HATCH\" \"P\" \"ANSI31\" 0.02 0.0 '(3.2 0.0) \"\")").unwrap();
+        assert!(s.running.is_none(), "person {person}: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let new = d.model.iter().filter(|e| !before.contains(&e.handle));
+        let hatches: Vec<&Hatch> = new.filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).collect();
+        assert_eq!(hatches.len(), 1, "person {person}: {:?}", s.log);
+        assert_eq!((hatches[0].loops.len(), hatches[0].scale), (2, 0.02), "person {person}");
+    }
+}
+
+#[test]
+fn only_a_person_is_offered_the_hatch_mode_they_used_last() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [20, 0], "radius": 1 })).unwrap();
+    s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+    s.cmdline("-hatch").unwrap();
+    assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+    s.cmdline("s").unwrap();
+    s.cancel();
+    s.script("-hatch\n").unwrap();
+    assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+    s.cancel();
+    s.cmdline("-hatch").unwrap();
+    assert!(s.prompt_text().starts_with("-HATCH Select objects"), "{}", s.prompt_text());
+}
+
+#[test]
+fn dash_boundary_advanced_options() {
+    // Repro from #2996: Advanced options -> Boundary set -> New takes selection,
+    // Enter returns to Advanced, Enter returns to point prompt, internal point creates boundary.
+    let mut s = Session::new();
+    s.cmdline("(command \"_.rectang\" (list 0 0) (list 10 10))").unwrap();
+    s.cmdline("(command \"_.rectang\" (list 20 0) (list 30 10))").unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 25 5) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), 3, "boundary polyline should be created");
+
+    // Boundary set excludes the first rectangle, so picking inside it makes nothing;
+    // switching back to Everything includes it again.
+    let mut s = Session::new();
+    s.cmdline("(command \"_.rectang\" (list 0 0) (list 10 10))").unwrap();
+    s.cmdline("(command \"_.rectang\" (list 20 0) (list 30 10))").unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 5 5) \"_A\" \"_B\" \"_E\" \"\" (list 5 5) \"\")")
+        .unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), 3, "only the Everything pick should create a boundary");
+
+    // Island detection: No creates only outer loop, Yes creates outer + island.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("circle", &json!({ "center": [10, 10], "radius": 3 })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_N\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), 3, "island detection No creates 1 outer polyline");
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("circle", &json!({ "center": [10, 10], "radius": 3 })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_I\" \"_Y\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), 4, "island detection Yes creates the outer polyline and the island's");
+
+    // Object type: Region creates an EntityKind::Region.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 5 5) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.len(), 2);
+    assert!(matches!(d.model.iter().last().map(|e| &e.kind), Some(EntityKind::Region(_))));
+}
+
+#[test]
+fn boundary_region_nests_nested_loops() {
+    // Three nested squares: the innermost is an outer loop again (depth 2), so the region's
+    // area is 400 - 144 + 16 = 272, not 400 - 144 - 16 = 240.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().find_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
+    assert!((r.area() - 272.0).abs() < 1e-9, "area {}", r.area());
+    assert!(r.loops.iter().all(|l| l.sources.is_empty()), "a region's loops keep no source handles");
+}
+
+#[test]
+fn boundary_prompts_answer_text_that_is_no_option() {
+    let mut s = Session::new();
+    s.cmdline("-boundary").unwrap();
+    s.cmdline("zzz").unwrap();
+    assert_eq!(s.log.last().map(String::as_str), Some("Point or option keyword required."));
+    s.cmdline("_A").unwrap();
+    for (kw, prompt_end) in
+        [("", "[Boundary set/Island detection/Object type]"), ("_B", "[New/Everything]"), ("_I", "[Yes/No]"), ("_O", "[Region/Polyline]")]
+    {
+        if !kw.is_empty() {
+            s.cmdline(kw).unwrap();
+        }
+        s.log.clear();
+        s.cmdline("zzz").unwrap();
+        assert_eq!(s.log.last().map(String::as_str), Some("Invalid option keyword."), "after {kw:?}");
+        assert!(s.prompt_text().contains(prompt_end), "{}", s.prompt_text());
+        if !kw.is_empty() {
+            s.cmdline("").unwrap();
+        }
+    }
+}
+
+#[test]
+fn boundary_set_holding_only_a_region_keeps_its_holes() {
+    // A region with a hole: a boundary traced inside it must have the hole loop too.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let before = s.doc().unwrap().model.len();
+    let loops = {
+        let d = s.doc().unwrap();
+        let r = d.model.iter().find_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).unwrap();
+        r.loops.len()
+    };
+    assert_eq!(loops, 2, "the region is a square with a square hole");
+    // Boundary set -> New: only the region (the last object) is a candidate.
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 2, "the region's hole is a boundary too");
+}
+
+#[test]
+fn boundary_over_a_region_and_its_objects_makes_one_hole() {
+    // A region with a hole, with the objects it was made from still in the drawing: both
+    // supply the same hole, so a second boundary has one hole loop, not two.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    let before = s.doc().unwrap().model.len();
+    // Polyline output: the outer loop and one hole.
+    s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
+    // Region output: the hole is stored once, so the area is 400 - 16.
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.len(), 2, "the outer loop and one hole");
+    assert!((r.area() - 384.0).abs() < 1e-9, "area {}", r.area());
+}
+
+#[test]
+fn boundary_keeps_nearly_coincident_but_distinct_loops() {
+    // Two inner squares 5e-7 apart: tracing keeps them apart, so they are two boundaries.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [4.0000005, 4.0000005], "p2": [15.9999995, 15.9999995] })).unwrap();
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 3, "the outer loop and both inner squares");
+    // As a region, the inner square is filled again: the area is nearly the whole square.
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "both inner squares stay, nested by depth");
+    assert!(r.area() > 399.0, "area {}", r.area());
+}
+
+#[test]
+fn boundary_inside_a_nested_region_keeps_its_inner_island() {
+    // The three-square region from boundary_region_nests_nested_loops, then a boundary traced
+    // inside its middle loop with only the region as the boundary set. The region's bounds
+    // reach past the traced boundary, but its innermost loop is still an island: 144 - 16.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"_O\" \"_R\" \"\" (list 5 5) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.len(), 2, "the traced outer loop and the innermost square as its island");
+    assert!((r.area() - 128.0).abs() < 1e-9, "area {}", r.area());
+}
+
+#[test]
+fn boundary_set_ignores_distant_objects_left_out_of_it() {
+    // A unit square in the boundary set, and a rectangle far away that is not: the far one
+    // must not make the square's edges shorter than the tracing tolerance.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [1e9, 0], "p2": [1e9 + 1.0, 1] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [1, 1] })).unwrap();
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" (ssget \"_L\") \"\" \"\" (list 0.5 0.5) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 1, "the unit square is traced");
+}
+
+#[test]
+fn boundary_keeps_a_loop_just_inside_the_outer_one() {
+    // A square inset by 2^-17: picked in the thin strip, it is an island even though its
+    // area is within the outer loop's area tolerance.
+    let e = 2f64.powi(-17);
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("rectang", &json!({ "p1": [e, e], "p2": [20.0 - e, 20.0 - e] })).unwrap();
+    let before = s.doc().unwrap().model.len();
+    s.execute("boundary", &json!({ "points": [[e / 2.0, 10]] })).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), before + 2, "the outer loop and the inset hole");
+}
+
+#[test]
+fn boundary_merges_a_hole_whose_edge_has_an_extra_vertex() {
+    // The region's hole has four corners; the polyline now in its place has a midpoint on
+    // one side too. Both are the same hole, so it is made once.
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    s.execute("erase", &json!({ "handles": [b["handle"]] })).unwrap();
+    s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
+}
+
+#[test]
+fn hatch_merges_region_hole_and_polyline_with_extra_vertex() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    let inner = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+    s.execute("erase", &json!({ "handles": [inner["handle"]] })).unwrap();
+    s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+    let pline_h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let hatch_r = s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap();
+    let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+    assert_eq!(h.loops.len(), 2, "one outer loop and one merged island");
+    let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+    assert!(island.sources.contains(&region_h) && island.sources.contains(&pline_h), "sources: {:?}", island.sources);
+    assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "islands must not cancel in even-odd fill");
+}
+
+#[test]
+fn hatch_and_boundary_merge_ellipse_and_its_region() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    let el = s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+    let ellipse_h = Handle::parse_hex(el["handle"].as_str().unwrap()).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+
+    let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+    let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+    assert_eq!(h.loops.len(), 2, "one outer loop and one merged ellipse island");
+    assert!(h.associative, "hatch over ellipse and its region stays associative");
+    let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+    assert!(island.sources.contains(&ellipse_h) && island.sources.contains(&region_h), "sources: {:?}", island.sources);
+    assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "ellipse island must not cancel");
+
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+    let expected = 400.0 - std::f64::consts::PI * 12.5;
+    assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
+}
+
+#[test]
+fn boundary_region_merges_overlapping_islands() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("circle", &json!({ "center": [8, 10], "radius": 3 })).unwrap();
+    s.execute("circle", &json!({ "center": [11, 10], "radius": 3 })).unwrap();
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+    // Two radius-3 circles with centres 3 apart: union area is 2*9*pi - (6*pi - 9*sqrt(3)/2) = 12*pi + 4.5*sqrt(3).
+    let expected = 400.0 - (12.0 * std::f64::consts::PI + 4.5 * 3.0_f64.sqrt());
+    assert!((r.area() - expected).abs() < 0.5, "area {} expected {expected}", r.area());
+}
+
+#[test]
+fn boundary_region_keeps_the_hole_of_a_holed_region_inside_the_picked_area() {
+    // A 12 x 12 region with a 4 x 4 hole inside a 20 x 20 rectangle, picked outside the
+    // region: the region's outer loop is an island and its hole is nested in it, so the
+    // area is 400 - 144 + 16, whether or not the rectangles the region came from remain.
+    for keep_sources in [false, true] {
+        let mut s = Session::new();
+        let a = s.execute("rectang", &json!({ "p1": [4, 4], "p2": [16, 16] })).unwrap();
+        let b = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 6 6) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        if !keep_sources {
+            s.execute("erase", &json!({ "handles": [a["handle"], b["handle"]] })).unwrap();
+        }
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true], "keep_sources {keep_sources}");
+        assert!((r.area() - 272.0).abs() < 1e-6, "keep_sources {keep_sources}: area {}", r.area());
+    }
+}
+
+#[test]
+fn join_collinear_drops_split_vertices_and_keeps_corners() {
+    let v = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+    // A square with midpoints on two sides, and a run of collinear points on the closing side.
+    let sq = [v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0), v(4.0, 4.0), v(0.0, 4.0), v(0.0, 3.0), v(0.0, 2.0), v(0.0, 1.0)];
+    let j = join_collinear(&sq, 1e-9);
+    assert_eq!(j.iter().map(|q| (q.p.x, q.p.y)).collect::<Vec<_>>(), [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]);
+    // Three vertices are never joined.
+    assert_eq!(join_collinear(&sq[..3], 1e-9).len(), 3);
+}
+
+#[test]
+fn boundary_set_of_only_construction_lines_finds_boundary() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [1000, 1000], "p2": [1010, 1010] })).unwrap();
+    let mut xhandles = Vec::new();
+    for p in [
+        json!({ "base": [0, 0], "ver": true }),
+        json!({ "base": [10, 0], "ver": true }),
+        json!({ "base": [0, 0], "hor": true }),
+        json!({ "base": [0, 10], "hor": true }),
+    ] {
+        xhandles.push(s.execute("xline", &p).unwrap()["handle"].as_str().unwrap().to_string());
+    }
+    let ss = format!(
+        "(ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\")))))",
+        xhandles[0], xhandles[1], xhandles[2], xhandles[3]
+    );
+    let before = s.doc().unwrap().model.len();
+    s.cmdline(&format!("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" {ss} \"\" \"\" (list 5 5) \"\")")).unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.len(), before + 1, "one boundary polyline from construction lines");
+    let EntityKind::LwPolyline(pl) = &d.model.iter().last().unwrap().kind else { panic!("expected polyline") };
+    assert!(pl.closed);
+    let area = Polyline { vertices: pl.vertices.clone(), closed: true }.area().abs();
+    assert!((area - 100.0).abs() < 1e-6, "area {area}");
+}
+
+#[test]
+fn hatch_and_boundary_keep_close_independent_ellipses() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+    s.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+
+    let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+    let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+    assert_eq!(h.loops.len(), 3, "outer rectangle and both close ellipses stay distinct");
+    let fill_loops = cadcraft_render::hatch_fill_loops(h, 1e-3);
+    assert_eq!(fill_loops.len(), 3, "both ellipses survive for even-odd fill");
+    assert!(fill_loops.iter().all(|lp| point_in_polygon(lp, Vec2::new(10.0, 10.0))), "centre (10,10) is inside all 3 loops");
+
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("(command \"_.-boundary\" (list 1 1) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both ellipses");
+
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
+    assert!(r.area() > 399.0, "area {} should include refilled inner ellipse", r.area());
+
+    // In a clean drawing with both ellipses, a region traced from the inner ellipse merges
+    // with its source ellipse while staying distinct from the outer ellipse.
+    let mut s2 = Session::new();
+    s2.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    let el_outer = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+    let el_inner = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+    let el_outer_h = Handle::parse_hex(el_outer["handle"].as_str().unwrap()).unwrap();
+    let el_inner_h = Handle::parse_hex(el_inner["handle"].as_str().unwrap()).unwrap();
+    s2.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    let region_h = s2.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+    let hatch2_r = s2.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+    let hatch2_h = Handle::parse_hex(hatch2_r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h2) = &s2.doc().unwrap().entity(hatch2_h).unwrap().kind else { panic!("expected hatch") };
+    assert_eq!(h2.loops.len(), 3, "inner ellipse merges with its region while staying distinct from outer ellipse");
+    let islands: Vec<&HatchLoop> = h2.loops.iter().filter(|l| !l.outer).collect();
+    assert_eq!(islands.len(), 2);
+    assert!(islands.iter().any(|l| l.sources.contains(&el_inner_h) && l.sources.contains(&region_h)), "inner ellipse merges with region");
+    assert!(islands.iter().any(|l| l.sources.contains(&el_outer_h) && !l.sources.contains(&region_h)), "outer ellipse stays separate");
+}
+
+#[test]
+fn hatch_and_boundary_keep_close_concentric_circles() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10000, 10000] })).unwrap();
+    s.execute("circle", &json!({ "center": [5000, 5000], "radius": 100 })).unwrap();
+    s.execute("circle", &json!({ "center": [5000, 5000], "radius": 101 })).unwrap();
+
+    let hatch_r = s.execute("hatch", &json!({ "points": [[100, 100]] })).unwrap();
+    let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+    assert_eq!(h.loops.len(), 3, "outer rectangle and both close circles stay distinct");
+
+    let before = s.doc().unwrap().model.len();
+    s.cmdline("(command \"_.-boundary\" (list 100 100) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both circles");
+
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 100 100) \"\")").unwrap();
+    assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, true, false]);
+    let expected = 10000.0 * 10000.0 - std::f64::consts::PI * (101.0 * 101.0 - 100.0 * 100.0);
+    assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
 }

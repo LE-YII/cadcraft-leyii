@@ -61,7 +61,7 @@ fn attrib(a: Attribute) -> Attrib {
         invisible: a.invisible,
         props: Default::default(),
         multiline: None,
-        modes: AttribModes { verify: a.verify, preset: a.preset, lock_position: a.locked, hidden: false },
+        modes: AttribModes { verify: a.verify, preset: a.preset, lock_position: a.locked, hidden: false, field_length: 0 },
     }
 }
 
@@ -189,6 +189,7 @@ fn editor_style(style: Style) -> TextStyle {
         name: style.name,
         big_font: style.big_font,
         height: style.height,
+        last_height: TextStyle::default().last_height,
         width_factor: style.width,
         oblique: style.oblique,
         backwards: style.backwards,

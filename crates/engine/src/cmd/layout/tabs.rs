@@ -74,6 +74,10 @@ fn window_param(p: &Value) -> Result<Option<Bounds2>> {
 pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     // Checked before anything is added, so a bad window leaves no layout behind.
     let window = window_param(p)?;
+    // With `adapt` the viewport takes the window's proportion: refused before a layout is added if it can't.
+    if bool_or(p, "adapt", false) && window.is_some_and(|w| !super::areas::proportion_ok(w)) {
+        return Err(bad("layout.new", "the window is too long or too tall for a viewport to take its proportion"));
+    }
     let d = s.doc()?;
     let name = match str_param(p, "name") {
         Some(n) => check_name("layout.new", d, n, None)?,
@@ -81,7 +85,19 @@ pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let page = default_page(d);
     let order = next_tab_order(d);
-    s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(&name, order) });
+    // A refusal after the layout was added puts the drawing back as it was, and leaves no undo step.
+    let keep = s.state()?.doc.clone();
+    let made = add_layout(s, p, &name, page, order, window);
+    if made.is_err() {
+        s.state_mut()?.restore_drawing(keep);
+    }
+    made
+}
+
+/// The layout `name` of `run_new`, with its viewport unless `viewport` is false.
+fn add_layout(s: &mut Session, p: &Value, name: &str, page: PageSetup, order: u32, window: Option<Bounds2>) -> Result<Value> {
+    s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(name, order) });
+    let name = name.to_string();
     let mut vp = Value::Null;
     if bool_or(p, "viewport", window.is_some() || s.settings.layout_create_viewport) {
         // AutoCAD behaviour: one viewport over the printable area, zoomed to the model extents,
@@ -90,7 +106,12 @@ pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
         let rect = printable(s, &name)?;
         if let Some(h) = add_viewports(s, &space, rect, 1, "")?.first() {
             if let Some(w) = window {
-                show_window(s, *h, w)?;
+                if bool_or(p, "adapt", false) {
+                    // The window can still be refused for the viewport's size: `run_new` then puts the drawing back.
+                    super::areas::fit_viewport(s, *h, w)?;
+                } else {
+                    show_window(s, *h, w)?;
+                }
             }
             vp = json!(h.hex());
         }
@@ -167,10 +188,23 @@ pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
     let order = next_tab_order(d);
+    let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
     for e in src.entities.iter() {
-        let h = d.new_handle();
-        store.push(Entity { handle: h, ..Entity::clone(e) });
+        let Some(&handle) = copies.get(&e.handle) else { continue };
+        let mut copy = Entity { handle, ..Entity::clone(e) };
+        crate::cmd::blocks::roomtag::cut(&mut copy);
+        // A clipped viewport takes the copy of its boundary, not the one left on the source layout.
+        if let EntityKind::Viewport(v) = &mut copy.kind {
+            v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
+        }
+        // An associative hatch follows the copy of its boundary.
+        if let EntityKind::Hatch(h) = &mut copy.kind {
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                *src = copies.get(src).copied().unwrap_or(*src);
+            }
+        }
+        store.push(copy);
     }
     d.layouts.push(Layout {
         name: to.clone(),
@@ -182,7 +216,10 @@ pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         ucs_previous: Vec::new(),
         limits: src.limits,
         flags: src.flags,
+        block_name: None,
     });
+    // The labels of the copy follow the copies of their outlines.
+    crate::cmd::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
     Ok(json!({ "name": to }))
 }
 

@@ -7,6 +7,8 @@
 //! commands come from a menu, the tool bar or the command line).
 
 mod export;
+pub(super) use super::file::pdf::units_per_mm;
+pub(super) use import::cleared_note;
 mod import;
 mod preview;
 mod publish;
@@ -35,16 +37,16 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
-            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
+            .params("{layout?: current|\"Model\", paper?, landscape?, fit?, scale?, center?: bool, offset?: [x,y] mm (a layout's saved window or extents), lineweights?, plotTransparency?, width?: pixels (default 1200)} → {data: base64 PNG, width, height, layout, paper}")
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
-            .params("{path?: \"NAME.pdf\" (writes NAME-<sheet>.pdf per sheet; else returns base64 `data` per sheet), layouts?: [name | \"Model\"] (default: Model if it has objects, then every layout in tab order)} → {sheets: [{layout, bytes, path? | data}]}")
+            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false), strict?: bool (default false; true: when an xref is missing from a sheet, fail before anything is written)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf). Both add missingXrefs: [{name, path (null for a nested xref), status: Not Found|Unresolved|Not loaded, sheets: [name]}], also said in `warnings`; an xref unloaded with -XREF is not listed")
             .noundo(),
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])

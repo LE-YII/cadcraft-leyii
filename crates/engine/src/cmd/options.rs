@@ -1,5 +1,5 @@
-//! OPTIONS: the user-profile settings (the system variables a user keeps across sessions and
-//! drawings, as AutoCAD keeps them in the user profile rather than in the drawing).
+//! OPTIONS: settings the user keeps across sessions. SNAPUNIT and GRIDUNIT are also stored
+//! in the drawing, so Undo restores their spacing while leaving session preferences alone.
 //!
 //! The JSON form reads and changes them without a dialog: `{}` returns every profile variable by
 //! name, `{"PICKBOX": 5, "OSMODE": 7}` sets those (all or nothing), `{"reset": true}` restores the
@@ -64,9 +64,13 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKADD",
     "COPYMODE",
     "PICKDRAG",
+    "PICKDESELECT",
     "MAXARRAY",
+    "ZOOMWHEEL",
     "MEASUREINIT",
+    "PROXYOBJECTSIMPORT",
     "QNEWTEMPLATE",
+    "DIMLAYER",
 ];
 
 /// The most profile entries [`restore`] reads (a saved profile is untrusted input).
@@ -77,9 +81,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("options", "Options...", run_options)
             .menu(&["Tools", "Options..."])
             .alias(&["op", "preferences"])
-            .params("{reset?: bool, OSMODE?, PICKBOX?, APERTURE?, GRIPSIZE?, CURSORSIZE?, PICKFIRST?, PICKADD?, PICKDRAG?: 0 (two clicks) | 2 (clicks or drag), …: any profile variable}")
-            .enabled(always)
-            .noundo(),
+            .params("{reset?: bool, OSMODE?, PICKBOX?, APERTURE?, GRIPSIZE?, CURSORSIZE?, PICKFIRST?, PICKADD?, PICKDRAG?: 0 (two clicks) | 2 (clicks or drag), PICKDESELECT?: 1 (a click on empty space clears the selection), …: any profile variable}")
+            .enabled(always),
     ]
 }
 
@@ -100,10 +103,11 @@ pub fn profile(s: &Session) -> Value {
 }
 
 /// The profile variables the drawing keeps in its header rather than in the session's settings.
-const DRAWING_VARS: [&str; 2] = ["SNAPUNIT", "GRIDUNIT"];
+pub const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
 
 /// Set the profile variables named in `values` (an object; other keys are refused). All or
 /// nothing: one bad name or value leaves every setting, and the drawing, as they were.
+/// A change to drawing spacing must wait for an interactive command or paused LISP routine to finish.
 pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
     let Some(obj) = values.as_object() else { return Err(bad("options", "expected an object of profile variables")) };
     let before = s.settings.clone();
@@ -125,6 +129,23 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
         if let Err(e) = crate::sysvars::set(s, name, v) {
             put_back(s);
             return Err(bad("options", format!("invalid value for {}: {e}", name.to_ascii_uppercase())));
+        }
+    }
+    if let Some(doc) = &drawing
+        && let Some(st) = s.try_state_mut()
+    {
+        // Different spellings of the same key can undo an earlier write. Compare stored
+        // entries so a missing value stays distinct from its default. A net no-op keeps Redo
+        // and the saved drawing's identity.
+        if DRAWING_VARS.iter().all(|name| doc.header.get(name) == st.doc.header.get(name)) {
+            st.doc.clone_from(doc);
+        } else if s.running.is_some() || s.suspended.is_some() || s.lisp_waiting() {
+            // A snapshot here could capture unfinished geometry or join a paused routine's step.
+            put_back(s);
+            return Err(crate::EngineError::Disabled(
+                "options".into(),
+                "Finish or cancel the current command or routine before changing snap or grid spacing.".into(),
+            ));
         }
     }
     Ok(())
@@ -185,7 +206,9 @@ pub fn reset(s: &mut Session) {
     st.pickadd = d.pickadd;
     st.copymode = d.copymode;
     st.pickdrag = d.pickdrag;
+    st.pickdeselect = d.pickdeselect;
     st.maxarray = d.maxarray;
+    st.zoomwheel = d.zoomwheel;
     st.dynprompt = d.dynprompt;
     st.dyndigrip = d.dyndigrip;
     st.dyndivis = d.dyndivis;
@@ -202,7 +225,9 @@ pub fn reset(s: &mut Session) {
     st.selectionareaopacity = d.selectionareaopacity;
     st.pickstyle = d.pickstyle;
     st.measureinit = d.measureinit;
+    st.proxy_objects_import = d.proxy_objects_import;
     st.qnewtemplate = d.qnewtemplate;
+    st.dimlayer = d.dimlayer;
 }
 
 fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
@@ -211,6 +236,7 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         let mut v = profile(s);
         if let Some(m) = v.as_object_mut() {
             m.insert("message".into(), json!("Options: change profile settings with SETVAR, or OPTIONS {\"NAME\": value}"));
+            m.insert("defaults_file".into(), json!(crate::launch_defaults::template(s)));
         }
         return Ok(v);
     }
@@ -223,7 +249,7 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
     let values: Map<String, Value> = obj.iter().filter(|(k, _)| k.as_str() != "reset").map(|(k, v)| (k.clone(), v.clone())).collect();
     // A profile query, a cursor slider or a paper decoration must not invalidate
     // the whole display list. Only drawing header edits and geometry styles do.
-    let drawing_before = DRAWING_VARS.map(|key| crate::sysvars::get(s, key));
+    let drawing_before = DRAWING_VARS.iter().map(|key| crate::sysvars::get(s, key)).collect::<Vec<_>>();
     let before = s.settings.clone();
     if reset_first {
         reset(s);
@@ -234,7 +260,7 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if before.lwdisplay != s.settings.lwdisplay
         || before.transparency_display != s.settings.transparency_display
-        || drawing_before != DRAWING_VARS.map(|key| crate::sysvars::get(s, key))
+        || drawing_before != DRAWING_VARS.iter().map(|key| crate::sysvars::get(s, key)).collect::<Vec<_>>()
     {
         s.touch();
     }

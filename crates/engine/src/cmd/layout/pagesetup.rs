@@ -1,6 +1,7 @@
 //! PAGESETUP: query stored settings, or validate a complete candidate before saving it.
 
-use cadcraft_doc::PageSetup;
+use super::plot::MAX_PLOT_SHEETS;
+use cadcraft_doc::Layout;
 use serde_json::{Value, json};
 
 use super::params::{layout_name, millimetres, parse_scale};
@@ -9,6 +10,53 @@ use crate::cmd::{bad, plotters, str_param};
 use crate::{Result, Session};
 
 pub(super) fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "pagesetup";
+    let Some(list) = p.get("layouts").filter(|v| !v.is_null()) else { return pagesetup_one(s, p) };
+    if p.get("layout").is_some() {
+        return Err(bad(cmd, "pass `layout` or `layouts`, not both"));
+    }
+    let names: Vec<String> = match list {
+        Value::String(a) if a.eq_ignore_ascii_case("all") => {
+            let mut ls: Vec<&Layout> = s.doc()?.layouts.iter().collect();
+            ls.sort_by_key(|l| l.tab_order);
+            ls.iter().map(|l| l.name.clone()).collect()
+        }
+        Value::Array(a) => {
+            let mut names = Vec::new();
+            for n in a.iter().take(MAX_PLOT_SHEETS + 1) {
+                let n = n.as_str().ok_or_else(|| bad(cmd, "`layouts` must be a list of layout names or \"all\""))?;
+                let n = layout_name(cmd, s.doc()?, n)?;
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            names
+        }
+        _ => return Err(bad(cmd, "`layouts` must be a list of layout names or \"all\"")),
+    };
+    if names.is_empty() || names.len() > MAX_PLOT_SHEETS {
+        return Err(bad(cmd, format!("`layouts` needs between 1 and {MAX_PLOT_SHEETS} layouts")));
+    }
+    let before = s.state()?.doc.clone();
+    let mut done = Vec::new();
+    for n in &names {
+        let mut one = p.clone();
+        if let Some(o) = one.as_object_mut() {
+            o.remove("layouts");
+            o.insert("layout".into(), json!(n));
+        }
+        match pagesetup_one(s, &one) {
+            Ok(r) => done.push(r),
+            Err(e) => {
+                s.state_mut()?.doc = before;
+                return Err(e);
+            }
+        }
+    }
+    Ok(json!({ "layouts": done }))
+}
+
+fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "pagesetup";
     let keys = [
         "device",
@@ -23,6 +71,7 @@ pub(super) fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         "scale",
         "scaleToFit",
         "center",
+        "plotOffset",
         "plotStyleTable",
         "displayPlotStyles",
         "plotTransparency",
@@ -59,24 +108,10 @@ pub(super) fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
             "devices": plotters::device_names(),
         }));
     };
-    let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
-    if changes {
-        apply_paper(cmd, p, &mut page)?;
-        apply_plot_settings(cmd, p, &mut page)?;
-        let d = s.doc_mut()?;
-        if str_param(p, "plotStyleTable").is_some() {
-            // A table from the user's plot style folder travels with the drawing.
-            plotstyle::keep_folder_copy(d, &page.plot_style_table);
-        }
-        if let Some(l) = d.layouts.iter_mut().find(|l| l.name == name) {
-            l.page = page.clone();
-        }
-        s.touch();
+    if changes && let Some(why) = crate::cmd::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
     }
-    Ok(json!({ "layout": name, "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
-}
-
-fn apply_paper(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()> {
+    let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
     // The standard size the layout had before this call, so that resubmitting it (the Plot
     // dialog's Apply to Layout always sends `paper`) keeps the layout's paper units.
     let old_paper = cadcraft_render::paper_size(&page.paper).map(|ps| ps.name);
@@ -87,7 +122,7 @@ fn apply_paper(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()> {
         page.landscape = l;
     }
     // A plotter's own papers (with their printable areas) come first.
-    let device_paper = plotters::page_device(cmd, p, page)?;
+    let device_paper = plotters::page_device(cmd, p, &mut page)?;
     // A page that keeps its paper keeps its margins, and the margins are measured against the
     // sheet's axes: turning the orientation turns them too (#1266). Explicit margins are already
     // on the new sheet's axes.
@@ -124,11 +159,7 @@ fn apply_paper(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()> {
     }
     let mm = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0 && *v <= 5080.0);
     match (mm("width"), mm("height")) {
-        (Some(w), Some(h)) => {
-            page.paper = format!("User ({w:.2} x {h:.2} MM)");
-            page.width_mm = w.min(h);
-            page.height_mm = w.max(h);
-        }
+        (Some(w), Some(h)) => plotters::set_custom_size(&mut page, w, h),
         (None, None) if p.get("width").is_none() && p.get("height").is_none() => {}
         _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
     }
@@ -144,10 +175,6 @@ fn apply_paper(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()> {
     if let Some(m) = p.get("margins") {
         page.margins_mm = millimetres(m, 0.0..=1000.0).ok_or_else(|| bad(cmd, "`margins` must be [left, bottom, right, top] in mm"))?;
     }
-    Ok(())
-}
-
-fn apply_plot_settings(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()> {
     if let Some(v) = p.get("lineweights").and_then(Value::as_bool) {
         page.lineweights = v;
     }
@@ -156,6 +183,27 @@ fn apply_plot_settings(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()>
     }
     if let Some(v) = p.get("center").and_then(Value::as_bool) {
         page.center = v;
+    }
+    if let Some(v) = p.get("plotOffset") {
+        let limit = cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
+        match millimetres(v, -limit..=limit) {
+            Some([x, y]) => {
+                page.plot_offset = [x, y];
+                // A file's own offset groups that the reader took as none (a pair with a bad value)
+                // are kept to be written back as they were. An offset set here replaces them: an
+                // explicit 0,0 equals what was read, so it would otherwise save the bad values again.
+                // They become 0,0, which is what `kept.page` holds for them: a later offset is then
+                // written as a change, and one back to 0,0 as the file's own (now 0,0) groups.
+                if let Some(kept) = page.file_plot_settings.as_mut()
+                    && cadcraft_doc::plot_offset_from_tags(&kept.tags, limit).is_none()
+                {
+                    for tag in kept.tags.iter_mut().filter(|tag| matches!(tag.code, 46 | 47)) {
+                        tag.value = craft_dxf::Value::Real(0.0);
+                    }
+                }
+            }
+            _ => return Err(bad(cmd, format!("`plotOffset` must be [x, y], each from -{limit} to {limit}, in millimetres"))),
+        }
     }
     if let Some(v) = p.get("scale") {
         page.scale = parse_scale(v).ok_or_else(|| bad(cmd, "`scale` must be positive"))?;
@@ -173,6 +221,8 @@ fn apply_plot_settings(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()>
     }
     if let Some(v) = str_param(p, "plotStyleTable") {
         page.plot_style_table = v.chars().take(260).collect();
+        // A table from the user's plot style folder travels with the drawing.
+        plotstyle::keep_folder_copy(s.doc_mut()?, &page.plot_style_table);
     }
     if let Some(v) = p.get("displayPlotStyles").and_then(Value::as_bool) {
         page.show_plot_styles = v;
@@ -180,5 +230,11 @@ fn apply_plot_settings(cmd: &str, p: &Value, page: &mut PageSetup) -> Result<()>
     if let Some(v) = p.get("plotTransparency").and_then(Value::as_bool) {
         page.plot_transparency = v;
     }
-    Ok(())
+    if changes {
+        if let Some(l) = s.doc_mut()?.layouts.iter_mut().find(|l| l.name == name) {
+            l.page = page.clone();
+        }
+        s.touch();
+    }
+    Ok(json!({ "layout": name, "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
 }

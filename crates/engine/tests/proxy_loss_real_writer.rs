@@ -54,6 +54,7 @@ fn install() {
         }));
         assert!(set_proxies_lost(cadcraft_io::proxies_lost));
         assert!(cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost));
+        assert!(cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost));
         assert!(cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes));
     });
 }
@@ -361,16 +362,19 @@ fn legacy_visualstyles_warn_only_when_downgrading_to_2007_dwg() {
     std::sync::Arc::make_mut(&mut drawing.foreign).version = Some("AC1024".into());
     let mut session = Session::empty();
     session.open_drawing(drawing, "styles.dxf", None);
+    // The drawing is read as R2007, so a DWG save of it counts the omitted style.
     assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
-    for (format, version) in [("dwg", 2007), ("dwg", 2013), ("dxf", 2007)] {
+    assert!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dxf").is_empty());
+    let saves = [("dwg", 2007, true), ("dwg", 2013, false), ("dxf", 2007, false), ("dxf", 2010, false), ("dxf", 2013, true), ("dxf", 2018, true)];
+    for (format, version, lost) in saves {
         let start = session.log.len();
         let result = session.execute("document.bytes", &json!({"format": format, "version": version})).unwrap();
-        if format == "dwg" && version == 2007 {
-            assert_eq!(not_saved(&result), json!({"VISUALSTYLE": 1}));
-            assert!(session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")));
+        if lost {
+            assert_eq!(not_saved(&result), json!({ "VISUALSTYLE": 1 }), "{format} {version}");
+            assert!(session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
         } else {
-            assert_eq!(not_saved(&result), Value::Null);
-            assert!(!session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")));
+            assert_eq!(not_saved(&result), Value::Null, "{format} {version}");
+            assert!(!session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
         }
     }
 }

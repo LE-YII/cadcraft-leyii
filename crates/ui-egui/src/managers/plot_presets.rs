@@ -79,7 +79,7 @@ pub(super) enum SetupSelection {
     Named(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Editor {
     Save { name: String, make_default: bool, focus: bool },
     Delete(String),

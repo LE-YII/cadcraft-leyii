@@ -48,25 +48,36 @@ fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
-    let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
+    // Converting or deleting moves the selection into the definition, so a directly selected
+    // locked picture would leave its space while still locked. Retain only copies, which the
+    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if keep != Keep::Retain {
+        let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
+        if !locked.is_empty() {
+            return Err(crate::image_lock::refusal(&locked));
+        }
+    }
+    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
     }
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
+    if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
+        return Err(bad("block", why));
+    }
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    renumber(doc, &mut ents);
+    for e in ents {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
@@ -102,7 +113,8 @@ pub(super) fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
@@ -215,3 +227,13 @@ impl BlockM {
         Ok(Step::Done)
     }
 }
+
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
+use super::{renumber, roomtag};
+use cadcraft_doc::Drawing;

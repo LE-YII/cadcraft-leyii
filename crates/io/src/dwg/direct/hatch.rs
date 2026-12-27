@@ -27,6 +27,7 @@ fn definition(f: &Fill) -> Option<Vec<PatternLine>> {
                 let base = Vec2::new(l.base[0], l.base[1]).rotate(-f.angle) / f.scale;
                 let delta = Vec2::new(l.offset[0], l.offset[1]).rotate(-l.angle) / f.scale;
                 PatternLine {
+                    file: None,
                     angle: (l.angle - f.angle).to_degrees(),
                     origin: (base.x, base.y),
                     delta: (delta.x, delta.y),

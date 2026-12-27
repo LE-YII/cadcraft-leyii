@@ -34,6 +34,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut next_tab = None;
     let mut start = None;
     let mut close = false;
+    // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
+    let front = match tab {
+        "selection" => Some(VISUAL_EFFECTS),
+        "preferences" => Some(RIGHT_CLICK),
+        _ => None,
+    };
+    if !*open && front.and_then(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id)))) == Some(true) {
+        *open = true;
+    }
     if crate::dialogs::dismiss_on_escape(ctx) {
         let child = match tab {
             "selection" => Some(VISUAL_EFFECTS),
@@ -64,13 +73,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                     ui.add(egui::Label::new(&st.title).truncate());
                 });
             }
-            ui.horizontal_wrapped(|ui| {
+            let bar = ui.horizontal_wrapped(|ui| {
                 for (id, label) in TABS {
                     if ui.selectable_label(tab == id, crate::i18n::t(label)).clicked() {
                         next_tab = Some(id);
                     }
                 }
             });
+            let current = TABS.iter().position(|(id, _)| *id == tab).unwrap_or(0);
+            if let Some(to) = crate::tab_wheel::turned_to(ui, bar.response.rect, current, TABS.len()) {
+                next_tab = TABS.get(to).map(|(id, _)| *id);
+            }
             ui.separator();
             ui.add_space(4.0);
             // Reserve the same viewport on every tab. Long content scrolls inside it;
@@ -351,6 +364,10 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut O
             });
         });
         group(right, crate::tl!("Cursor and command line"), |ui| {
+            let mut docked = app.ui.command_line_docked;
+            if ui.checkbox(&mut docked, crate::tl!("Dock the command line below the drawing")).changed() {
+                *start = Some(if docked { "ui.cmdline.dock" } else { "ui.cmdline.float" });
+            }
             grid(ui, "options_cursor", |ui| {
                 let crosshair_caption = ui.label(crate::tl!("Crosshair size"));
                 ui.horizontal(|ui| {
@@ -391,6 +408,8 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes) {
                 save_format_row(ui, app, changes);
                 ui.end_row();
                 save_version_row(ui, app, changes);
+                ui.end_row();
+                proxy_row(ui, app, changes);
                 ui.end_row();
             });
             hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
@@ -581,6 +600,26 @@ fn system(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &mut Op
                 "Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
             ),
         );
+    }
+}
+
+fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
+    let caption = ui.label(crate::tl!("Proxy objects of opened drawings"));
+    let name = |v: u8| match v {
+        1 => crate::tl!("Become ordinary objects"),
+        2 => crate::tl!("Become blocks"),
+        _ => crate::tl!("Stay as they were read"),
+    };
+    let current = app.session.settings.proxy_objects_import.min(2);
+    let mut value = current;
+    let combo = egui::ComboBox::from_id_salt("options_proxy_objects_import").selected_text(name(value)).show_ui(ui, |ui| {
+        for v in 0..=2u8 {
+            ui.selectable_value(&mut value, v, name(v));
+        }
+    });
+    combo.response.labelled_by(caption.id);
+    if value != current {
+        changes.insert("PROXYOBJECTSIMPORT".into(), json!(value));
     }
 }
 
@@ -794,6 +833,14 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut deselects = st.pickdeselect;
+        if left
+            .checkbox(&mut deselects, crate::tl!("Click empty space to clear the selection"))
+            .on_hover_text(crate::tl!("Turned off, the click starts a selection window and keeps what is selected."))
+            .changed()
+        {
+            changes.insert("PICKDESELECT".into(), json!(i32::from(deselects)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }
@@ -890,6 +937,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
         }
         check(right, changes, "SELECTIONANNODISPLAY", st.selectionannodisplay, crate::tl!("Show other scales of selected annotations"));
+        let mut details = app.options.hover_details;
+        if right.checkbox(&mut details, crate::tl!("Show object details when the cursor rests on an object")).changed() {
+            changes.insert("hoverDetails".into(), json!(details));
+        }
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;
         }

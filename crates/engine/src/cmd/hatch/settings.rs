@@ -190,7 +190,10 @@ impl HatchSettings {
                 .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
-    pub(super) fn hatch(&self, mut loops: Vec<HatchLoop>) -> EntityKind {
+    /// The hatch of `loops`, at the height of the objects they come from.
+    pub(super) fn hatch(&self, s: &Session, mut loops: Vec<HatchLoop>) -> EntityKind {
+        let sources = loops.iter().flat_map(|l| l.sources.iter().copied());
+        let elevation = s.try_doc().and_then(|d| crate::cmd::props::common_elevation(d, sources)).unwrap_or(0.0);
         if !self.associative {
             loops.iter_mut().for_each(|l| l.sources.clear());
         }
@@ -205,7 +208,7 @@ impl HatchSettings {
             angle: self.angle,
             associative: self.associative,
             style: self.style,
-            elevation: 0.0,
+            elevation,
             gradient: self.gradient.clone(),
             background: None,
             // A user-defined hatch's families come from its angle, spacing and double flag, not

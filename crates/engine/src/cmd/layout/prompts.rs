@@ -10,6 +10,7 @@ use super::super::find_command;
 use super::super::qselect::wildcard;
 use super::params::{current_layout, layout_name};
 use super::tabs::{self, check_name, next_layout_name, run_new};
+use super::template::Source;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 const OPTIONS: &[&str] = &["Copy", "Delete", "New", "Template", "Rename", "SAveas", "Set", "?"];
@@ -30,6 +31,8 @@ enum Stage {
     Set,
     SaveasLayout,
     SaveasFile(String),
+    TemplateFile,
+    TemplateLayouts(Source),
     List,
 }
 
@@ -59,7 +62,12 @@ fn need(name: Option<String>) -> Result<String> {
 }
 
 impl LayoutM {
-    fn option(&mut self, s: &mut Session, k: &str) -> Result<Step> {
+    /// LAYOUT.TEMPLATE: as LAYOUT once Template is chosen.
+    pub(super) fn from_template() -> Self {
+        LayoutM { stage: Stage::TemplateFile }
+    }
+
+    fn option(&mut self, k: &str) -> Result<Step> {
         self.stage = match k {
             "Copy" => Stage::CopyFrom,
             "Delete" => Stage::Delete,
@@ -67,12 +75,9 @@ impl LayoutM {
             "Rename" => Stage::RenameFrom,
             "Set" => Stage::Set,
             "SAveas" => Stage::SaveasLayout,
+            "Template" => Stage::TemplateFile,
             "?" => Stage::List,
-            other => {
-                // Template: report and end, leaving the next input to the command line.
-                s.echo(format!("LAYOUT {other} is not available yet."));
-                return Ok(Step::Done);
-            }
+            _ => return Err(EngineError::Other("Invalid option keyword.".into())),
         };
         Ok(Step::Continue)
     }
@@ -127,6 +132,8 @@ impl Interactive for LayoutM {
             }
             Stage::SaveasLayout => with_cur(Prompt::new("Enter layout to save to template", Accept::TEXT)),
             Stage::SaveasFile(layout) => Prompt::new("Enter template file name", Accept::TEXT).default(super::saveas::default_path(s, layout)),
+            Stage::TemplateFile => Prompt::new("Enter template or drawing file name", Accept::TEXT),
+            Stage::TemplateLayouts(_) => Prompt::new("Enter layout name(s) to add or [?]", Accept::TEXT).default("*"),
             Stage::List => Prompt::new("Enter layout name(s) to list", Accept::TEXT).default("*"),
         }
     }
@@ -141,7 +148,7 @@ impl Interactive for LayoutM {
                     self.stage = Stage::Set;
                     Ok(Step::Continue)
                 }
-                Input::Keyword(k) => self.option(s, &k),
+                Input::Keyword(k) => self.option(&k),
                 _ => Err(EngineError::Other("Invalid option keyword.".into())),
             },
             Stage::CopyFrom => {
@@ -208,6 +215,24 @@ impl Interactive for LayoutM {
                 s.echo(format!("Layout \"{layout}\" saved to template \"{path}\"."));
                 Ok(Step::Done)
             }
+            Stage::TemplateFile => {
+                let path = name.ok_or_else(|| EngineError::Other("Requires a file name.".into()))?;
+                self.stage = Stage::TemplateLayouts(Source::open(&path).map_err(retry)?);
+                Ok(Step::Continue)
+            }
+            Stage::TemplateLayouts(source) => {
+                let name = name.unwrap_or_else(|| "*".into());
+                if name == "?" {
+                    for n in source.names() {
+                        s.echo(format!("Layout: {n}"));
+                    }
+                    return Ok(Step::Continue);
+                }
+                let names = source.matching(&name).map_err(retry)?;
+                let r = source.add(s, &names).map_err(retry)?;
+                super::template::report(s, &r);
+                Ok(Step::Done)
+            }
             Stage::List => {
                 Self::list(s, name.as_deref().unwrap_or("*"))?;
                 Ok(Step::Done)
@@ -259,7 +284,7 @@ pub(super) struct NewLayoutAreaM {
 
 impl NewLayoutAreaM {
     /// Show tab `space` (`layout.set`).
-    fn show(s: &mut Session, space: &Space) -> Result<()> {
+    pub(super) fn show(s: &mut Session, space: &Space) -> Result<()> {
         let set = find_command("layout.set").ok_or_else(|| crate::EngineError::UnknownCommand("layout.set".into()))?;
         (set.run)(s, &json!({ "name": space.tab_name() }))?;
         Ok(())

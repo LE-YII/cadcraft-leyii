@@ -80,7 +80,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         for h in hs {
             match d.entity(h) {
-                Some(e) if closed_loop(e).is_some() => picks.handles.push(h),
+                Some(e) if closed_loop(d, e).is_some() => picks.handles.push(h),
                 _ => return Err(bad("hatchpick", format!("{} is not a closed object", h.hex()))),
             }
         }
@@ -214,7 +214,7 @@ impl Interactive for HatchPickM {
                 let room = MAX_PICKS.saturating_sub(self.count());
                 let closed: Vec<Handle> = {
                     let d = s.doc()?;
-                    hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| closed_loop(e).is_some())).take(room).collect()
+                    hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| closed_loop(d, e).is_some())).take(room).collect()
                 };
                 let others = hs.len().saturating_sub(closed.len());
                 if !closed.is_empty() {
@@ -257,10 +257,10 @@ impl Interactive for HatchPickM {
         }
         if let Some(settings) = &self.preview_settings {
             if settings.separate && self.mode == Some(PickMode::Objects) {
-                return loops.into_iter().map(|l| settings.hatch(vec![HatchLoop { outer: true, ..l }])).collect();
+                return loops.into_iter().map(|l| settings.hatch(s, vec![HatchLoop { outer: true, ..l }])).collect();
             }
-            return vec![settings.hatch(loops)];
+            return vec![settings.hatch(s, loops)];
         }
-        vec![HatchSettings::from(s, &Value::Null, false).hatch(loops)]
+        vec![HatchSettings::from(s, &Value::Null, false).hatch(s, loops)]
     }
 }

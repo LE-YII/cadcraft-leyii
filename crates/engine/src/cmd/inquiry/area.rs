@@ -40,7 +40,7 @@ pub(super) fn run_area(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn area_text(s: &Session, a: f64, per: f64) -> String {
-    format!("Area = {}, Perimeter = {}", fmt_d(s, a), fmt_d(s, per))
+    format!("Area = {}, Perimeter = {}", fmt_area(s, a), fmt_d(s, per))
 }
 
 /// MEASUREGEOM's Volume option: the area of a polygon of three or more points, or of a 2D object
@@ -101,24 +101,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
-            // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-            let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -287,7 +270,7 @@ impl AreaM {
         }
         self.total = total;
         s.area = total;
-        s.echo(format!("Total area = {}", fmt_d(s, self.total)));
+        s.echo(format!("Total area = {}", fmt_area(s, self.total)));
         Step::Continue
     }
     /// Close the boundary picked so far (Enter or Total at the next-point prompt).
@@ -348,7 +331,7 @@ impl Interactive for AreaM {
             return Ok(self.object_input(s, i));
         }
         if self.length {
-            if let Some(p) = length_input(&self.pts, &self.bulges, i)? {
+            if let Some(p) = length_input(&self.pts, &self.bulges, i, 1.0)? {
                 arcs::push(&mut self.pts, &mut self.bulges, p, 0.0);
             }
             self.length = false;
@@ -394,3 +377,35 @@ impl Interactive for AreaM {
         self.arcs.preview(&self.pts, &self.bulges, c, true)
     }
 }
+
+pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
+    if kept.len().saturating_mul(vertices) > max_work {
+        return None;
+    }
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    // Nested as the fill nests them: loops may share an edge.
+    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
+    let perimeter = geoms.iter().map(Polyline::len).sum();
+    // That is the area unless loops cross each other or themselves. Then what they cut each other
+    // into is measured, or how much crossing changes the area of the flattened loops when they are
+    // too many or too fine for that.
+    let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
+    });
+    // A difference this small is rounding.
+    let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
+    Some((area, perimeter))
+}
+
+use super::measure::fmt_area;

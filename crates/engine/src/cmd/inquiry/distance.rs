@@ -96,10 +96,8 @@ fn path_len(pts: &[Vec2], bulges: &[f64]) -> f64 {
 
 /// Where the paper point `p`, computed near `last` (an arc option's end point), lies in the model
 /// space of the viewport `last` was picked through (the last of `sources`).
-fn follow_source(sources: &[Option<ViewportPoint>], last: Vec2, p: Vec2) -> Option<ViewportPoint> {
-    let source = sources.last().copied().flatten()?;
-    let point = source.point + (p - last) / source.scale;
-    (source.scale.abs() > 1e-12 && point.is_finite()).then_some(ViewportPoint { point, ..source })
+fn follow_source(sources: &[Option<crate::snap::ViewportPoint>], last: Vec2, p: Vec2) -> Option<crate::snap::ViewportPoint> {
+    sources.last().copied().flatten()?.moved(p - last)
 }
 
 /// Model units apply only when every point was snapped through one and the same viewport.
@@ -141,19 +139,18 @@ impl Interactive for DistM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(pts) = &mut self.multi {
             if self.length {
-                let model = model_points(&self.sources);
-                if let Some(p) = length_input(model.as_deref().unwrap_or(pts), &self.bulges, i)? {
-                    let source = model.as_ref().and_then(|_| self.sources.last().copied().flatten());
-                    let paper = match (source, pts.last()) {
-                        (Some(source), Some(last)) => *last + (p - source.point) * source.scale,
-                        _ => p,
+                // Every point seen in one viewport: the length is in its model units. The segment is
+                // drawn on the sheet, where the viewport can show the model turned.
+                let source = model_points(&self.sources).and(self.sources.last().copied().flatten());
+                if let Some(p) = length_input(pts, &self.bulges, i, source.map_or(1.0, |source| source.scale))? {
+                    let next = match (source, pts.last()) {
+                        (Some(source), Some(last)) => Some(source.moved(p - *last).ok_or_else(|| bad("dist", "the next point is too large"))?),
+                        _ => None,
                     };
-                    if !paper.is_finite() {
-                        return Err(bad("dist", "the next point is too large"));
-                    }
-                    arcs::push(pts, &mut self.bulges, paper, 0.0);
-                    self.sources.push(source.map(|source| ViewportPoint { point: p, ..source }));
-                    echo_path(s, pts, &self.bulges, &self.sources);
+                    arcs::push(pts, &mut self.bulges, p, 0.0);
+                    self.sources.push(next);
+                    let model = model_points(&self.sources);
+                    s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts), &self.bulges))));
                 }
                 self.length = false;
                 return Ok(Step::Continue);

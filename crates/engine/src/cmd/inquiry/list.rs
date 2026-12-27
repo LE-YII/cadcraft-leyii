@@ -46,7 +46,7 @@ fn list_text(s: &Session, h: Handle) -> String {
                 fmt_d(s, c.center.z),
                 fmt_d(s, c.radius),
                 fmt_d(s, c.radius * cadcraft_geom::TAU),
-                fmt_d(s, c.radius * c.radius * cadcraft_geom::PI)
+                fmt_area(s, c.radius * c.radius * cadcraft_geom::PI)
             ));
         }
         EntityKind::Arc(a) => {
@@ -64,7 +64,7 @@ fn list_text(s: &Session, h: Handle) -> String {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             t.push_str(&format!("\n            {}\n    Constant width    {}", if p.closed { "Closed" } else { "Open" }, fmt_d(s, p.const_width)));
             if p.closed {
-                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_d(s, pl.area().abs()), fmt_d(s, pl.len())));
+                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_area(s, pl.area().abs()), fmt_d(s, pl.len())));
             } else {
                 t.push_str(&format!("\n           length   {}", fmt_d(s, pl.len())));
             }
@@ -99,12 +99,17 @@ fn list_text(s: &Session, h: Handle) -> String {
             ));
         }
         EntityKind::Text(tx) => {
+            // The baseline start: for a justified text edited since, the stored insertion
+            // point is spent to the alignment point (the writer's recompute signal), so
+            // the start is the recomputed baseline, as UCS Object reports it.
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
+            let start = crate::cmd::ucs::text_origin(d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,
-                fmt_d(s, tx.insert.x),
-                fmt_d(s, tx.insert.y),
-                fmt_d(s, tx.insert.z),
+                fmt_d(s, start.x),
+                fmt_d(s, start.y),
+                fmt_d(s, start.z),
                 fmt_d(s, tx.height),
                 tx.value,
                 fmt_a(s, tx.rotation)
@@ -196,6 +201,8 @@ impl Interactive for ListM {
         }
     }
 }
+
+use super::measure::fmt_area;
 
 #[cfg(test)]
 mod tests {

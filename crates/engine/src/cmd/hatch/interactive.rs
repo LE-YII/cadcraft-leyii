@@ -59,12 +59,16 @@ impl HatchM {
             loops: Vec::new(),
             asking: None,
             properties: false,
-            selecting: s.last_used.hatch_select,
+            selecting: s.person_input() && s.last_used.hatch_select,
         }
     }
+    /// Switch the boundary mode. Only a person's choice is remembered: a routine's would change
+    /// where the person's next HATCH starts.
     fn set_mode(&mut self, s: &mut Session, selecting: bool) {
         self.selecting = selecting;
-        s.last_used.hatch_select = selecting;
+        if s.person_input() {
+            s.last_used.hatch_select = selecting;
+        }
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
         add_hatches(s, &self.settings, std::mem::take(&mut self.loops), false)?;
@@ -337,10 +341,13 @@ impl Interactive for HatchM {
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, _c: Vec2) -> Vec<EntityKind> {
+    fn preview(&self, s: &Session, _c: Vec2) -> Vec<EntityKind> {
         if self.loops.is_empty() {
             return Vec::new();
         }
-        vec![self.settings.hatch(self.loops.iter().flatten().cloned().collect())]
+        if self.settings.separate {
+            return self.loops.iter().filter(|g| !g.is_empty()).map(|g| self.settings.hatch(s, g.clone())).collect();
+        }
+        vec![self.settings.hatch(s, self.loops.iter().flatten().cloned().collect())]
     }
 }

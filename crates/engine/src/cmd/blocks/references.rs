@@ -2,7 +2,6 @@
 use crate::cmd::resources::override_name;
 use cadcraft_doc::{DimStyle, Drawing, Entity, EntityKind};
 use serde_json::Value;
-use std::collections::HashSet;
 
 fn is_arrow(key: &str) -> bool {
     DimStyle::field_name(key).is_some_and(|f| f.starts_with("arrowBlock") || f == "leaderArrowBlock")
@@ -34,29 +33,7 @@ pub(in crate::cmd) fn style_arrows(st: &DimStyle) -> impl Iterator<Item = &str> 
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block<'a>(d: &Drawing, ents: impl IntoIterator<Item = &'a Entity>, name: &str) -> bool {
     let roots = ents.into_iter().flat_map(|e| names(&e.kind)).collect();
-    walk(d, roots, &mut HashSet::new(), Some(name))
-}
-
-pub(super) fn reachable(d: &Drawing, roots: Vec<String>) -> HashSet<String> {
-    let mut seen = HashSet::new();
-    walk(d, roots, &mut seen, None);
-    seen
-}
-
-/// Expand each block at most once. Cycle checks may stop at the requested name,
-/// even when the new definition isn't yet in the drawing's block table.
-fn walk(d: &Drawing, mut todo: Vec<String>, seen: &mut HashSet<String>, target: Option<&str>) -> bool {
-    while let Some(n) = todo.pop() {
-        if target.is_some_and(|name| n.eq_ignore_ascii_case(name)) {
-            return true;
-        }
-        if seen.insert(n.to_ascii_uppercase())
-            && let Some(b) = d.block(&n)
-        {
-            todo.extend(b.entities.iter().flat_map(|e| names(&e.kind)));
-        }
-    }
-    false
+    super::blocks_reach(d, roots, name)
 }
 
 pub(in crate::cmd) fn remap_style<'a>(st: &mut DimStyle, lookup: impl Fn(&str) -> Option<&'a str>) {

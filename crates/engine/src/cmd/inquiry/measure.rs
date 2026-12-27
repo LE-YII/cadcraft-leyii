@@ -10,7 +10,7 @@ fn linear_units(s: &Session) -> (i64, i64) {
 
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
-pub(super) fn fmt_d(s: &Session, v: f64) -> String {
+pub(in crate::cmd) fn fmt_d(s: &Session, v: f64) -> String {
     let (units, precision) = linear_units(s);
     format_distance(v, units, precision)
 }
@@ -43,11 +43,31 @@ pub(super) fn length_prompt() -> Prompt {
 }
 
 /// Feed the Length option's answer: the next point, or `None` when the option was dismissed (Enter).
-pub(super) fn length_input(pts: &[Vec2], bulges: &[f64], i: Input) -> Result<Option<Vec2>> {
+pub(super) fn length_input(pts: &[Vec2], bulges: &[f64], i: Input, scale: f64) -> Result<Option<Vec2>> {
     let t = match i {
         Input::Text(t) => t,
         _ => return Ok(None),
     };
-    let len = crate::units::parse_distance(&t).filter(|v| v.is_finite()).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
+    let len = crate::units::parse_distance(&t)
+        .map(|v| v * scale)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
     Ok(extend_last(pts, bulges, len))
+}
+
+pub(super) fn fmt_area(s: &Session, v: f64) -> String {
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    area_string(v, u, p)
+}
+
+pub(crate) fn area_string(v: f64, lunits: i64, luprec: i64) -> String {
+    match lunits {
+        3 | 4 => {
+            let p = luprec.clamp(0, 8) as usize;
+            format!("{} sq in ({} sq ft)", crate::units::fixed(v, p), crate::units::fixed(v / 144.0, p))
+        }
+        // Fractional units are unitless, and a fraction of a square unit reads as a length.
+        5 => format_distance(v, 2, luprec),
+        _ => format_distance(v, lunits, luprec),
+    }
 }

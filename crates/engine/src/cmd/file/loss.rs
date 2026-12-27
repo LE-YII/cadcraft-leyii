@@ -84,7 +84,7 @@ const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
 /// them from our DXF into entities of its own and writes them to DWG of every version we save,
 /// an OLE object with its frame and its embedded object's bytes unchanged. Matched exactly: the
 /// bridge gets the type as stored, and acadrust knows only this spelling of it.
-const DWG_WRITES: [&str; 1] = ["OLE2FRAME"];
+const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 
 /// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
@@ -159,7 +159,12 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
     if is_dxf_file(path) {
-        return host_dxf_lost(s, version);
+        let mut lost = host_dxf_lost(s, version);
+        // The lock-position flag is reported in notSaved and on the command line, but does not
+        // ask the interactive "will remove content" question: -ATTDEF locks by default and
+        // INSERT copies the lock, so the dialog would interrupt common QSAVEs (#4584 review).
+        lost.remove("attribute lock position");
+        return lost;
     }
     if !drops_unknown(path) {
         return Default::default();
@@ -185,15 +190,25 @@ pub fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<Str
     if !d.foreign.dwg_records.is_empty() || !d.foreign.dwg_source.is_empty() {
         lost.insert(DWG_NATIVE_RECORDS.into(), 1);
     }
-    for (kind, n) in proxies_lost(d, version) {
+    let styles = super::hooks::DXF_COMPAT_LOST.get().map(|f| f(d, version)).unwrap_or_default();
+    for (kind, n) in proxies_lost(d, version).into_iter().chain(styles) {
         let m = lost.entry(kind).or_insert(0);
         *m = m.saturating_add(n);
+    }
+    // The lock-position flag of attributes (DXF group 280) exists only from 2007 (#4584).
+    // Count the committed drawing: a REFEDIT's working copies are not what the save writes.
+    if version < Version::R2007 {
+        let n = lock_position_attribs(&d.committed());
+        if n > 0 {
+            lost.insert("attribute lock position".into(), n);
+        }
     }
     lost
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
 pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let d = &*d.committed();
     if !is_dxf_file(path) {
         return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
     }
@@ -203,7 +218,8 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
 pub(in crate::cmd) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Some(d) = s.try_doc() else { return };
+    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
+    let d = &*d;
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
@@ -232,10 +248,12 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     if lost.is_empty() {
         return None;
     }
-    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229), each with its reason.
+    // Solids (#2334) and, before 2007, proxies and what goes with them (#3229) or, from 2013, visual
+    // styles (#4785), each with its reason.
     let list = |solids: bool| -> Vec<String> {
         lost.iter()
-            .filter(|(t, _)| t.as_str() != DWG_NATIVE_RECORDS && MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
+            .filter(|(t, _)| t.as_str() != "attribute lock position" && t.as_str() != DWG_NATIVE_RECORDS)
+            .filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
             .map(|(t, n)| format!("{n} {t}"))
             .collect()
     };
@@ -256,10 +274,15 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     }
     let others = list(false);
     if !others.is_empty() {
-        parts.push(format!(
-            "Not saved in the DXF file (proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them): {}",
-            others.join(", ")
-        ));
+        let why = if version >= Version::R2013 {
+            "visual styles in the layout of 2010 and earlier files, and the objects that go with them; views open in the default style; save as 2010 or earlier to keep them"
+        } else {
+            "proxies that keep their strings apart from their data, which DXF before 2007 can't hold, and the objects that go with them; save as 2007 or later to keep them"
+        };
+        parts.push(format!("Not saved in the DXF file ({why}): {}", others.join(", ")));
+    }
+    if let Some(n) = lost.get("attribute lock position") {
+        parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));
     }
     Some(parts.join(" "))
 }
@@ -289,6 +312,26 @@ pub(super) fn report_saved(s: &mut Session, r: &mut Value, path: &str, version: 
     } else if is_dxf_file(path) {
         report_lost(s, r, "drawing.dxf", version, lost);
     }
+}
+
+pub fn left_out_message(d: &Drawing, path: &str) -> Option<String> {
+    let version = own_version(d, path);
+    lost_message(path, version, &lost_writing(d, path, version))
+}
+
+fn lock_position_attribs(d: &Drawing) -> usize {
+    let count = |e: &cadcraft_doc::Entity| match &e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => i.attribs.iter().filter(|a| a.modes.lock_position).count(),
+        cadcraft_doc::EntityKind::AttDef(a) => usize::from(a.modes.lock_position),
+        _ => 0,
+    };
+    d.model.iter().map(|e| count(e)).sum::<usize>()
+        + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
+        + d.blocks
+            .values()
+            .filter(|b| b.xref_path.is_none() && !b.name.contains('|'))
+            .map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>())
+            .sum::<usize>()
 }
 
 #[cfg(test)]

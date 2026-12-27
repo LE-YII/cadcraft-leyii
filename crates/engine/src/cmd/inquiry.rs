@@ -11,16 +11,18 @@ mod point;
 mod query;
 mod regions;
 mod self_check;
-mod shapes;
+pub(crate) mod shapes;
 mod usage;
 
 use super::CommandSpec;
+pub use area::hatch_area;
 pub(super) use area::{AreaM, run_volume};
 use area::{area_of, object_area, run_area};
 pub(super) use distance::DistM;
 use distance::run_dist;
 use list::{ListM, run_list, run_status, run_time};
-use measure::fmt_d;
+pub(super) use measure::fmt_d;
+use measure::{fmt_area, fmt_volume};
 use point::{IdM, run_id};
 pub(crate) use point::{entity_z, z_at};
 use query::{run_entities, run_inspect, run_texts};
@@ -57,15 +59,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(AreaM::default()))),
         CommandSpec::new("time", "Time", run_time).menu(&["Tools", "Inquiry", "Time"]).noundo(),
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
-        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
+        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo().report_only(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities (without brief, an insert's geometry.attribs[] each add effectiveLayer: the layer the attribute is on; `layer` filters the entities' own layer)}")
             .noundo(),
-        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
+        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
-        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
+        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer, text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer? (the layer reported in the row: the text's own, an attribute's effective layer), tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), limit? (default 200), offset?} → {count (all matches), returned, offset, texts: [{handle, type, layer (an attribute's own: its definition's unless set), text, at, height, rotation (degrees), style, tag? (attributes)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")

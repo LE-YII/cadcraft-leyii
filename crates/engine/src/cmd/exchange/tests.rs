@@ -1,6 +1,8 @@
 use super::import::import_drawing;
+use super::publish::{book_work_fits, model_visits};
 use super::set_pdf_import;
 use crate::Session;
+use crate::cmd::file::pdf::units_per_mm;
 use crate::cmd::file::{base64_decode, base64_encode, deliver_file, install_test_io};
 use crate::cmd::resolve_alias;
 use cadcraft_doc::{Block, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Space};
@@ -10,7 +12,8 @@ use std::sync::Arc;
 
 static DELIVERED: std::sync::Mutex<Vec<(String, String, usize)>> = std::sync::Mutex::new(Vec::new());
 
-fn record(name: &str, mime: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+fn record(name: &str, mime: &str, bytes: &[u8], delivery: crate::cmd::file::Delivery) -> std::result::Result<(), String> {
+    assert_eq!(delivery, crate::cmd::file::Delivery::Export);
     DELIVERED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.len()));
     Ok(())
 }
@@ -644,4 +647,172 @@ fn attach_share_and_orbit_say_they_are_not_available_yet() {
         let e = s.execute(&resolve_alias(c), &Value::Null).unwrap_err().to_string();
         assert!(e.contains("not available yet"), "{c}: {e}");
     }
+}
+
+#[test]
+fn a_book_is_bounded_by_pages_times_objects() {
+    assert!(book_work_fits(1_000, 500_000));
+    assert!(!book_work_fits(100_000, 100_000));
+    assert!(!book_work_fits(usize::MAX, usize::MAX));
+}
+
+#[test]
+fn a_huge_array_counts_the_copies_the_renderer_draws() {
+    let visits = |rows: u32, cols: u32| {
+        let mut d = Drawing::default();
+        let mut b = Block::new("B");
+        for n in 0..2 {
+            b.entities.push(Entity::new(Handle(100 + n), EntityKind::Line(Line { a: Vec3::default(), b: Vec3::new(1.0, 0.0, 0.0) })));
+        }
+        d.blocks.insert(b.name.clone(), Arc::new(b));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "B".into(), rows, cols, ..Insert::default() })).unwrap();
+        model_visits(&d)
+    };
+    assert!(visits(10_000, 10_000) > visits(1, 1));
+    assert_eq!(visits(u32::MAX, u32::MAX), visits(10_000, 10_000));
+}
+
+#[test]
+fn imported_array_source_follows_the_block_rename() {
+    let mut src_block = Block::new("B");
+    src_block.array = Some(cadcraft_doc::ArrayParams {
+        source: "B".into(),
+        kind: cadcraft_doc::ArrayKind::Rect(cadcraft_doc::RectArray {
+            cols: 2,
+            rows: 1,
+            col_spacing: 5.0,
+            row_spacing: 5.0,
+            axis_angle: 0.0,
+            row_elevation: 0.0,
+        }),
+        levels: 1,
+        level_spacing: 0.0,
+        replaced: Vec::new(),
+        editing: None,
+    });
+    let mut src = Drawing::new_metric();
+    src.blocks.insert("B".into(), std::sync::Arc::new(src_block));
+    src.model.push(Entity::new(Handle(0x910), EntityKind::Insert(Insert { block: "B".into(), ..Default::default() })));
+    let mut s = Session::new();
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    s.doc_mut().unwrap().layouts.push(second);
+    import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "test.dxf").unwrap();
+    let d = s.doc().unwrap();
+    let copied = d.block("B1").expect("the renamed array block");
+    assert_eq!(copied.array.as_ref().map(|a| a.source.as_str()), Some("B1"), "array source follows the rename");
+}
+
+#[test]
+fn survey_units_convert_like_their_international_counterparts() {
+    let per_mm = |insunits: i64| {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("INSUNITS", insunits);
+        units_per_mm(&d)
+    };
+    // Survey feet, inches, yards and miles beside feet, inches, yards and miles.
+    for (survey, international) in [(21, 2), (22, 1), (23, 10), (24, 3)] {
+        let ratio = per_mm(survey) / per_mm(international);
+        // The survey unit is two parts per million longer.
+        assert!(ratio < 1.0 && ratio > 1.0 - 1e-5, "INSUNITS {survey}: {ratio}");
+    }
+}
+
+#[test]
+fn preview_places_saved_extents_by_the_centre_flag_and_the_plot_offset() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+    let setup = |s: &mut Session, area: &str, center: bool, offset: [f64; 2]| {
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        page.plot_area = area.into();
+        page.center = center;
+        page.plot_offset = offset;
+    };
+    let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+    let call = json!({ "layout": "Layout1", "width": 300 });
+    setup(&mut s, "layout", false, [0.0; 2]);
+    let sheet = png(&mut s, call.clone());
+    setup(&mut s, "extents", true, [0.0; 2]);
+    let centred = png(&mut s, call.clone());
+    setup(&mut s, "extents", false, [0.0; 2]);
+    let corner = png(&mut s, call.clone());
+    setup(&mut s, "extents", false, [20.0, 15.0]);
+    let offset = png(&mut s, call.clone());
+    assert_ne!(centred, sheet, "centred extents leave the sheet origin");
+    assert_ne!(centred, corner, "the centre flag decides");
+    assert_ne!(corner, offset, "the plot offset moves the extents");
+    assert_ne!(corner, sheet, "the printable corner is not the sheet corner");
+    setup(&mut s, "extents", true, [20.0, 15.0]);
+    assert_eq!(png(&mut s, call.clone()), centred, "the plot offset is ignored while centred");
+    assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false })), sheet, "fit: false is the plain sheet");
+    // A scale that is no positive number is no scale: still the plain sheet, as in the PDF.
+    for bad in [json!(null), json!(0), json!(-2), json!("1:2")] {
+        let got = png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": bad }));
+        assert_eq!(got, sheet, "fit: false with scale {bad}");
+    }
+    assert_ne!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": 1 })), sheet, "an explicit scale 1 is placed");
+}
+
+#[test]
+fn preview_takes_the_offset_as_a_pair_and_the_calls_centre_and_offset_over_the_saved_ones() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+    let setup = |s: &mut Session, center: bool, offset: [f64; 2]| {
+        let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        page.plot_area = "extents".into();
+        page.center = center;
+        page.plot_offset = offset;
+    };
+    let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+    let call = json!({ "layout": "Layout1", "width": 300 });
+    setup(&mut s, false, [0.0; 2]);
+    let corner = png(&mut s, call.clone());
+    // One bad value drops the whole pair, not that value only.
+    setup(&mut s, false, [5.0, 1e12]);
+    assert_eq!(png(&mut s, call.clone()), corner, "a pair with a bad value is no offset");
+    setup(&mut s, false, [f64::NAN, 15.0]);
+    assert_eq!(png(&mut s, call.clone()), corner);
+    // The call's offset and centring beat the saved ones.
+    setup(&mut s, false, [20.0, 15.0]);
+    let saved = png(&mut s, call.clone());
+    assert_ne!(saved, corner);
+    assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [0, 0] })), corner, "the call's offset");
+    setup(&mut s, true, [0.0; 2]);
+    let centred = png(&mut s, call.clone());
+    assert_eq!(
+        png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": false, "offset": [20, 15] })),
+        saved,
+        "the call's centring and offset"
+    );
+    setup(&mut s, false, [20.0, 15.0]);
+    assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true })), centred, "the call's centring");
+    assert!(centred != saved && centred != corner, "centring moves the extents");
+    // An offset alone beats the saved centring; `center: true` keeps it.
+    setup(&mut s, true, [0.0; 2]);
+    assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [20, 15] })), saved, "an offset without center");
+    assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true, "offset": [20, 15] })), centred, "center: true");
+    // A malformed offset is refused as a plot refuses it.
+    for bad in [json!([1]), json!([1, 2, 3]), json!([null, 0]), json!([100_001, 0]), json!(null), json!("1,2")] {
+        let r = s.execute("preview", &json!({ "layout": "Layout1", "width": 300, "offset": bad }));
+        assert!(r.is_err(), "offset {bad}");
+    }
+}
+
+#[test]
+fn publish_rejects_non_boolean_single_pdf_and_avoids_double_prefix() {
+    let mut s = session();
+    for bad_val in [json!("true"), json!(1)] {
+        let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": bad_val })).unwrap_err().to_string();
+        assert!(err.contains("singlePdf"), "{err}");
+    }
+    let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": true, "path": "" })).unwrap_err().to_string();
+    assert!(err.starts_with("invalid parameters for `publish`: "), "expected publish BadParams error: {err}");
+    assert!(!err.contains("`exportpdf`"), "should not mention exportpdf in publish error: {err}");
+    assert_eq!(err.matches("invalid parameters for").count(), 1, "should not double-prefix BadParams error: {err}");
 }

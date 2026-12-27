@@ -38,6 +38,7 @@ fn plot_scale(b: &Bounds2, sheet: &Sheet, fit: bool, scale: Option<f64>) -> f64 
 
 pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let space = plot_space("preview", s, p)?;
+    let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
     let d = s.doc()?;
     let mut page = match space.layout() {
         Some(n) => d.layout(n).map(|l| l.page.clone()).unwrap_or_default(),
@@ -58,9 +59,24 @@ pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         page.landscape = l;
     }
     // A layout's saved page setup (plot window, scale to fit, scale, centring) applies unless the call says otherwise (#2493).
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot.
-    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none();
-    let saved = if space.is_paper() && !plain { paper::saved_plot(&page) } else { Default::default() };
+    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot. A `scale` that isn't a
+    // positive number (null, 0, text) is no scale, as in the PDF.
+    let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && given_scale.is_none();
+    // An explicit plot offset (millimetres) must be a finite pair within the limit, as for a plot.
+    let valid_offset = |o: [f64; 2]| o.iter().all(|v| v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM);
+    let explicit_offset = match p.get("offset") {
+        None => None,
+        Some(raw) => {
+            let pair = raw.as_array().filter(|a| a.len() == 2).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]));
+            let max = cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
+            Some(
+                pair.filter(|o| valid_offset(*o))
+                    .ok_or_else(|| bad("preview", format!("plot offset must contain exactly two finite values from -{max} to {max} mm")))?,
+            )
+        }
+    };
+    let saved = if space.is_paper() && !plain { cadcraft_render::paper::saved_plot(&page) } else { Default::default() };
     let sheet = Sheet::from_page(&page, paper::page_unit_mm(d, &page));
     let lineweights = p.get("lineweights").and_then(Value::as_bool).unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let transparency = plotters::plot_transparency(s, p).unwrap_or(page.plot_transparency);
@@ -75,7 +91,7 @@ pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     // Curves are flattened to about half a pixel.
     let est = plot_scale(&saved.window.unwrap_or_else(|| d.extents(&space)), &sheet, fit, scale);
     let tol = 0.5 / (px_per_paper_unit * est);
-    let ropts = cadcraft_render::Options {
+    let mut ropts = cadcraft_render::Options {
         tolerance: if tol.is_finite() && tol > 0.0 { tol } else { 0.01 },
         min_dash: 0.0,
         text: true,
@@ -84,17 +100,46 @@ pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         transparency,
         ..Default::default()
     };
+    // The preview turns with the Model tab's live view (the active tile's on a tiled Model tab),
+    // as the PDF/PNG plots do.
+    let twist = if matches!(space, Space::Model) {
+        match live_model_view {
+            Some(v) => Drawing::model_plot_twist(v.twist, v.center),
+            None => d.active_model_view_twist(),
+        }
+    } else {
+        None
+    };
+    if let Some((t, c)) = twist {
+        ropts.view_twist = t;
+        ropts.view_center = c;
+    }
     let list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
-    let (from, k, to) = if saved.window.is_some() {
-        // A saved window, fitted or at a saved scale: its centre (or corner) on the printable area's.
-        let c = saved.center;
-        (if c { b.center() } else { b.min }, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min })
+    let (from, k, to) = if saved.window.is_some() || saved.extents {
+        // A saved window or the layout's extents, fitted or at a saved scale: the centre (or the
+        // corner, moved by the saved plot offset) on the printable area's (#3821).
+        // The call's `center` and `offset` win over the saved ones, as in the PDF and PNG plots.
+        // An offset without a `center` is placed there, over the saved centring.
+        let c = p.get("center").and_then(Value::as_bool).unwrap_or(saved.center && explicit_offset.is_none());
+        // A saved offset the PDF and PNG plots would refuse (either value not finite or past the
+        // limit) counts as none, the pair as a whole.
+        let saved_offset = if valid_offset(page.plot_offset) { page.plot_offset } else { [0.0; 2] };
+        let offset_mm = explicit_offset.unwrap_or(saved_offset);
+        let offset = if c { Vec2::ZERO } else { Vec2::new(offset_mm[0] / sheet.unit_mm, offset_mm[1] / sheet.unit_mm) };
+        let from = if b.is_empty() {
+            Vec2::ZERO
+        } else if c {
+            b.center()
+        } else {
+            b.min
+        };
+        (from, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min + offset })
     } else if fit || space == Space::Model {
         (if b.is_empty() { Vec2::ZERO } else { b.center() }, plot_scale(&b, &sheet, fit, scale), sheet.printable.center())
     } else {
-        (Vec2::ZERO, plot_scale(&b, &sheet, fit, scale), Vec2::ZERO)
+        (Vec2::ZERO, plot_scale(&b, &sheet, fit, scale), paper::layout_offset(&page, sheet.unit_mm))
     };
     let world = Bounds2::new((Vec2::ZERO - to) / k + from, (sheet.size - to) / k + from);
     if ![world.min.x, world.min.y, world.max.x, world.max.y].iter().all(|v| v.is_finite()) {
@@ -106,12 +151,13 @@ pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let ro = RasterOptions {
         background: Rgb(255, 255, 255),
         hairline: 1.0,
+        point_scale: 1.0,
         px_per_mm: if lineweights && px_per_mm.is_finite() { px_per_mm } else { 0.0 },
         antialias: true,
     };
     let mut pm = cadcraft_render::raster::render(&list, &view, &ro).ok_or_else(|| bad("preview", "rendering the preview failed"))?;
     // A placed plot (fitted, or a saved window) shows only inside the printable area, as the PDF and PNG plots clip it.
-    if fit || saved.window.is_some() || space == Space::Model {
+    if fit || saved.window.is_some() || saved.extents || space == Space::Model {
         // The view may scale and centre the sheet (the height cap), so map the printable corners
         // (paper point q shows drawing point (q - to) / k + from) through it.
         let screen = |q: Vec2| {
@@ -128,3 +174,5 @@ pub(super) fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let layout = space.tab_name();
     Ok(json!({ "data": base64_encode(&png), "width": w, "height": h, "layout": layout, "paper": page.paper, "landscape": page.landscape }))
 }
+
+use cadcraft_doc::Drawing;

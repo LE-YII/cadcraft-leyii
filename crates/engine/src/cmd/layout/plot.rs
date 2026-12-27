@@ -5,13 +5,13 @@ use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
 use serde_json::{Value, json};
 
-use super::params::{layout_name, millimetres, model_limits, parse_scale, window_bounds};
+use super::params::{layout_name, millimetres, model_limits, parse_scale};
 use super::plotstyle;
-use crate::cmd::{bad, file, plotters, str_param};
+use crate::cmd::{bad, file, plotters, point_value, str_param};
 use crate::{Result, Session};
 
 /// Most sheets in one plot (the PDF writer's own limit, `cadcraft_io::pdf::MAX_PAGES`).
-const MAX_PLOT_SHEETS: usize = 256;
+pub(super) const MAX_PLOT_SHEETS: usize = 256;
 
 /// The sheets of a multi-sheet plot, as canonical names: the `layouts` list (`"Model"` or layout
 /// names, any case) or `"all"` (Model if it has objects, then every layout in tab order).
@@ -59,7 +59,23 @@ pub(super) fn run_prepared(s: &mut Session, mut opts: Value, cmd: &str) -> Resul
     let hook = file::io().and_then(|h| h.plot).ok_or_else(|| bad(cmd, "plotting is not available in this build"))?;
     let target = PlotTarget::resolve(s, &opts, cmd)?;
     target.prepare_render(s, &mut opts, cmd)?;
-    let (bytes, notes) = file::plot_noted(hook, s.doc()?, &target.space, &opts).map_err(|e| bad(cmd, e))?;
+    file::update_room_labels(s)?;
+    // The Model tab plots in its live view: on a tiled Model tab the current tile's twist and
+    // centre live in the session, while the drawing's saved `*Active` tiles stay at the first
+    // tile's view (the untiled record alone follows view changes). Send the override when the
+    // live view is turned or the saved tile is (an explicit zero suppresses a stale saved twist);
+    // an unrotated plot with no saved twist adds nothing to the plot options.
+    let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
+    let live_twist = live_model_view.and_then(|v| Drawing::model_plot_twist(v.twist, v.center));
+    let saved_twist = s.doc().ok().and_then(Drawing::active_model_view_twist);
+    if let Some(v) = live_model_view
+        && let Some(o) = opts.as_object_mut()
+        && (live_twist.is_some() || saved_twist.is_some())
+    {
+        o.insert("modelView".into(), json!({ "twist": v.twist, "center": [v.center.x, v.center.y] }));
+    }
+    let (bytes, notes) = file::plot_noted(hook, &s.state()?.shown_drawing(), &target.space, &opts).map_err(|e| bad(cmd, e))?;
+
     let mut result = target.deliver(s, &opts, cmd, &bytes)?;
     file::report_notes(s, &mut result, notes);
     target.remember_table(s, &opts)?;
@@ -100,6 +116,7 @@ impl PlotTarget {
             // A PNG or SVG holds one render: a single `layouts` entry names the sheet to draw (the PDF
             // path resolves `layouts` itself), not whatever space the session happens to show.
             None => match sheets.as_deref() {
+                Some(names) if sent_twist(p).is_some() && names.iter().any(|n| n.eq_ignore_ascii_case("model")) => Space::Model,
                 Some([only]) if is_image => {
                     if only.eq_ignore_ascii_case("model") {
                         Space::Model
@@ -147,7 +164,11 @@ impl PlotTarget {
             if let Some(k) = scale {
                 o.insert("scale".into(), json!(k));
             }
-            if let Some(w) = window {
+            o.remove("twist");
+            if let Some((w, twist)) = window {
+                if let Some(twist) = twist {
+                    o.insert("twist".into(), json!(twist.to_degrees()));
+                }
                 o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
             }
             // Without one, the plotter uses each sheet's page setup.
@@ -217,14 +238,18 @@ impl PlotTarget {
 /// The model-space rectangle a plot of `plotArea` covers: `extents` (default) plots everything,
 /// `display` the current model view, `limits` the drawing limits, `window` the `window` corners.
 /// Layouts plot their sheet (`layout`).
-pub(super) fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Option<Bounds2>> {
-    let area = str_param(p, "plotArea").map(str::to_ascii_lowercase);
+pub(super) fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Option<(Bounds2, Option<f64>)>> {
+    // A model window sent with its `twist` is a window plot, `plotArea` or not.
+    let twisted = *space == Space::Model && p.get("window").is_some_and(Value::is_array) && sent_twist(p).is_some();
+    let area = str_param(p, "plotArea").or(twisted.then_some("window")).map(str::to_ascii_lowercase);
+    let mut twist = None;
     let w = match (space, area.as_deref()) {
         (_, None) | (Space::Model, Some("extents")) | (Space::Paper(_), Some("layout")) => return Ok(None),
         (Space::Paper(_), Some(_)) => return Err(bad(cmd, "a layout plots its whole sheet: `plotArea` must be layout")),
         (Space::Model, Some("display")) => {
-            let st = s.state()?;
-            let v = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
+            // Display is the rectangle in the live view's frame. Keep `plotArea` in
+            // the plotter options so it does not rotate these bounds like a world window.
+            let v = s.state()?.live_model_view().unwrap_or_default();
             let (px, py) = s.viewport_px;
             let aspect = if px.is_finite() && py.is_finite() && px > 0.0 && py > 0.0 { px / py } else { 1.0 };
             let half = Vec2::new(v.height * aspect / 2.0, v.height / 2.0);
@@ -232,10 +257,27 @@ pub(super) fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> R
         }
         (Space::Model, Some("limits")) => model_limits(s.doc()?),
         (Space::Model, Some("window")) => {
-            p.get("window").and_then(window_bounds).ok_or_else(|| bad(cmd, "`plotArea` window needs `window`: [[x1, y1], [x2, y2]]"))?
+            let corners = p.get("window").and_then(Value::as_array);
+            let a = corners.and_then(|c| c.first()).and_then(point_value);
+            let b = corners.and_then(|c| c.get(1)).and_then(point_value);
+            let (Some(a), Some(b)) = (a, b) else {
+                return Err(bad(cmd, "`plotArea` window needs `window`: [[x1, y1], [x2, y2]]"));
+            };
+            // A window picked in a turned view comes with that view's `twist`: it is square to
+            // that view, and the plot shows the drawing turned with it (#3401). Without one the
+            // corners are taken as given, as for any script.
+            if let Some(t) = p.get("twist") {
+                let t = t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?;
+                twist = Some(plotters::window_twist(t));
+            }
+            let t = twist.unwrap_or(0.0);
+            Bounds2::new(a.rotate(t), b.rotate(t))
         }
         (Space::Model, Some(_)) => return Err(bad(cmd, "`plotArea` must be extents, display, limits or window (layouts: layout)")),
     };
-    let ok = w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9;
-    if ok { Ok(Some(w)) } else { Err(bad(cmd, "the plot area is empty")) }
+    if plotters::has_area(&w, twist.unwrap_or(0.0)) { Ok(Some((w, twist))) } else { Err(bad(cmd, "the plot area is empty")) }
+}
+
+fn sent_twist(p: &Value) -> Option<&Value> {
+    p.get("twist").filter(|t| !t.is_null())
 }

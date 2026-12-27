@@ -57,8 +57,11 @@ pub(super) fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         return import_pdf(s, "import", p, &bytes, &name, at, scale);
     }
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
-    let src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
-    import_drawing(s, &src, at, scale, &source_name(&name))
+    let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
+    let notes = crate::cmd::blocks::roomtag::receive(&mut src).notes();
+    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(imported)
 }
 
 pub(super) fn run_pdfimport(s: &mut Session, p: &Value) -> Result<Value> {
@@ -95,26 +98,42 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 /// Copy `src`'s model space into the current space (scaled about the origin, then moved to
 /// `at`), with the layers, linetypes, styles and blocks it needs.
 pub(super) fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
+    use crate::cmd::blocks::roomtag;
+    // The copied dynamic blocks no longer know the blocks they came from.
+    roomtag::check_copy(src, "import", src.model.iter().map(AsRef::as_ref))?;
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
     let space = s.space();
-    let d = s.doc_mut()?;
-    let (layers, styles) = merge_tables(d, src);
-    let renames = crate::cmd::merge::block_renames(d, src, None);
-    for (from, to) in &renames {
+    let mut copied = Vec::new();
+    let mut d = s.doc()?.clone();
+    let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let (layers, styles) = merge_tables(&mut d, src);
+    let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
+    crate::cmd::merge::rename_style_arrows(&mut d, &own_dim_styles, &renames);
+    for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let e = adopt(d, e, &renames);
-            nb.entities.push(e);
+            let c = adopt(&mut d, e, &renames);
+            objects.insert(e.handle, c.handle);
+            nb.entities.push(c);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
+    roomtag::check_reused_definitions(&d, src, "import", src.model.iter().map(AsRef::as_ref), &renames)?;
+    roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
+    let mut placed = BTreeMap::new();
     for e in src.model.iter() {
-        let mut e = adopt(d, e, &renames);
+        let old = e.handle;
+        let mut e = adopt(&mut d, e, &renames);
+        roomtag::check_transfer(&d, "import", [&e])?;
+        placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
         }
@@ -124,6 +143,12 @@ pub(super) fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f6
             st.push(e);
         }
     }
+    // After the model space's objects: a dictionary's link to one of them follows it to its copy.
+    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &placed);
+    roomtag::relink(&mut d, &placed.into_iter().collect::<Vec<_>>());
+    let notes = renames.case_notes(&d);
+    *s.doc_mut()? = d;
+    notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -141,8 +166,9 @@ pub(super) fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f6
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
-        "blocks": renames.len(),
-        "message": format!("{} objects imported from {file}", handles.len()),
+        "blocks": renames.exact.len(),
+        "clearedReferences": cleared,
+        "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
     }))
 }
 
@@ -161,9 +187,10 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    crate::cmd::blocks::roomtag::cut(&mut e);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {
@@ -175,8 +202,28 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Ent
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }
+            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
+        }
+        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
+            {
+                b.block = n.clone();
+            }
         }
         _ => {}
     }
     e
 }
+
+pub(in crate::cmd) fn cleared_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 link in the blocks' extension dictionaries pointed at an object that was not copied and was removed".to_string(),
+        n => format!("; {n} links in the blocks' extension dictionaries pointed at objects that were not copied and were removed"),
+    }
+}
+
+use crate::cmd::merge::Renames;
+use std::collections::BTreeSet;

@@ -196,6 +196,10 @@ pub(super) fn rename_linetype(d: &mut Drawing, old: &str, new: &str) -> Result<(
             d.header.set_str(var, new);
         }
     }
+    for layer in d.layer_states.iter_mut().flat_map(|state| state.layers.iter_mut()) {
+        fix(&mut layer.linetype);
+    }
+    crate::cmd::layer::rename_linetype_in_copies(d, old, new);
     let uses = |e: &Entity| editable_linetypes(e).any(|n| n.eq_ignore_ascii_case(old));
     repoint(d, &uses, &|e| {
         fix(&mut e.common.linetype);

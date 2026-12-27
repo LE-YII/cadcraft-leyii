@@ -31,7 +31,7 @@ fn check_sheet_count(count: usize) -> Result<()> {
 
 /// Resolve every destination before the first PLOT. Distinct tab names can have the same
 /// sanitized file name. All sheets share a directory and stem, so compare just the suffixes.
-fn check_destinations(sheets: &[String], stem: &str) -> Result<()> {
+fn check_destinations(sheets: &[String], dir: &Path, stem: &str) -> Result<()> {
     let mut seen = std::collections::BTreeMap::new();
     for name in sheets {
         let part = file_part(name);
@@ -39,6 +39,9 @@ fn check_destinations(sheets: &[String], stem: &str) -> Result<()> {
         let key = if cfg!(any(windows, target_os = "macos", target_arch = "wasm32")) { part.to_uppercase() } else { part };
         if let Some(other) = seen.insert(key, name) {
             let filename = format!("{stem}-{}.pdf", file_part(name));
+            if !dir.join(&filename).try_exists().map_err(|err| bad("publish", err.to_string()))? {
+                continue;
+            }
             return Err(bad("publish", format!("layouts `{other}` and `{name}` both write `{filename}`")));
         }
     }
@@ -71,14 +74,44 @@ pub(super) fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let path = str_param(p, "path");
     let base = path.map(output_base);
-    if let Some((_, stem)) = &base {
-        check_destinations(&sheets, stem)?;
+    if sheets.len() > MAX_SHEETS {
+        return Err(bad("publish", format!("at most {MAX_SHEETS} sheets can be published at once")));
     }
-    let mut out = Vec::with_capacity(sheets.len());
-    for name in sheets {
+    let single_pdf = match p.get("singlePdf") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`singlePdf` must be a boolean")),
+    };
+    if !single_pdf && let Some((dir, stem)) = &base {
+        check_destinations(&sheets, dir, stem)?;
+    }
+    let strict = match p.get("strict") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`strict` must be a boolean")),
+    };
+    let missing = crate::cmd::blocks::xref::missing_on(d, &sheets);
+    if strict && !missing.is_empty() {
+        return Err(EngineError::Other(format!("nothing was published: external references are missing: {}", xref_list(&missing))));
+    }
+    if single_pdf {
+        let mut q = json!({ "layouts": sheets });
+        if let Some(path) = str_param(p, "path") {
+            q["path"] = json!(path);
+        }
+        let mut r = s.execute("exportpdf", &q).map_err(|e| match e {
+            crate::EngineError::BadParams { msg, .. } => bad("publish", msg),
+            other => other,
+        })?;
+        report_missing_xrefs(s, &mut r, &missing);
+        return Ok(r);
+    }
+    let file_parts = publish_file_parts(&sheets);
+    let mut out = Vec::new();
+    for (name, part) in sheets.iter().zip(file_parts) {
         let mut q = json!({ "layout": name });
         if let Some((dir, stem)) = &base {
-            q["path"] = json!(dir.join(format!("{stem}-{}.pdf", file_part(&name))).to_string_lossy());
+            q["path"] = json!(dir.join(format!("{stem}-{part}.pdf")).to_string_lossy());
         }
         let mut r = s.execute("plot", &q).map_err(|e| bad("publish", format!("{name}: {e}")))?;
         if let Some(o) = r.as_object_mut() {
@@ -90,7 +123,9 @@ pub(super) fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => format!("Published {} sheet(s): {}", out.len(), out.iter().filter_map(|r| r["path"].as_str()).collect::<Vec<_>>().join(", ")),
         None => format!("Published {} sheet(s)", out.len()),
     };
-    Ok(json!({ "sheets": out, "message": message }))
+    let mut r = json!({ "sheets": out, "message": message });
+    report_missing_xrefs(s, &mut r, &missing);
+    Ok(r)
 }
 
 // ---------- PDFBOOK ----------
@@ -174,6 +209,13 @@ pub(super) fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     if books.is_empty() {
         return Err(bad("pdfbook", format!("no closed polylines {frame_height} mm high (sheet frames) in model space")));
     }
+    let sheets: usize = books.iter().map(Vec::len).sum();
+    if !book_work_fits(sheets, model_visits(s.doc()?)) {
+        return Err(bad(
+            "pdfbook",
+            format!("{sheets} sheets of a model this large are too much work for one command; plot part of the drawing at a time"),
+        ));
+    }
     let target = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone()));
     let (dir, stem) = output_base(target.as_deref().unwrap_or_default());
     let names: Vec<String> = match p.get("names").and_then(Value::as_array) {
@@ -202,3 +244,76 @@ pub(super) fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     let message = format!("Plotted {} book(s), {} sheet(s)", out.len(), books.iter().map(Vec::len).sum::<usize>());
     Ok(json!({ "books": out, "skipped": skipped, "message": message }))
 }
+
+/// Give each sheet its own output name. Reserve the original names so a suffix cannot take
+/// the name of a later sheet, and compare without case for case-insensitive filesystems.
+fn publish_file_parts(sheets: &[String]) -> Vec<String> {
+    let parts: Vec<_> = sheets.iter().map(|name| file_part(name)).collect();
+    let reserved: BTreeSet<_> = parts.iter().map(|part| part.to_lowercase()).collect();
+    let mut used = BTreeSet::new();
+    parts
+        .into_iter()
+        .map(|part| {
+            if used.insert(part.to_lowercase()) {
+                return part;
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{part}-{number}");
+                let key = candidate.to_lowercase();
+                if !reserved.contains(&key) && used.insert(key) {
+                    return candidate;
+                }
+                number += 1;
+            }
+        })
+        .collect()
+}
+
+/// List the xrefs `missing` from the published sheets in the reply, and warn about them.
+fn report_missing_xrefs(s: &mut Session, r: &mut Value, missing: &[Value]) {
+    if let Some(o) = r.as_object_mut() {
+        o.insert("missingXrefs".into(), json!(missing));
+    }
+    if !missing.is_empty() {
+        crate::cmd::file::report_notes(s, r, vec![format!("External references missing from the published sheets: {}", xref_list(missing))]);
+    }
+}
+
+/// Missing xrefs as text: `site (Not Found), plan|part (Unresolved)`.
+fn xref_list(missing: &[Value]) -> String {
+    let text = |x: &Value| format!("{} ({})", x["name"].as_str().unwrap_or_default(), x["status"].as_str().unwrap_or_default());
+    missing.iter().map(text).collect::<Vec<_>>().join(", ")
+}
+
+/// nested reference is one object here, and what it expands to is bounded per page by the
+/// renderer's own block-expansion limit, not by this one.
+const MAX_BOOK_WORK: u64 = 500_000_000;
+
+/// Copies per axis of a MINSERT array that the renderer draws at most (`crates/render/src/blocks.rs`
+/// clamps rows and columns to `1..=10_000`).
+const MAX_ARRAY_AXIS: u32 = 10_000;
+
+/// Objects one page draws: the model's objects, and for each block reference its block's direct
+/// contents once per array cell (as the renderer clamps the array) plus the reference's own
+/// attributes, drawn once. A nested reference inside a block counts as one object.
+pub(super) fn model_visits(d: &Drawing) -> usize {
+    d.model
+        .iter()
+        .map(|e| match &e.kind {
+            EntityKind::Insert(i) => d.block(&i.block).map_or(1, |b| {
+                let cells = (i.rows.clamp(1, MAX_ARRAY_AXIS) as usize).saturating_mul(i.cols.clamp(1, MAX_ARRAY_AXIS) as usize);
+                b.entities.len().saturating_mul(cells).saturating_add(i.attribs.len()).saturating_add(1)
+            }),
+            _ => 1,
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Whether `frames` pages of a model with `entities` objects stay within [`MAX_BOOK_WORK`].
+pub(super) fn book_work_fits(frames: usize, entities: usize) -> bool {
+    (frames as u64).saturating_mul(entities as u64) <= MAX_BOOK_WORK
+}
+
+use crate::EngineError;
+use std::collections::BTreeSet;

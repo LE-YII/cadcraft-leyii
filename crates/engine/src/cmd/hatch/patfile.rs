@@ -26,7 +26,7 @@ fn store() -> MutexGuard<'static, Vec<UserPattern>> {
 }
 
 /// The user pattern called `name` (case-insensitive), if a file loaded one.
-pub(super) fn user_pattern(name: &str) -> Option<UserPattern> {
+pub(crate) fn user_pattern(name: &str) -> Option<UserPattern> {
     store().iter().find(|p| p.name.eq_ignore_ascii_case(name)).cloned()
 }
 
@@ -85,7 +85,7 @@ fn embedded(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &cadcraft_doc::Ha
     })
 }
 
-pub(in crate::cmd) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
+pub(crate) fn drawing_lines(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<PatternLine>> {
     if is_reserved_pattern_name(name) {
         return None;
     }

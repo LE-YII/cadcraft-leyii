@@ -2,11 +2,13 @@
 //! insert the resulting hatches. Interactive input uses the same grouping and commit.
 use super::patfile;
 use super::settings::HatchSettings;
-use super::trace::{dedup_loops, loops_at, loops_from_handles, same_loop};
+use super::trace::{dedup_loops, loops_at, loops_from_handles};
+use super::trace::{joined_vertices, same_joined};
 use crate::cmd::{bad, points_param, props, str_param, targets};
 use crate::{Result, Session};
 use cadcraft_doc::library::files::UserPattern;
 use cadcraft_doc::{Handle, HatchLoop};
+use cadcraft_geom::PolyVertex;
 use serde_json::{Value, json};
 
 pub(super) fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -109,13 +111,16 @@ pub(super) fn push_objects(groups: &mut Vec<Vec<HatchLoop>>, loops: Vec<HatchLoo
 pub(super) fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>, front: bool) -> Result<Vec<Handle>> {
     let groups: Vec<Vec<HatchLoop>> = if st.separate {
         let mut unique_groups: Vec<Vec<HatchLoop>> = Vec::new();
+        let mut unique_joined: Vec<Vec<Vec<PolyVertex>>> = Vec::new();
         for mut g in groups {
             dedup_loops(&mut g);
             if g.is_empty() {
                 continue;
             }
-            if !unique_groups.iter().any(|u| u.len() == g.len() && u.iter().zip(&g).all(|(a, b)| same_loop(a, b))) {
+            let jg: Vec<Vec<PolyVertex>> = g.iter().map(joined_vertices).collect();
+            if !unique_joined.iter().any(|u| u.len() == jg.len() && u.iter().zip(&jg).all(|(a, b)| same_joined(a, b))) {
                 unique_groups.push(g);
+                unique_joined.push(jg);
             }
         }
         unique_groups
@@ -126,7 +131,8 @@ pub(super) fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<H
     };
     let mut out = Vec::new();
     for loops in groups.into_iter().filter(|g| !g.is_empty()) {
-        let h = s.add_entity(st.hatch(loops))?;
+        let hatch = st.hatch(s, loops);
+        let h = s.add_entity(hatch)?;
         // Hatches go under other objects (HPDRAWORDER = behind boundary).
         let space = s.space();
         if !front && let Some(store) = s.doc_mut()?.space_mut(&space) {

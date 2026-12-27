@@ -100,7 +100,9 @@
 	Center, Start, Length	中心点、起点、长度
 	Chamfer	倒角
 	Change Space	修改空间
+	Change to ByLayer	改为随层
 	Change to Current Layer	改至当前图层
+	Check Parallel	检查平行
 	Circle	圆
 	Circumference	圆周
 	Clear	清除
@@ -143,6 +145,7 @@
 	Copy	复制
 	Copy Layout	复制布局
 	Copy Nested Objects	复制嵌套对象
+	Copy Objects to New Layer	复制对象到新图层
 	Copy Selection	复制所选对象
 	Copy with Base Point	带基点复制
 	Count	计数
@@ -218,6 +221,8 @@
 	Dynamic Input (F12)	动态输入 (F12)
 	E	E
 	Edit	编辑
+	Edit Selected Vertices	编辑选定顶点
+	Edit Selected Vertices...	编辑选定顶点...
 	Edit Text...	编辑文字...
 	Elevation	标高
 	Ellipse	椭圆
@@ -346,6 +351,8 @@
 	HorizontalDistance	水平距离
 	How to apply:	应用方式:
 	ID Point	点坐标
+	Image Frame	图像边框
+	Image Position Lock	图像位置锁定
 	Import	导入
 	In	放大
 	In-window Menu Bar	窗口内菜单栏
@@ -396,6 +403,9 @@
 	Layers Palette	图层选项板
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	显示的图层: {shown} / {total}。当前图层: {layer}
 	Layout	布局
+	Layout Mode	布局模式
+	Layout Areas	布局区域
+	Set Layout Area	设置布局区域
 	Layout list	布局列表
 	Leader	引线
 	Left	左
@@ -420,6 +430,7 @@
 	List	列表
 	List Blocks	列出块
 	List Dimension Styles	列出标注样式
+	List Fonts	列出字体
 	List Groups	列出编组
 	List Layer States	列出图层状态
 	List Layouts	列出布局
@@ -538,6 +549,7 @@
 	Parametric	参数化
 	Paste	粘贴
 	Paste Table	粘贴表格
+	Paste Image	粘贴图片
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
 	Path Array	路径阵列
@@ -636,7 +648,9 @@
 	Remove Leader	删除引线
 	Remove Style Overrides	删除样式替代
 	Remove the viewport override	移除视口替代
+	Rename	重命名
 	Rename Dimension Style	重命名标注样式
+	Rename Drawing Objects...	重命名图形对象...
 	Rename Layer	重命名图层
 	Rename Layer State	重命名图层状态
 	Rename Layout	重命名布局
@@ -653,6 +667,7 @@
 	Revision Cloud	修订云线
 	Revolve	旋转
 	Right	右
+	Room Label...	房间标签...
 	Rotate	旋转
 	Rotation	旋转
 	S	S
@@ -660,6 +675,7 @@
 	Save (⌘S)	保存 (⌘S)
 	Save As	另存为
 	Save As...	另存为...
+	Save As (file picker)	另存为（选择文件）
 	Save as New Style...	另存为新样式...
 	Save Layer State	保存图层状态
 	Save State	保存状态
@@ -934,6 +950,8 @@
 	Text	文字
 	Text Editor	文字编辑器
 	Text Height	文字高度
+	Text Style	文字样式
+	Text Style Manager	文字样式管理器
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代
@@ -1420,6 +1438,10 @@
 	Collect Multileaders	收集多重引线
 	Convert Text to Mtext	将文字转换为多行文字
 	Justify Text	文字对正
+	Number Text	文字编号
+	Change Text Case	更改文字大小写
+	Rotate Text in Place	原位旋转文字
+	Fit Text	调整文字宽度
 	Scale Text	文字缩放
 	Customize	自定义
 	Drag Dynamic Grip	拖动动态夹点
@@ -1853,7 +1875,6 @@ menu	View	视图
 	Preview of: {style} (overrides)	预览 {style}（含替代值）
 	Primary Units	主单位
 	Remove from Working Set	从工作集移除
-	Rename	重命名
 	Repeat last command	重复上一命令
 	Replaces the shortcut of {commands}	将替换 {commands} 的快捷键
 	Right angle	直角
@@ -3304,3 +3325,59 @@ menu	View	视图
 	Plug-in entities: {count}. CADCraft can draw previews for {shown} of them.	检测到 {count} 个插件图元，其中 {shown} 个可通过代理图形显示。
 	For the complete drawing, open it with the original plug-in or ask the author to export standard CAD entities.	如需查看完整图纸，请使用原插件打开，或请制图方导出为普通 CAD 图元。
 	Counts include model space, layouts and each referenced block definition once.	按模型空间和布局中的图元统计，引用的块定义内图元只计一次。
+	Add a boundary to enable OK: use {pick} or {select}.	请先通过“{pick}”或“{select}”添加边界，再单击“确定”。
+	Change ByBlock to ByLayer?	将随块改为随层？
+	Choose a room label block	选择房间标注块
+	Choose the area unit	选择面积单位
+	Convert Lines, Arcs and Splines to polylines	将直线、圆弧和样条曲线转换为多段线
+	Create annotative text style?	创建注释性文字样式？
+	Display text backwards?	反向显示文字？
+	Display text upside-down?	颠倒显示文字？
+	Do you want island detection?	是否检测孤岛？
+	Enter an image setting to change	输入要更改的图像设置
+	Enter attribute tags to include	输入要包含的属性标记
+	Enter destination layer name	输入目标图层名称
+	Enter how to sort the text	输入文字排序方式
+	Enter image frame setting	输入图像边框设置
+	Enter image lock option	输入图像锁定选项
+	Enter join type	输入连接类型
+	Enter layout name(s) to add or [?]	输入要添加的布局名称或 [?]
+	Enter name of text style	输入文字样式名称
+	Enter table title	输入表格标题
+	Enter template or drawing file name	输入样板或图形文件名
+	Enter text style(s) to list	输入要列出的文字样式
+	Enter the area attribute tag	输入面积属性标记
+	Enter the new case	输入新的大小写形式
+	Enter the starting number,increment	输入起始编号和增量（用逗号分隔）
+	Enter the tag of the attribute to number	输入要编号的属性标记
+	Enter the text the number replaces	输入编号要替换的文字
+	Enter type of boundary object	输入边界对象类型
+	Enter viewport scale	输入视口比例
+	Enter where to place the number	输入编号放置位置
+	Include blocks? (Yes: every instance of a changed block shows the change, selected or not)	是否包含块？（是：无论是否选中，修改的块的所有实例都会显示更改）
+	Match text orientation to layout?	文字方向与布局一致？
+	Property to switch	要切换的特性
+	Select a closed room outline	选择闭合的房间轮廓
+	Select an image directly	直接选择图像
+	Select images	选择图像
+	Select object on destination layer	选择目标图层上的对象
+	Select text to stretch or shrink	选择要拉伸或压缩的文字
+	Specify candidate set for boundary	指定边界候选集
+	Specify center of the viewport	指定视口中心
+	Specify end point	指定终点
+	Specify first corner of the model area to show in the viewport	指定要在视口中显示的模型区域的第一个角点
+	Specify full font name or font filename (TTF or SHX)	指定完整字体名称或字体文件名（TTF 或 SHX）
+	Specify height of text	指定文字高度
+	Specify lower left corner	指定左下角点
+	Specify new angle for the text	指定文字的新角度
+	Specify obliquing angle	指定倾斜角度
+	Specify paper text height	指定图纸文字高度
+	Specify second endpoint of text baseline	指定文字基线的第二个端点
+	Specify upper right corner	指定右上角点
+	Specify width factor	指定宽度因子
+	Vertical?	是否竖排？
+	Adjust...	调整...
+	Image	图像
+	Invert Other Layer States	反转其他图层状态
+	Layout from Template...	从样板创建布局...
+	Dock the command line below the drawing	将命令行停靠在绘图区下方

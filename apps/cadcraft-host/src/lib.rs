@@ -18,7 +18,14 @@ static SERVICES: FileServices = FileServices {
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     noted_io: NotedIo {
-        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
+        write: |d, name, options| {
+            let background = match options.background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_svg(d, name, None, cadcraft_io::svg::SvgOptions { background, true_size: options.true_size })
+                .map_err(|e| e.to_string())
+        },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     },
     image_decoder: |b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()),
@@ -35,6 +42,8 @@ static SERVICES: FileServices = FileServices {
     // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
     proxies_lost: cadcraft_io::proxies_lost,
     dwg_compat_lost: cadcraft_io::dwg_compat_lost,
+    dxf_compat_lost: cadcraft_io::dxf_compat_lost,
+    recovery_write: |d| cadcraft_io::write_recovery(d).map_err(|e| e.to_string()),
     dwg_notes: cadcraft_io::dwg_notes,
 };
 

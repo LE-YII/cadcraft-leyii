@@ -314,6 +314,8 @@ mod native {
     use std::path::Path;
     use std::time::{Duration, SystemTime};
 
+    use crate::cmd::file::RecoveryWrite;
+
     use super::{
         Autosaver, Drawing, HEARTBEAT_SECS, HashMap, Job, LOCK_HELD, Recoverable, STALE_LOCK_SECS, Session, is_instance_id, parse_file_name,
         parse_lock_name, savefilepath, savetime,
@@ -421,8 +423,6 @@ mod native {
         }
     }
 
-    type WriteHook = fn(&Drawing, &str) -> std::result::Result<Vec<u8>, String>;
-
     /// Create the autosave folder `dir` and any missing parents. On Unix the folders made here are
     /// owner-only (`0o700`): autosave files are unsaved drawings, and with the default mode other
     /// accounts on the machine could read them. A folder that already exists keeps its mode, since
@@ -435,11 +435,12 @@ mod native {
         builder.create(dir)
     }
 
-    fn write_file(write: WriteHook, doc: &Drawing, path: &str) -> std::result::Result<(), String> {
+    fn write_file(write: RecoveryWrite, doc: &Drawing, path: &str) -> std::result::Result<(), String> {
         // Recovery reads by magic. A DXF here would silently sever the native
         // plug-in records; never replace a good recovery file with a lossy fallback.
         // SAVEAS to a DXF can change ACADVER without replacing the native merge
         // base. Restore that base's version only on the recovery snapshot.
+        let native_recovery = |d: &Drawing| (crate::cmd::file::io().ok_or("DWG: missing native recovery writer")?.write)(d, "autosave.dwg");
         let source = &doc.foreign.dwg_source;
         let bytes = if !source.is_empty() {
             let version =
@@ -448,11 +449,11 @@ mod native {
             if doc.header.str("ACADVER", "") != version.code() {
                 snapshot.to_mut().header.set_str("ACADVER", version.code());
             }
-            write(&snapshot, "autosave.dwg")?
+            native_recovery(&snapshot)?
         } else if !doc.foreign.dwg_records.is_empty() {
-            write(doc, "autosave.dwg")?
+            native_recovery(doc)?
         } else {
-            write(doc, "autosave.dxf")?
+            write(doc)?
         };
         if let Some(dir) = Path::new(path).parent() {
             create_folder(dir).map_err(|e| e.to_string())?;
@@ -591,7 +592,7 @@ mod native {
                 match job {
                     Job::Delete { path } => discard(&path),
                     Job::Write { uid, path, doc } => {
-                        let Some(write) = crate::cmd::file::io().map(|h| h.write) else {
+                        let Some(write) = crate::cmd::file::recovery_writer() else {
                             log::warn!("autosave: file formats are not available in this build");
                             self.unwritten(uid, "file formats are not available in this build".to_string());
                             continue;

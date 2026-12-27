@@ -13,7 +13,7 @@ mod description;
 mod dyngrip;
 mod extract;
 mod insert;
-mod insert_file;
+pub(in crate::cmd) mod insert_file;
 pub(crate) mod library;
 pub(in crate::cmd) mod purge;
 pub(crate) mod refedit;
@@ -24,7 +24,7 @@ mod xclip;
 pub(crate) mod xref;
 
 use super::{CommandSpec, has_doc};
-use attdef::run_attdef;
+pub(crate) mod roomtag;
 pub(crate) use attribs::object_attribs;
 pub(super) use attribs::object_attribs_mut;
 use catalog::{run_blockspalette, run_dynamic, run_list, run_reference, run_reference_set};
@@ -32,6 +32,7 @@ use definition::{BlockM, run_base, run_block, run_dash_block};
 use insert::{InsertM, run_insert, run_minsert};
 pub(crate) use insert::{insert, insert_with};
 pub(crate) use references::references_block;
+pub(crate) use wblock::renumber;
 pub use wblock_pick::WblockPicks;
 use wblock_pick::{WblockPickM, run_wblockpick};
 
@@ -56,6 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["i", "-insert", "ddinsert"])
             .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM::single(s)))),
+        roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
             .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
             .enabled(has_doc)
@@ -63,10 +65,16 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
             .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
             .interactive(|s| Ok(Box::new(InsertM::multiple(s)))),
-        CommandSpec::new("attdef", "Define Attributes...", run_attdef)
+        CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
             .alias(&["att", "-attdef"])
-            .params("{tag, prompt?, default?, at, height?, invisible?, justify?: L|C|R|M|TL|TC|TR|ML|MC|MR|BL|BC|BR, style? (default the current text style)}")
+            .params(
+                "{tag, prompt? (default: the tag), default?, at | below: true (one line under the previous definition, with its text settings), \
+                 height? (default: the style's fixed height, else TEXTSIZE), rotation? (degrees), \
+                 justify?: L|C|R|A|M|F|TL|TC|TR|ML|MC|MR|BL|BC|BR, end? (A and F: the baseline's second endpoint; \
+                 default: the tag's own width along rotation), style? (default: the current style), \
+                 invisible?, constant?, verify?, preset?, lockPosition?}",
+            )
             .interactive(|_| Ok(Box::new(attdef::AttdefM::default()))),
         attedit::attedit_spec(),
         attedit::dash_attedit_spec(),
@@ -118,4 +126,39 @@ pub fn specs() -> Vec<CommandSpec> {
     .chain(xclip::specs())
     .chain(bedit::specs())
     .collect()
+}
+
+use crate::{Accept, Input, Interactive, Prompt, Step};
+use attdef::current_style_values;
+pub(crate) use attdef::valid_tag;
+use cadcraft_doc::{Entity, EntityKind};
+pub(crate) use definition::block_entry;
+use insert::{AttAsk, Grid, InsStage, new_reference, nonzero, scale_param};
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
+    match &e.kind {
+        EntityKind::Insert(i) => Some(i.block.clone()),
+        EntityKind::Dimension(dm) => dm.block.clone(),
+        EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.clone()),
+        _ => None,
+    }
+}
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
+    // Definitions are compared by identity: names can differ only by case.
+    let target = d.block(name).map(std::ptr::from_ref);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(b) = todo.pop() {
+        let Some(blk) = d.block(&b) else {
+            if b.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            continue;
+        };
+        if target == Some(std::ptr::from_ref(blk)) {
+            return true;
+        }
+        if seen.insert(std::ptr::from_ref(blk)) {
+            todo.extend(blk.entities.iter().flat_map(|e| references::names(&e.kind)));
+        }
+    }
+    false
 }

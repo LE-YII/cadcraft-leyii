@@ -1,4 +1,5 @@
 //! EXPORT encodes the current view of the drawing without committing a save.
+use crate::cmd::file::{ImageBackground, ImageOptions};
 use crate::cmd::{bad, file, str_param};
 use crate::{Result, Session};
 use serde_json::{Value, json};
@@ -27,7 +28,34 @@ pub(super) fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
-    let (bytes, notes) = file::encode_output(hooks, s.doc()?, "export", &output_name, &opts)?;
+    let asked_background = p.get("background").filter(|v| !v.is_null());
+    let background = match asked_background {
+        None => ImageBackground::White,
+        Some(Value::String(s)) => ImageBackground::parse(s).ok_or_else(|| bad("export", "`background` must be white or transparent"))?,
+        Some(_) => return Err(bad("export", "`background` must be white or transparent")),
+    };
+    if asked_background.is_some() && format != "svg" {
+        return Err(bad("export", "`background` applies to SVG files only"));
+    }
+    let true_size = match p.get("trueSize").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("export", "`trueSize` must be true or false"))?,
+    };
+    if true_size && format != "svg" {
+        return Err(bad("export", "`trueSize` applies to SVG files only"));
+    }
+    file::update_room_labels(s)?;
+    let d = s.state()?.shown_drawing();
+    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / file::pdf::units_per_mm(&d)) } else { None } };
+    let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
+        let w = file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
+        (w(&d, &output_name, &opts).map_err(|e| bad("export", e))?, Vec::new())
+    } else {
+        file::write_noted(hooks, &d, &output_name, image).map_err(|e| bad("export", e))?
+    };
+    if true_size && d.header.i64("INSUNITS", 0) == 0 {
+        notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
+    }
     let folder = path.and_then(file::new_folder);
     let mut r = match path {
         Some(path) => {

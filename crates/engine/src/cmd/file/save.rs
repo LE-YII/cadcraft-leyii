@@ -63,13 +63,13 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
 pub(in crate::cmd) fn encode_output(hooks: &IoHooks, d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
     // An image has no version: `write_as` would write the same bytes without the notes.
     let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
-        write_noted(hooks, d, path)
+        write_noted(hooks, d, path, Default::default())
     } else {
         let w = write_as().ok_or_else(|| {
             let action = if cmd == "export" { "exporting" } else { "saving" };
             bad(cmd, format!("{action} at a chosen version or as binary DXF is not available in this build"))
         })?;
-        w(d, path, opts).map(|bytes| (bytes, Vec::new()))
+        w(d, path, opts).map(|bytes| (bytes, super::hooks::drawing_support_note(d, path).into_iter().collect()))
     };
     r.map_err(|e| bad(cmd, e))
 }
@@ -217,9 +217,9 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode
     #[cfg(windows)]
     let own = protected && s.state()?.path.as_deref().is_some_and(|p| same_file(p, path));
     check_disk(s, cmd, path, mode == SaveMode::Overwrite)?;
+    refresh_output(s, path)?;
     // Save the host drawing even in the Block Editor. Images show the active view.
-    let st = s.state()?;
-    let snapshot = if is_drawing_file(path) { plotstyle_folder::save_snapshot(st.drawing()) } else { st.doc.clone() };
+    let snapshot = output_snapshot(s, path)?;
     if cmd == "save" && opts.version == Some(Version::R2000) && super::dwg2000::requires_newer_version(&snapshot) {
         return Err(bad(cmd, super::dwg2000::UNSUPPORTED));
     }
@@ -262,7 +262,11 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode
     } else {
         commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked, None))?
     };
-    #[cfg(not(windows))]
+    #[cfg(target_arch = "wasm32")]
+    let delivery = super::Delivery::of_save(cmd, s.state()?.path.as_deref(), path);
+    #[cfg(target_arch = "wasm32")]
+    let n = commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked, delivery))?;
+    #[cfg(not(any(windows, target_arch = "wasm32")))]
     let n = commit_save(s, path, &bytes, snapshot, |p, b| store(p, b, checked))?;
     if is_drawing_file(path) {
         let st = s.state_mut()?;
@@ -284,7 +288,13 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode
 /// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
-fn store(path: &str, bytes: &[u8], checked: bool, #[cfg(windows)] lease: Option<&mut crate::drawlock::Access>) -> Result<()> {
+fn store(
+    path: &str,
+    bytes: &[u8],
+    checked: bool,
+    #[cfg(target_arch = "wasm32")] delivery: super::Delivery,
+    #[cfg(windows)] lease: Option<&mut crate::drawlock::Access>,
+) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
@@ -318,7 +328,7 @@ fn store(path: &str, bytes: &[u8], checked: bool, #[cfg(windows)] lease: Option<
         }
         let name = file_name(path);
         let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
-        deliver(&name, "application/octet-stream", bytes).map_err(|e| bad("save", format!("{name}: {e}")))
+        deliver(&name, "application/octet-stream", bytes, delivery).map_err(|e| bad("save", format!("{name}: {e}")))
     }
 }
 
@@ -334,7 +344,11 @@ fn commit_save(s: &mut Session, path: &str, bytes: &[u8], snapshot: Arc<Drawing>
         return Ok(bytes.len());
     }
     let st = s.state_mut()?;
-    *st.drawing_arc_mut() = snapshot;
+    // The opening view is file metadata, not an edit or a new undo step. Only
+    // persist the folder tables actually embedded in the saved drawing.
+    if st.drawing().plot_style_tables != snapshot.plot_style_tables {
+        Arc::make_mut(st.drawing_arc_mut()).plot_style_tables.clone_from(&snapshot.plot_style_tables);
+    }
     st.saved = st.drawing().clone();
     st.path = Some(path.to_string());
     st.title = file_name(path);
@@ -354,6 +368,7 @@ fn saved(path: &str, bytes: usize) -> Value {
 }
 
 pub(super) fn run_qsave(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("qsave", p)?;
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
@@ -362,20 +377,22 @@ pub(super) fn run_qsave(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("saveas", p)?;
     let opts = save_options("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?;
     save_reporting(s, path, Some(opts), save_mode("saveas", p)?)
 }
 
 pub(super) fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("document.bytes", p)?;
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let path = format!("drawing.{fmt}");
-    let drawing = s.state()?.drawing();
-    let version = opts.version.unwrap_or_else(|| own_version(drawing, &path));
-    let lost = lost_writing(drawing, &path, version);
-    let d: &Drawing = if is_drawing_file(&path) { drawing } else { s.doc()? };
-    let (bytes, notes) = write_bytes(d, "document.bytes", &path, &opts)?;
+    refresh_output(s, &path)?;
+    let drawing = output_snapshot(s, &path)?;
+    let version = opts.version.unwrap_or_else(|| own_version(&drawing, &path));
+    let lost = lost_writing(&drawing, &path, version);
+    let (bytes, notes) = write_bytes(&drawing, "document.bytes", &path, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
     report_saved(s, &mut r, &path, version, &lost);
@@ -477,6 +494,57 @@ fn report_fonts(s: &mut Session, r: &mut Value) {
     if let Some(o) = r.as_object_mut() {
         o.insert("nonPortableFonts".into(), json!(fonts.iter().map(|(style, font)| json!({ "style": style, "font": font })).collect::<Vec<_>>()));
     }
+}
+
+fn refuse_background(cmd: &str, p: &Value) -> Result<()> {
+    match p.get("background") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err(bad(cmd, "`background` is not a save option; use EXPORT to write an SVG with a background")),
+    }
+}
+
+fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
+    if !is_drawing_file(path) {
+        return update_room_labels(s);
+    }
+    let notes = crate::cmd::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
+}
+
+pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
+    let notes = crate::cmd::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(())
+}
+
+fn output_snapshot(s: &Session, path: &str) -> Result<Arc<Drawing>> {
+    if !is_drawing_file(path) {
+        return Ok(s.state()?.shown_drawing());
+    }
+    let st = s.state()?;
+    let drawing = st.drawing();
+    // Neither source revisions nor standalone native frames encode extra DXF view
+    // variables. In particular OPEN's automatic fit must not turn a native QSAVE
+    // into a compatibility conversion. Leave an existing stored view untouched.
+    let native = !drawing.foreign.dwg_source.is_empty()
+        || (drawing.foreign.version.is_none()
+            && drawing.header.saved_view().is_none()
+            && st.path.as_deref().is_some_and(|p| is_drawing_file(p) && !is_dxf_file(p)));
+    let file = if !is_dxf_file(path) && native { drawing.clone() } else { drawing_to_save(s)? };
+    Ok(plotstyle_folder::save_snapshot(&file))
+}
+
+pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
+    let mut d = s.state()?.drawing().clone();
+    let stored = d.header.saved_view();
+    if let Some(v) = s.opening_view().filter(crate::view::usable_view)
+        && stored != Some((v.center, v.height))
+        && (stored.is_some() || !crate::view::is_start_view(&v))
+    {
+        std::sync::Arc::make_mut(&mut d).header.set_saved_view(v.center, v.height);
+    }
+    Ok(d)
 }
 
 #[cfg(test)]

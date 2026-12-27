@@ -1,5 +1,5 @@
 //! Asking before a save throws content away. DWG can't yet hold everything a drawing read from
-//! another program keeps (`cadcraft_engine::cmd::file::not_saved`), a DXF can't hold every solid
+//! another program keeps (`cadcraft_engine::cmd::file::not_saved_as`), a DXF can't hold every solid
 //! or proxy of every version (`cadcraft_engine::cmd::file::loss_on_save`), and QSAVE replaces the file
 //! that still has it, so File ▸ Save, its shortcut or typing QSAVE says what would go first:
 //! Save Anyway / Save As... / Cancel. For supported legacy DWGs also offer a checked
@@ -39,11 +39,14 @@ pub enum Choice {
     Cancel,
 }
 
-/// A loss the user agreed to: this drawing, this file, these objects.
+/// A loss the user agreed to: this drawing, this file and version, these objects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Accepted {
     uid: u64,
     path: String,
+    /// The version the file would be saved in: which objects a DXF loses depends on it, even when
+    /// their count is the same.
+    version: Version,
     lost: BTreeMap<String, usize>,
 }
 
@@ -86,17 +89,12 @@ impl CadApp {
     /// Hold a user's QSAVE of the active drawing if it would lose content the user hasn't agreed
     /// to lose, and ask. Returns whether it was held.
     pub fn hold_lossy_save(&mut self) -> bool {
+        let Some(loss) = self.qsave_loss() else { return false };
+        if loss.lost.is_empty() || self.save_loss_accepted.as_ref() == Some(&loss) {
+            return false;
+        }
         let Ok(st) = self.session.state() else { return false };
-        let (uid, Some(path)) = (st.uid, st.path.clone()) else { return false };
-        let lost = loss_on_save(&self.session, &path);
-        if lost.is_empty() {
-            return false;
-        }
-        let loss = Accepted { uid, path, lost };
-        if self.save_loss_accepted.as_ref() == Some(&loss) {
-            return false;
-        }
-        let version = drawing_version(&self.session, &loss.path);
+        let version = loss.version;
         // Preflight once, not on each paint. The engine checks the current host
         // drawing again when the picker returns, then reopens the actual bytes.
         let checked_copy = !cfg!(target_arch = "wasm32")
@@ -122,9 +120,29 @@ impl CadApp {
         if !lost.contains_key(DWG_NATIVE_RECORDS) {
             return false;
         }
-        let loss = Accepted { uid: st.uid, path: path.to_owned(), lost };
+        let loss = Accepted { uid: st.uid, path: path.to_owned(), lost, version };
         self.save_loss = Some(Pending { loss, version, checked_copy: false, save_as: Some(params.clone()) });
         true
+    }
+
+    /// What QSAVE of the active drawing would lose now, `lost` being empty when nothing; `None`
+    /// when the drawing has no file.
+    fn qsave_loss(&self) -> Option<Accepted> {
+        let st = self.session.state().ok()?;
+        let path = st.path.clone()?;
+        Some(Accepted { uid: st.uid, version: drawing_version(&self.session, &path), lost: loss_on_save(&self.session, &path), path })
+    }
+
+    /// Whether the active drawing is still saved to `path`, the file a question named. A save under
+    /// another name while the question was up (the control channel, a script) moves it, and QSAVE
+    /// would write there; when it moved, say that nothing was saved.
+    pub(crate) fn still_saved_to(&mut self, path: &str) -> bool {
+        if self.session.state().is_ok_and(|st| st.path.as_deref() == Some(path)) {
+            return true;
+        }
+        self.session
+            .echo(crate::tf!("Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.", path = path));
+        false
     }
 
     /// Answer the open warning (no-op without one).
@@ -180,7 +198,10 @@ impl CadApp {
                     }
                     return;
                 }
-                self.save_loss_accepted = Some(loss);
+                self.save_loss_accepted = (self.qsave_loss().as_ref() == Some(&loss)).then_some(loss);
+                if self.hold_lossy_save() || !self.still_saved_to(&path) {
+                    return;
+                }
                 // A file another program changed meanwhile is asked about next.
                 if !self.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
                     let _ = self.run("qsave", json!({}));
@@ -201,7 +222,7 @@ impl CadApp {
 enum Keeps {
     /// A DXF before 2007 leaves out proxies whose strings it can't hold (#3229).
     Dxf2007,
-    /// A DXF of 2013 or later leaves out a solid's SAT text.
+    /// A DXF of 2013 or later leaves out a solid's SAT text and visual styles in the older layout.
     Dxf2010,
     /// A DXF before 2013 leaves out a solid whose geometry only the data store holds (#2334), and
     /// 2013 keeps the proxies a file before 2007 leaves out too.
@@ -216,9 +237,10 @@ fn keeps_hint(path: &std::path::Path, lost: &BTreeMap<String, usize>, version: V
     if cadcraft_doc::Format::from_path(path) != Some(cadcraft_doc::Format::Dxf) {
         return Keeps::Dxf;
     }
-    // A 2013 or later file only leaves out solids with SAT text alone. Before 2013 it leaves out
-    // solids whose geometry is in the data store, and before 2007 also proxies, with what they
-    // own (an XRECORD, a DICTIONARY).
+    // A 2013 or later file only leaves out solids with SAT text alone and visual styles in the
+    // layout from before 2013 (#4785); 2010 keeps both. Before 2013 it leaves out solids whose
+    // geometry is in the data store, and before 2007 also proxies, with what they own (an XRECORD,
+    // a DICTIONARY).
     if version >= Version::R2013 {
         Keeps::Dxf2010
     } else if lost.keys().any(|k| ["3DSOLID", "REGION", "BODY"].iter().any(|m| k.eq_ignore_ascii_case(m))) {

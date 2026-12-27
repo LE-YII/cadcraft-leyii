@@ -70,6 +70,69 @@ fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width:
 }
 
 /// Lineweight in screen points for a primitive (as on the CPU path), or `None` for a hairline.
+/// How lineweights show on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Weights {
+    /// Every line is a hairline (LWDISPLAY off).
+    #[default]
+    Off,
+    /// Model space: a screen width that follows the lineweight but not the zoom.
+    Screen,
+    /// A layout: the width the line has on the paper, at this many screen points per millimetre
+    /// of it, so it grows and shrinks with the sheet and looks as it plots.
+    Paper(f32),
+}
+
+impl Weights {
+    /// The width in screen points of a line `lw` millimetres wide, at `ppp` pixels per point. On a
+    /// layout it is whole pixels and never under one, as the shader draws it.
+    pub fn points(self, lw: f32, ppp: f32) -> f32 {
+        match self {
+            Weights::Paper(per_mm) => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
+            _ => self.stored(lw).unwrap_or(1.0),
+        }
+    }
+
+    /// The width vertex data stores for a line `lw` millimetres wide, or `None` for a hairline:
+    /// screen points, or on a layout the millimetres themselves, negated. The shader scales those
+    /// to the view, so zooming uploads nothing. A layout's hairlines are lines of almost no width,
+    /// which the shader draws one pixel wide: with the others in one array, each covers those behind it.
+    pub fn stored(self, lw: f32) -> Option<f32> {
+        match self {
+            Weights::Screen if lw > 0.0 => Some((lw * 3.78).min(12.0)).filter(|w| *w > 1.0),
+            Weights::Paper(_) => Some(-lw.max(1e-9)),
+            _ => None,
+        }
+    }
+
+    /// Screen points per millimetre of paper (`CanvasCallback::points_per_mm`); 0 off a layout.
+    pub fn points_per_mm(self) -> f32 {
+        if let Weights::Paper(per_mm) = self { per_mm } else { 0.0 }
+    }
+
+    /// What vertex data made with these weights is reused by: the zoom is not part of it.
+    pub fn mesh_key(self) -> u8 {
+        match self {
+            Weights::Off => 0,
+            Weights::Screen => 1,
+            Weights::Paper(_) => 2,
+        }
+    }
+}
+
+/// Where segment `i` of a polyline meets others: 0 at neither end, 1 at its start (the segment
+/// before it covers that end), 2 also at its end (the last one of a closed polyline). The shader
+/// leaves those ends of a transparent line to the other segment: drawn twice, they would show as
+/// darker spots.
+fn joint(pts: &[Vec2], i: usize) -> f32 {
+    let closes = i + 2 == pts.len() && pts.first() == pts.last();
+    match (i, closes) {
+        (0, _) => 0.0,
+        (_, false) => 1.0,
+        (_, true) => 2.0,
+    }
+}
+
 pub fn wide_width(lw: f32, lwdisplay: bool) -> Option<f32> {
     if !lwdisplay || lw <= 0.0 {
         return None;
@@ -120,7 +183,14 @@ pub const PRIMS_PER_ASK: usize = 64;
 /// `cancelled` is asked before each [`PRIMS_PER_ASK`] primitives, both while they are counted and
 /// while they are converted; once it answers true the part made so far is thrown away and the
 /// result is `None`. A list of no primitives is never asked.
-pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool, cancelled: &mut dyn FnMut() -> bool) -> Option<PackedMesh> {
+pub fn build_mesh_until(
+    list: &DisplayList,
+    origin: Vec2,
+    bg: Rgb,
+    weights: impl Into<Weights>,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<PackedMesh> {
+    let weights = weights.into();
     let (mut lines, mut quads) = (0usize, 0usize);
     for (i, prim) in list.prims.iter().enumerate() {
         if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
@@ -129,7 +199,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         let n = list.points(prim).len();
         match prim.kind {
             Kind::Polyline if list.circle(prim).is_some() => quads = quads.saturating_add(circle_quads(n)),
-            Kind::Polyline if wide_width(prim.lw, lwdisplay).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Polyline if weights.stored(prim.lw).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
             Kind::Polyline => lines = lines.saturating_add(n.saturating_sub(1).saturating_mul(2)),
             Kind::Point => quads = quads.saturating_add(n.min(1)),
             _ => {}
@@ -148,15 +218,15 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
         let pts = list.points(prim);
         if let Some(circle) = list.circle(prim) {
-            push_circle(&mut m.quads, circle, origin, pts.len(), col, wide_width(prim.lw, lwdisplay).unwrap_or(0.0));
+            push_circle(&mut m.quads, circle, origin, pts.len(), col, weights.stored(prim.lw).unwrap_or(0.0));
             continue;
         }
         match prim.kind {
-            Kind::Polyline => match wide_width(prim.lw, lwdisplay) {
+            Kind::Polyline => match weights.stored(prim.lw) {
                 Some(w) => {
-                    for s in pts.windows(2) {
+                    for (i, s) in pts.windows(2).enumerate() {
                         if let [a, b] = s {
-                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, 0.0);
+                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, if w < 0. { joint(pts, i) } else { 0. });
                         }
                     }
                 }
@@ -180,7 +250,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
                 m.breaks.push([m.tri_vertices(), m.line_vertices(), m.quad_instances()]);
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), [bg.0, bg.1, bg.2, 255]);
+                        push_vertex(&mut m.tris, rel(*q, origin), premultiplied(bg, prim.alpha()));
                     }
                 }
             }
@@ -411,6 +481,12 @@ impl Visibility {
             }
             from = to;
         }
+    }
+}
+
+impl From<bool> for Weights {
+    fn from(on: bool) -> Self {
+        if on { Self::Screen } else { Self::Off }
     }
 }
 

@@ -52,10 +52,14 @@ fn contains(d: &Drawing, h: Handle, v: &Viewport, at: Vec2) -> bool {
 
 pub(super) fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let pick = pick_viewport(s, p)?;
+    if layout_viewports(s)?.any(|(h, v)| h == pick && v.from_below) {
+        return Err(crate::EngineError::Other("This viewport shows the model from below. Edit the model on the Model tab.".into()));
+    }
     let st = s.state_mut()?;
     st.mspace = Some(pick);
     st.selection.clear();
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     s.echo("MSPACE");
     Ok(json!({ "viewport": pick.hex() }))
 }
@@ -70,8 +74,10 @@ fn pick_viewport(s: &Session, p: &Value) -> Result<Handle> {
     if let Some(a) = at {
         return viewport_at(s, a).ok_or_else(|| bad("mspace", "no viewport at that point"));
     }
+    let fallback = layout_viewports(s)?.next().map(|(h, _)| h);
+    let mut handles = layout_viewports(s)?.filter_map(|(h, v)| (!v.from_below).then_some(h));
     let last = s.state()?.mspace;
-    let first = handles.next().ok_or_else(|| bad("mspace", "There are no active model space viewports."))?;
+    let first = handles.next().or(fallback).ok_or_else(|| bad("mspace", "There are no active model space viewports."))?;
     Ok(last.filter(|h| *h == first || handles.any(|x| x == *h)).unwrap_or(first))
 }
 
@@ -83,6 +89,7 @@ pub(super) fn run_pspace(s: &mut Session, _p: &Value) -> Result<Value> {
     st.mspace = None;
     st.selection.clear();
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     Ok(json!({ "space": "paper" }))
 }
 
@@ -93,6 +100,9 @@ pub(super) fn printable(s: &Session, layout: &str) -> Result<Bounds2> {
 
 /// The layout a viewport command acts on: `layout` param or the current layout.
 pub(super) fn target_layout(s: &Session, cmd: &str, p: &Value) -> Result<Space> {
+    if let Some(why) = crate::cmd::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     if let Some(n) = str_param(p, "layout") {
         return Ok(Space::Paper(layout_name(cmd, s.doc()?, n)?));
     }
@@ -148,7 +158,7 @@ pub(super) fn fit_bounds(ext: Bounds2, w: f64, h: f64) -> (Vec2, f64) {
 }
 
 /// The next free viewport id (ids are unique across layouts; 1 is a sheet's own view).
-fn next_viewport_id(d: &Drawing) -> u32 {
+pub(super) fn next_viewport_id(d: &Drawing) -> u32 {
     d.layouts
         .iter()
         .flat_map(|l| l.entities.iter())
@@ -160,7 +170,7 @@ fn next_viewport_id(d: &Drawing) -> u32 {
 }
 
 /// Layers marked "New VP Freeze": frozen in new viewports.
-fn new_vp_frozen(d: &Drawing) -> Vec<String> {
+pub(super) fn new_vp_frozen(d: &Drawing) -> Vec<String> {
     d.layers.iter().filter(|l| l.vp_freeze_new).map(|l| l.name.clone()).collect()
 }
 
@@ -247,6 +257,7 @@ fn viewport_json(h: Handle, v: &Viewport) -> Value {
         "viewCenter": [v.view_center.x, v.view_center.y],
         "viewHeight": v.view_height,
         "twist": v.view_twist().to_degrees(),
+        "fromBelow": v.from_below,
         "scale": if v.view_height > 0.0 { v.height / v.view_height } else { 0.0 },
         "locked": v.locked,
         "on": v.on,
@@ -324,12 +335,12 @@ pub(super) fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(EntityKind::Viewport(current)) = edited.entity(h).map(|e| &e.kind) else {
             return Err(bad(cmd, format!("viewport {} no longer exists", h.hex())));
         };
+        if changes_view && current.locked && locked != Some(false) {
+            return Err(bad(cmd, format!("viewport {} is locked", h.hex())));
+        }
         let mut v = current.clone();
-        if let Some(sc) = scale {
-            let vh = v.height / sc;
-            if vh.is_finite() && vh > 0.0 {
-                v.view_height = vh;
-            }
+        if let Some(vh) = scale.and_then(|sc| view_height_at(&v, sc)) {
+            v.view_height = vh;
         }
         if let Some(vh) = view_height {
             v.view_height = vh;
@@ -362,4 +373,8 @@ pub(super) fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
         s.touch();
     }
     Ok(Value::Array(out))
+}
+
+pub(crate) fn view_height_at(v: &Viewport, scale: f64) -> Option<f64> {
+    Some(v.height / scale).filter(|vh| vh.is_finite() && *vh > 0.0)
 }

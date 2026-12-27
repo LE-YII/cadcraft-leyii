@@ -427,7 +427,7 @@ fn tagged() -> Drawing {
             invisible: n == 2,
             constant: n == 1,
             multiline: None,
-            modes: AttribModes { verify: n == 0, preset: n == 2, lock_position: n == 0, hidden: false },
+            modes: AttribModes { verify: n == 0, preset: n == 2, lock_position: n == 0, hidden: false, field_length: 0 },
             props: Default::default(),
             text: Text {
                 insert: Vec3::new(1., n as f64 * 3., 0.),
@@ -1080,7 +1080,7 @@ fn native_associated_gradient_user_and_custom_fills() {
     for (name, lines) in [
         ("SOLID", vec![]),
         ("_USER", library::user_defined_lines(true)),
-        ("SHOP", vec![library::PatternLine { angle: 0., origin: (1., 2.), delta: (0., 3.), dashes: vec![2., -1.] }]),
+        ("SHOP", vec![library::PatternLine { file: None, angle: 0., origin: (1., 2.), delta: (0., 3.), dashes: vec![2., -1.] }]),
     ] {
         let solid = name == "SOLID";
         let h = Hatch {

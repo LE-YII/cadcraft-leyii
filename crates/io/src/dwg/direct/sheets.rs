@@ -74,7 +74,8 @@ pub(super) fn project(d: &Drawing, profile: Profile, base: &mut Drawing, left: &
     Some(sheets)
 }
 pub(super) fn window(v: &Viewport, left: &mut usize) -> Option<Window> {
-    if v.center.z != 0.
+    if v.from_below
+        || v.center.z != 0.
         || v.frozen_layers.len() > super::MAX_LAYERS
         || v.frozen_layers.iter().any(|s| s.len() > MAX_NAME)
         || !v.layer_colors.is_empty()

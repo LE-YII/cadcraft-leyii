@@ -185,9 +185,7 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         return Err(bad("open", OPEN_CANCELLED));
     }
     control.stage(ReadStage::Finishing);
-    // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
-    // asks where to save instead of exporting over the original.
-    let path = path.filter(|p| is_drawing_file(p) && !super::pdf::is_pdf(bytes));
+    let path = path.filter(|p| keeps_file(p, bytes));
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
@@ -226,14 +224,39 @@ pub(in crate::cmd) fn open_access(s: &Session, path: Option<&str>) -> crate::dra
 fn install_open(s: &mut Session, f: ReadFile, access: crate::drawlock::Access, include_entities: bool) -> Result<Value> {
     let notes = f.drawing.read_notes.clone();
     let i = f.source.install(s, f.drawing, &file_name(&f.name), access)?;
-    if s.state()?.open_fit_refused {
+    // PROXYOBJECTSIMPORT: the custom objects of the file become their pictures as it opens, as ordinary
+    // objects (1) or one block each (2).
+    let how = match s.settings.proxy_objects_import {
+        1 => Some(crate::cmd::modify::ProxyAs::Objects),
+        2 => Some(crate::cmd::modify::ProxyAs::Blocks),
+        _ => None,
+    };
+    // The model space the index build started by opening is measuring ([`Session::open_drawing`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    let building = how.and_then(|_| s.docs.get(i)).map(|st| st.doc.model.clone());
+    if let Some(how) = how
+        && let Ok(n) = crate::cmd::modify::explode_proxies(s, how)
+        && n > 0
+    {
+        let into = if how == crate::cmd::modify::ProxyAs::Blocks { "blocks" } else { "ordinary objects" };
+        s.echo(format!("{n} proxy objects made into {into} (PROXYOBJECTSIMPORT)."));
+    }
+    // Changed by it, that model space is in no drawing: its build would only fill a cache slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(building) = building
+        && s.docs.get(i).is_none_or(|st| !st.doc.model.same_as(&building))
+    {
+        crate::spatial::forget_builds_of(&building);
+    }
+    let labels = blocks::roomtag::refresh_opened(&mut s.state_mut()?.doc).opening_notes();
+    labels.into_iter().for_each(|note| s.echo(note));
+    if s.state()?.view_refused() {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
     for note in notes {
         s.echo(note);
     }
-    blocks::xref::after_open(s, i);
-    image::after_open(s, i);
+    load_referenced(s, i);
     Ok(opened(s, i, include_entities))
 }
 
@@ -245,9 +268,10 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
         warnings.push("Opened read-only; use SAVEAS to keep changes.".to_string());
     }
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
-    let saved_view = d.is_some_and(|d| crate::view::saved_view(d).is_some());
+    // On a layout tab: the sheet view it was saved at, which the UI's first zoom must not replace.
+    let saved_view = s.docs.get(i).is_some_and(opened_on_a_view);
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
-    let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
+    let view_refused = s.docs.get(i).is_some_and(|st| st.view_refused());
     if entities {
         json!({ "index": i, "entities": d.map(|d| d.entity_count()), "warnings": warnings, "saved_view": saved_view, "view_refused": view_refused })
     } else {
@@ -307,5 +331,336 @@ pub(super) fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
         };
         s.echo(msg);
         Ok(json!({ "path": path, "holder": holder }))
+    }
+}
+
+pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
+    is_drawing_file(path) && !super::pdf::is_pdf(bytes)
+}
+
+pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    match &st.space {
+        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
+    }
+}
+
+pub(in crate::cmd) fn load_referenced(s: &mut Session, i: usize) {
+    blocks::xref::after_open(s, i);
+    image::after_open(s, i);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(st) = s.docs.get(i) {
+        let _ = crate::spatial::warm(&st.doc);
+    }
+}
+
+#[cfg(test)]
+mod saved_views {
+    use super::*;
+    #[test]
+    fn the_open_reply_reports_only_a_read_sheet_view_as_saved() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Space, Viewport};
+        for sheet in [true, false] {
+            let mut d = Drawing::new_metric();
+            d.layouts = vec![Layout::new("A", 1)].into();
+            d.header.set_i64("TILEMODE", 0);
+            if sheet {
+                let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+                d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+            }
+            let mut s = Session::new();
+            let i = s.open_drawing(d, "t", None);
+            assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+            assert_eq!(super::opened(&s, i, true)["saved_view"], json!(sheet), "sheet viewport: {sheet}");
+        }
+    }
+    #[test]
+    fn the_open_reply_does_not_refuse_a_layout_with_no_sheet_view_for_the_model_fit() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        // A span no view holds: the Model fit is refused at open.
+        let span = EntityKind::Line(Line { a: Vec3::new(-1e308, 0.0, 0.0), b: Vec3::new(1e308, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), span).unwrap();
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), line).unwrap();
+        let mut s = Session::new();
+        let i = s.open_drawing(d, "t", None);
+        assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+        let r = super::opened(&s, i, true);
+        assert_eq!(r["view_refused"], json!(false), "{r}");
+        assert_eq!(r["saved_view"], json!(false), "{r}");
+    }
+    #[test]
+    fn the_first_frame_of_a_layout_with_no_sheet_view_fits_its_visible_content() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.ensure_layer("Off");
+        d.layer_mut("Off").unwrap().on = false;
+        let far = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6 + 1.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common { layer: "Off".into(), ..Common::default() }, far).unwrap();
+        let near = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), near).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height < 1e3, "the visible line is fitted, not the turned-off one: {v:?}");
+        assert!((v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+    }
+    #[test]
+    fn the_first_frame_of_a_layout_holds_a_visible_line_no_fit_of_its_own_can_hold() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        let tall = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 1.6e308, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), tall).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height >= 1.6e308, "the line is in the view, not the default one: {v:?}");
+    }
+}
+
+#[cfg(test)]
+mod proxy_objects_import_on_open_tests {
+    use super::*;
+    use cadcraft_doc::{Common, Entity, EntityKind, Handle, Line, Space, Unknown};
+    use cadcraft_geom::Vec3;
+
+    /// A drawing with one proxy whose picture is a line.
+    fn with_proxy() -> Drawing {
+        let mut d = Drawing::new_metric();
+        let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        d.add(&Space::Model, Common::default(), EntityKind::Unknown(unknown)).unwrap();
+        d
+    }
+
+    fn install(s: &mut Session, drawing: Drawing, name: &str) -> usize {
+        let file = ReadFile { drawing, name: name.to_string(), source: DrawingSource::new(None, &[]), access: None };
+        install_open(s, file, crate::drawlock::Access::Unmanaged, true).unwrap();
+        s.active
+    }
+    fn proxies(s: &Session, i: usize) -> usize {
+        s.docs[i].doc.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).count()
+    }
+
+    #[test]
+    fn a_proxy_opens_as_it_is_unless_proxyobjectsimport_says_otherwise() {
+        let mut s = Session::new();
+        let i = install(&mut s, with_proxy(), "a.dxf");
+        assert_eq!(proxies(&s, i), 1, "left as read by default");
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(1)).unwrap();
+        let i = install(&mut s, with_proxy(), "b.dxf");
+        assert_eq!(proxies(&s, i), 0, "exploded as it opens");
+        assert!(s.docs[i].doc.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == 5.0)), "into its picture");
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        let i = install(&mut s, with_proxy(), "c.dxf");
+        assert_eq!(proxies(&s, i), 0);
+        assert!(s.docs[i].doc.model.iter().any(|e| matches!(&e.kind, EntityKind::Insert(n) if n.block.starts_with("PROXY_"))), "into a block");
+    }
+
+    #[test]
+    fn exploding_the_block_a_proxy_became_keeps_the_proxys_linetype_and_lineweight() {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+        d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        install(&mut s, d, "a.dxf");
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the picture's line");
+        assert_eq!(piece.common.linetype, "DASHED", "ByBlock linetype is the reference's");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50), "ByBlock lineweight is the reference's");
+    }
+
+    #[test]
+    fn a_by_layer_reference_passes_on_its_layers_properties_not_the_word() {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("A");
+        d.ensure_layer("B");
+        let a = d.layer_mut("A").unwrap();
+        a.linetype = "DASHED".into();
+        a.lineweight = Lineweight::Mm100(50);
+        a.color = cadcraft_doc::color::Color::Index(1);
+        // The picture's line is on another layer than the proxy, with ByBlock everything.
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.layer = "B".into();
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        drawn.common.color = cadcraft_doc::color::Color::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        // The proxy itself is ByLayer in everything, on layer A.
+        let common = Common { layer: "A".into(), ..Common::default() };
+        d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        install(&mut s, d, "a.dxf");
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the picture's line");
+        assert_eq!(piece.common.linetype, "DASHED", "the linetype layer A gives, not ByLayer on layer B");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+        assert_eq!(piece.common.color, cadcraft_doc::color::Color::Index(1));
+    }
+
+    /// One proxy on layer A, ByLayer in everything, whose picture is a line on `layer` with ByBlock
+    /// everything; the line it explodes into.
+    fn exploded_by_layer_proxy_piece(layer: &str) -> Entity {
+        use cadcraft_doc::Lineweight;
+        let mut d = Drawing::new_metric();
+        d.ensure_layer("A");
+        d.ensure_layer("B");
+        let a = d.layer_mut("A").unwrap();
+        a.linetype = "DASHED".into();
+        a.lineweight = Lineweight::Mm100(50);
+        let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+        drawn.common.layer = layer.into();
+        drawn.common.linetype = "ByBlock".into();
+        drawn.common.lineweight = Lineweight::ByBlock;
+        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        d.add(&Space::Model, Common { layer: "A".into(), ..Common::default() }, EntityKind::Unknown(unknown)).unwrap();
+        let mut s = Session::new();
+        crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();
+        install(&mut s, d, "a.dxf");
+        let reference =
+            s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).map(|e| e.handle).expect("a block reference");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).map(|e| (**e).clone()).expect("the picture's line")
+    }
+
+    #[test]
+    fn a_layer_0_piece_of_a_by_layer_proxy_stays_by_layer_and_follows_the_proxys_layer() {
+        use cadcraft_doc::Lineweight;
+        let piece = exploded_by_layer_proxy_piece("0");
+        assert_eq!(piece.common.layer, "A", "layer 0 becomes the proxy's layer");
+        assert!(piece.common.linetype.eq_ignore_ascii_case("ByLayer"), "still ByLayer, not frozen to what layer A gives now");
+        assert_eq!(piece.common.lineweight, Lineweight::ByLayer);
+    }
+
+    #[test]
+    fn a_piece_on_another_layer_than_a_by_layer_proxy_takes_what_the_proxys_layer_gives() {
+        use cadcraft_doc::Lineweight;
+        let piece = exploded_by_layer_proxy_piece("B");
+        assert_eq!(piece.common.layer, "B");
+        assert_eq!(piece.common.linetype, "DASHED");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+    }
+
+    #[test]
+    fn exploding_an_ordinary_block_leaves_its_by_block_linetype_and_lineweight_as_before() {
+        use cadcraft_doc::{Block, Insert, Lineweight};
+        // A user's block named like a generated one is still an ordinary block.
+        for name in ["BOX", "PROXY_BOX"] {
+            let mut d = Drawing::new_metric();
+            let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+            line.common.linetype = "ByBlock".into();
+            line.common.lineweight = Lineweight::ByBlock;
+            let mut block = Block::new(name);
+            block.entities.push(line);
+            d.blocks.insert(name.into(), std::sync::Arc::new(block));
+            let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+            let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+            let mut s = Session::new();
+            install(&mut s, d, "a.dxf");
+            s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+            let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
+            assert!(piece.common.linetype.eq_ignore_ascii_case("ByBlock"), "general EXPLODE is not changed by this PR");
+            assert_eq!(piece.common.lineweight, Lineweight::ByBlock);
+        }
+    }
+
+    #[test]
+    fn a_block_with_the_name_and_description_of_a_converted_proxy_is_taken_for_one() {
+        use cadcraft_doc::{Block, Insert, Lineweight};
+        // The marker is a convention, not provenance: a user block that carries both is treated as
+        // a converted proxy, and this pins that.
+        let name = "PROXY_BOX";
+        let mut d = Drawing::new_metric();
+        let mut line = Entity::new(Handle(1), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+        line.common.linetype = "ByBlock".into();
+        line.common.lineweight = Lineweight::ByBlock;
+        let mut block = Block::new(name);
+        block.description = "Picture of a TEST object".into();
+        block.entities.push(line);
+        d.blocks.insert(name.into(), std::sync::Arc::new(block));
+        let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
+        let reference = d.add(&Space::Model, common, EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+        let mut s = Session::new();
+        install(&mut s, d, "a.dxf");
+        s.execute("explode", &json!({"handles": [reference.hex()]})).unwrap();
+        let piece = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Line(_))).cloned().expect("the block's line");
+        assert_eq!(piece.common.linetype, "DASHED");
+        assert_eq!(piece.common.lineweight, Lineweight::Mm100(50));
+    }
+    #[test]
+    fn proxies_can_become_blocks_that_explode_back_into_their_picture() {
+        use crate::cmd::modify::{ProxyAs, explode_proxies};
+        let mut s = Session::new();
+        let i = install(&mut s, with_proxy(), "a.dxf");
+        let proxy = s.docs[i].doc.model.iter().find(|e| matches!(&e.kind, EntityKind::Unknown(_))).map(|e| e.handle).unwrap();
+        assert_eq!(explode_proxies(&mut s, ProxyAs::Blocks).unwrap(), 1);
+        let d = s.doc().unwrap();
+        assert!(d.entity(proxy).is_none());
+        let insert = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).expect("a block reference");
+        let name = match &insert.kind {
+            EntityKind::Insert(i) => i.block.clone(),
+            _ => String::new(),
+        };
+        assert!(name.starts_with("PROXY_") && d.block(&name).is_some_and(|b| b.entities.len() == 1));
+        // Its grip sits on the picture, not at the drawing's origin.
+        let (at, b) = match &insert.kind {
+            EntityKind::Insert(i) => (i.insert, i.insert.xy()),
+            _ => (Default::default(), Default::default()),
+        };
+        let picture = d.model.iter().find(|e| e.handle == insert.handle).map(|e| cadcraft_doc::entity_bounds(d, e, 0)).unwrap_or_default();
+        assert!(
+            b.x >= picture.min.x - 1e-9 && b.x <= picture.max.x + 1e-9 && b.y >= picture.min.y - 1e-9 && b.y <= picture.max.y + 1e-9,
+            "insertion point {at:?} is inside the picture {picture:?}"
+        );
+        // The reference moves as one object, and EXPLODE takes it apart.
+        let h = insert.handle;
+        s.execute("move", &json!({"handles": [h.hex()], "delta": [0, 10]})).unwrap();
+        s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == 15.0)), "the picture's line, moved");
+    }
+    #[test]
+    fn a_proxy_block_never_takes_the_name_of_a_block_already_in_the_drawing() {
+        use crate::cmd::modify::{ProxyAs, explode_proxies};
+        let mut s = Session::new();
+        let i = install(&mut s, with_proxy(), "a.dxf");
+        let proxy = s.docs[i].doc.model.iter().find(|e| matches!(&e.kind, EntityKind::Unknown(_))).map(|e| e.handle).unwrap();
+        // A block already has the name the proxy would take, only in other letters.
+        let taken = format!("Proxy_{}", proxy.hex());
+        s.doc_mut().unwrap().blocks.insert(taken.clone(), std::sync::Arc::new(cadcraft_doc::Block::new(&taken)));
+        assert_eq!(explode_proxies(&mut s, ProxyAs::Blocks).unwrap(), 1);
+        let d = s.doc().unwrap();
+        let used = match &d.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(_))).expect("a block reference").kind {
+            EntityKind::Insert(i) => i.block.clone(),
+            _ => String::new(),
+        };
+        assert!(!used.eq_ignore_ascii_case(&taken), "the proxy's block reused {taken}: {used}");
+        assert!(d.block(&taken).is_some_and(|b| b.entities.is_empty()), "the block that was there is untouched");
     }
 }

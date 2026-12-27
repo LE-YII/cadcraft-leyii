@@ -63,8 +63,36 @@ pub(in crate::cmd) fn install_test_io() {
 /// and SAVEAS to an image, `document.bytes` and PLOT (so PUBLISH and PDFBOOK, sheet by sheet)
 /// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
 /// installs the same writers as its [`IoHooks`].
+/// The page background of an SVG export (`EXPORT`'s `background` option).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageBackground {
+    #[default]
+    White,
+    Transparent,
+}
+
+impl ImageBackground {
+    /// Parse `white` or `transparent` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("white") {
+            Some(Self::White)
+        } else if s.eq_ignore_ascii_case("transparent") {
+            Some(Self::Transparent)
+        } else {
+            None
+        }
+    }
+}
+
+/// How an SVG export is written (`EXPORT`'s `background` and `trueSize` options).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImageOptions {
+    pub background: ImageBackground,
+    /// Millimetres per drawing unit for a picture at its true size; `None` for one to look at.
+    pub true_size: Option<f64>,
+}
 pub struct NotedIo {
-    pub write: fn(&Drawing, &str) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub write: fn(&Drawing, &str, ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
     pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
 }
 
@@ -77,11 +105,33 @@ pub fn set_noted_io(h: NotedIo) -> bool {
 
 /// `d` written as `name` with the image's notes ([`NotedIo::write`]), or through `hooks.write`
 /// with none when the app installed no [`NotedIo`].
-pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
-    match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name),
-        None => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
-    }
+/// Drawing files refer to shape files even when no entity uses a loaded linetype. CADCraft
+/// embeds this shape in its executable, not in the drawing; other CAD programs need the file.
+/// Do not create or overwrite a separate file implicitly during save.
+pub(super) fn drawing_support_note(d: &Drawing, name: &str) -> Option<String> {
+    let file = cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE;
+    let referenced = super::is_drawing_file(name)
+        && d.linetypes.iter().any(|lt| {
+            lt.pattern.iter().any(|el| {
+                el.shape.is_some()
+                    && el.style.as_deref().is_some_and(|style| {
+                        style.eq_ignore_ascii_case(file) || d.text_style(style).is_some_and(|ts| ts.font.eq_ignore_ascii_case(file))
+                    })
+            })
+        });
+    referenced.then(|| format!("This drawing references {file}. Drawing files do not embed it. When sharing with another CAD program, provide the exact SHX file from CADCraft's source tree (crates/fonts/src/shx/)."))
+}
+
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
+/// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
+pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    let (bytes, mut notes) = match NOTED_IO.get() {
+        Some(n) => (n.write)(d, name, options),
+        None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        None => Err("the SVG options are not available in this build".into()),
+    }?;
+    notes.extend(drawing_support_note(d, name));
+    Ok((bytes, notes))
 }
 
 /// `d` plotted with the plot's notes ([`NotedIo::plot`]), or through `hook` with none when the
@@ -238,9 +288,35 @@ pub fn image_decoder() -> Option<ImageHook> {
     IMAGE.get().copied()
 }
 
+/// What a delivered file is to the open drawing, for a host that stores the files itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The drawing's own file, written again.
+    Save,
+    /// A file the drawing keeps from now on: SAVEAS, or the first save of a drawing without one.
+    SaveAs,
+    /// A file beside the drawing, which keeps its own: exports, plots, WBLOCK, a saved image.
+    Export,
+}
+
+impl Delivery {
+    /// What saving a drawing whose own file is `own` to `path` with the command `cmd` delivers.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn of_save(cmd: &str, own: Option<&str>, path: &str) -> Self {
+        if !super::is_drawing_file(path) {
+            Self::Export
+        } else if cmd == "saveas" || own != Some(path) {
+            Self::SaveAs
+        } else {
+            Self::Save
+        }
+    }
+}
+
 /// Hand finished file bytes to the user where there is no file system (the browser: a download).
-/// Arguments: file name, MIME type, bytes. `Ok` only once the delivery was actually started.
-pub type DeliverHook = fn(&str, &str, &[u8]) -> std::result::Result<(), String>;
+/// Arguments: file name, MIME type, bytes, what the file is to the drawing. `Ok` only once the
+/// delivery was actually started.
+pub type DeliverHook = fn(&str, &str, &[u8], Delivery) -> std::result::Result<(), String>;
 
 static DELIVER: OnceLock<DeliverHook> = OnceLock::new();
 
@@ -274,4 +350,46 @@ pub fn set_write_as(h: WriteAsHook) -> bool {
 }
 pub fn write_as() -> Option<WriteAsHook> {
     WRITE_AS.get().copied()
+}
+
+/// Version-specific DXF omissions of kept objects, counted by the host's actual writer (see
+/// `cadcraft_io::dxf_compat_lost`).
+pub type DxfCompatLost = fn(&Drawing, Version) -> std::collections::BTreeMap<String, usize>;
+
+pub(super) static DXF_COMPAT_LOST: Hook<DxfCompatLost> = Hook::new(|s| &s.dxf_compat_lost);
+
+pub fn set_dxf_compat_lost(f: DxfCompatLost) -> bool {
+    DXF_COMPAT_LOST.set(f)
+}
+
+/// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
+pub type RecoveryWrite = fn(&Drawing) -> std::result::Result<Vec<u8>, String>;
+
+static RECOVERY_WRITE: Hook<RecoveryWrite> = Hook::new(|s| &s.recovery_write);
+
+pub fn set_recovery_write(f: RecoveryWrite) {
+    let _ = RECOVERY_WRITE.set(f);
+}
+
+/// The drawing as autosave writes it: by [`set_recovery_write`]'s writer, else as a DXF save.
+/// `None` when the build has no file formats.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
+    let as_saved: RecoveryWrite =
+        |d| io().map_or_else(|| Err("file formats are not available in this build".into()), |h| (h.write)(d, "autosave.dxf"));
+    RECOVERY_WRITE.get().copied().or_else(|| io().map(|_| as_saved))
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::Delivery;
+    #[test]
+    fn only_a_save_to_the_drawings_own_file_is_delivered_as_a_save() {
+        let own = Some("Plan.dxf");
+        assert_eq!(Delivery::of_save("save", own, "Plan.dxf"), Delivery::Save);
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.dxf"), Delivery::SaveAs, "Save As under the suggested name");
+        assert_eq!(Delivery::of_save("save", own, "Other.dxf"), Delivery::SaveAs);
+        assert_eq!(Delivery::of_save("save", None, "Drawing1.dxf"), Delivery::SaveAs, "the first save");
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.png"), Delivery::Export, "an image is not the drawing");
+    }
 }

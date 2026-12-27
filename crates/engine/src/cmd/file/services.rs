@@ -18,6 +18,8 @@ pub struct FileServices {
     pub object_records: ObjectRecords,
     pub proxies_lost: ProxiesLost,
     pub dwg_compat_lost: DwgCompatLost,
+    pub dxf_compat_lost: super::DxfCompatLost,
+    pub recovery_write: super::RecoveryWrite,
     pub dwg_notes: DwgNotes,
 }
 

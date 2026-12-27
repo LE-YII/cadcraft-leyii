@@ -23,16 +23,21 @@ pub struct Settings {
     pub gridunit: Vec2,
     /// Major grid line every N minor lines (GRIDMAJOR).
     pub gridmajor: u32,
-    /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
+    /// ZOOMFACTOR: by how many percent one mouse wheel notch zooms (3..=100).
     pub zoomfactor: u32,
     /// Whether a new blank layout starts with a viewport over the printable area.
     pub layout_create_viewport: bool,
+    /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
+    pub zoomwheel: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
     /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
     /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
     pub qnewtemplate: String,
+    /// DIMLAYER: the layer new dimensions go on ("" = the current layer). A profile setting; a
+    /// layer the drawing lacks is made when the first dimension needs it.
+    pub dimlayer: String,
     /// -VIEW sEttings > Layer snapshot: named views save the layer settings with them.
     pub view_layer_snapshot: bool,
     /// -LAYER stAte Save: the properties a new layer state restores (its mask), as the last Save
@@ -85,11 +90,18 @@ pub struct Settings {
     pub pickadd: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
+    /// PROXYOBJECTSIMPORT: what a drawing's proxies (custom objects, drawn from their proxy graphics)
+    /// become as it opens: 0 they stay as read, 1 ordinary objects, 2 one block each. CADCraft only,
+    /// and 0 by default: saving then writes the pictures in place of the custom objects.
+    pub proxy_objects_import: u8,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
-    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
-    /// with their boundaries (stored, not used yet).
+    /// PICKDESELECT: with no command running and objects selected, a click on empty space clears
+    /// the selection (true, 1) instead of starting a selection window (false, 0). CADCraft only.
+    pub pickdeselect: bool,
+    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
+    /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
     /// GROUPDISPLAYMODE: how groups are displayed when selected:
     /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
@@ -177,8 +189,10 @@ impl Default for Settings {
             gridmajor: 5,
             zoomfactor: 60,
             layout_create_viewport: true,
+            zoomwheel: false,
             measureinit: false,
             qnewtemplate: String::new(),
+            dimlayer: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,
             dynmode: true,
@@ -202,7 +216,9 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             copymode: false,
+            proxy_objects_import: 0,
             pickdrag: true,
+            pickdeselect: false,
             pickstyle: 1,
             groupdisplaymode: 2,
             gripsize: 5.0,

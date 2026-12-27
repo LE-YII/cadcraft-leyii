@@ -1,15 +1,11 @@
-//! INSERT and MINSERT prompt sequence. XREF joins at the insertion point.
-use super::attributes::Questions;
-use super::{Grid, Placement, insert_file, place};
-use crate::cmd::curves::KW;
+use super::{AttAsk, Grid, insert_entity, insert_file, insert_scaled};
 use crate::cmd::machines::number;
-use crate::{Accept, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
-use cadcraft_doc::EntityKind;
+use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
+use cadcraft_doc::{Attrib, Block, EntityKind, Insert};
 use cadcraft_geom::{Vec2, Vec3};
-
 /// Where the command-line INSERT is in its prompt sequence.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum InsStage {
+pub(in crate::cmd::blocks) enum InsStage {
     #[default]
     Name,
     /// A file whose block already exists: redefine it from the file?
@@ -42,12 +38,14 @@ enum InsStage {
     /// asks "Specify second point:"), from the first.
     Second(TwoPoints, Vec2),
     Attribs,
+    /// A Verify attribute asked again.
+    Verify,
 }
 
 /// What two points give: a preset scale factor (all axes, or one) or the column spacing by their
 /// distance, the preset rotation by their direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum TwoPoints {
+pub(in crate::cmd::blocks) enum TwoPoints {
     Scale,
     Axis(usize),
     Rotation,
@@ -67,53 +65,58 @@ const NUMERIC: &str = "Requires numeric value.";
 
 #[derive(Default)]
 pub(in crate::cmd::blocks) struct InsertM {
-    stage: InsStage,
-    name: Option<String>,
-    at: Option<Vec2>,
-    base: Option<Vec2>,
-    x_scale: Option<f64>,
-    scale: Option<Vec2>,
+    /// Collect insertion answers for ROOMTAG, which places the reference and its link together.
+    pub(in crate::cmd::blocks) collect_only: bool,
+    pub(in crate::cmd::blocks) stage: InsStage,
+    pub(in crate::cmd::blocks) name: Option<String>,
+    pub(in crate::cmd::blocks) at: Option<Vec2>,
+    pub(in crate::cmd::blocks) base: Option<Vec2>,
+    pub(in crate::cmd::blocks) x_scale: Option<f64>,
+    pub(in crate::cmd::blocks) scale: Option<Vec2>,
     /// The Z scale factor when given (a preset or XYZ); otherwise the X factor's size. AutoCAD
     /// keeps a Z factor typed at XYZ's Z prompt as given, and stores the size of any other.
-    z_scale: Option<f64>,
+    pub(in crate::cmd::blocks) z_scale: Option<f64>,
     /// X/Y/Z presets given so far.
-    axes: [Option<f64>; 3],
+    pub(in crate::cmd::blocks) axes: [Option<f64>; 3],
     /// XYZ at the X scale prompt: X, Y and Z are asked in turn.
-    xyz: bool,
+    pub(in crate::cmd::blocks) xyz: bool,
     /// Where the block was dropped to pick a Basepoint on it.
-    dropped: Option<Vec2>,
-    rotation: Option<f64>,
-    questions: Questions,
+    pub(in crate::cmd::blocks) dropped: Option<Vec2>,
+    pub(in crate::cmd::blocks) rotation: Option<f64>,
+    /// The attributes asked for, in the block's order, each with its answer.
+    pub(in crate::cmd::blocks) attdefs: Vec<AttAsk>,
+    /// How many of `attdefs` have their value.
+    pub(in crate::cmd::blocks) asked: usize,
+    /// ATTDIA 1 and a person started the command: the values are asked for in the Edit
+    /// Attributes dialog. A script, LISP routine or JSON call that opened INSERT has nobody to
+    /// answer a dialog, so it asks at the command line, even after the program is done.
+    pub(in crate::cmd::blocks) dialog: bool,
     /// A person started this command ([`Session::command_origin`]), fixed for its whole life:
     /// only then may ATTDIA 1 open the dialog.
-    person: bool,
+    pub(in crate::cmd::blocks) person: bool,
+    /// Verify attributes asked again so far.
+    pub(in crate::cmd::blocks) verified: usize,
     /// `*name`: insert the block's objects (one uniform scale factor, no attribute values).
-    explode: bool,
+    pub(in crate::cmd::blocks) explode: bool,
     /// The file waiting for the Redefine answer.
-    file: Option<insert_file::FileRef>,
+    pub(in crate::cmd::blocks) file: Option<insert_file::FileRef>,
     /// MINSERT: after the rotation, the grid's rows and columns and the distances between them.
-    minsert: bool,
-    rows: Option<u32>,
-    cols: Option<u32>,
-    row_spacing: Option<f64>,
-    col_spacing: Option<f64>,
+    pub(in crate::cmd::blocks) minsert: bool,
+    pub(in crate::cmd::blocks) rows: Option<u32>,
+    pub(in crate::cmd::blocks) cols: Option<u32>,
+    pub(in crate::cmd::blocks) row_spacing: Option<f64>,
+    pub(in crate::cmd::blocks) col_spacing: Option<f64>,
 }
 
 impl InsertM {
     pub(in crate::cmd::blocks) fn single(s: &Session) -> Self {
-        Self { person: s.command_origin() == Origin::Person, ..Self::default() }
+        Self { person: s.command_origin() == Origin::Person, ..Default::default() }
     }
-
     pub(in crate::cmd::blocks) fn multiple(s: &Session) -> Self {
         Self { minsert: true, ..Self::single(s) }
     }
-
     pub(in crate::cmd::blocks) fn for_xref(name: String) -> Self {
-        Self { name: Some(name), stage: InsStage::Point, ..Self::default() }
-    }
-
-    fn placement(&self, at: Vec2, scale: Vec2, rotation: f64) -> Placement {
-        Placement { at, scale: self.scale3(scale), rotation, base: self.base, grid: self.grid() }
+        Self { name: Some(name), stage: InsStage::Point, ..Default::default() }
     }
 
     /// After the insertion point or a scale/rotation answer: the next prompt still needed.
@@ -127,11 +130,35 @@ impl InsertM {
         } else {
             InsStage::Attribs
         };
+        if self.stage == InsStage::Attribs && self.asked == 0 && !self.attdefs.is_empty() {
+            s.echo("Enter attribute values");
+        }
+        // Then the Verify attributes are asked again, with the values typed.
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.verified < self.verifying().len() {
+            if self.verified == 0 {
+                s.echo("Verify attribute values");
+            }
+            self.stage = InsStage::Verify;
+            return Ok(Step::Continue);
+        }
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.collect_only {
+            return Ok(Step::Done);
+        }
         if self.stage == InsStage::Attribs
-            && !self.questions.pending(s)
+            && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
         {
-            let h = place(s, &n, self.placement(a, sc, r), &self.questions.values)?;
+            // The answers belong to the definitions they were asked for. A block redefined since
+            // (a JSON `block` call while INSERT asks) may hold others at those places: insert
+            // nothing rather than give its attributes answers meant for other definitions.
+            let now = s.doc()?.block(&n).map(|b| AttAsk::of(b)).unwrap_or_default();
+            if !(self.attdefs.is_empty() || now.len() == self.attdefs.len() && now.iter().zip(&self.attdefs).all(|(a, b)| a.same_as(b))) {
+                s.echo(format!("Block \"{n}\" was redefined while its attribute values were asked for; nothing was inserted."));
+                return Ok(Step::Cancel);
+            }
+            let asked = &self.attdefs;
+            let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
+            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
@@ -162,9 +189,37 @@ impl InsertM {
         }
     }
 
+    /// The reference of `b` the preview draws with the cursor at `c`.
+    pub(in crate::cmd::blocks) fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+        // Picking a new base point: the block sits at its definition position.
+        if self.stage == InsStage::BasePoint {
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+        }
+        let at = self.at.unwrap_or(c);
+        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
+            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
+            (_, Some(x)) => Vec2::new(x, x),
+            _ => Vec2::new(1.0, 1.0),
+        });
+        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
+        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        self.grid().apply(&mut ins);
+        ins
+    }
+
     /// The grid answered so far (one copy for INSERT).
     fn grid(&self) -> Grid {
         Grid::new(self.rows.unwrap_or(1), self.cols.unwrap_or(1), self.row_spacing.unwrap_or(0.0), self.col_spacing.unwrap_or(0.0))
+    }
+
+    /// The Verify attributes asked for.
+    fn verifying(&self) -> Vec<&AttAsk> {
+        self.attdefs.iter().filter(|a| a.verify).collect()
+    }
+
+    /// The Verify attribute asked again now.
+    fn verifying_now(&mut self) -> Option<&mut AttAsk> {
+        self.attdefs.iter_mut().filter(|a| a.verify).nth(self.verified)
     }
 
     /// Block `name` chosen: collect its attribute prompts and ask for the insertion point. Constant
@@ -175,8 +230,9 @@ impl InsertM {
             return Ok(());
         };
         // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
-        self.questions =
-            if self.explode || !s.settings.attreq { Questions::default() } else { Questions::for_block(&b, s.settings.attdia && self.person) };
+        self.dialog = s.settings.attdia && self.person;
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { AttAsk::of(&b) };
+        self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;
         Ok(())
@@ -186,8 +242,9 @@ impl InsertM {
     /// definition comes before the insertion point and stays when INSERT is then cancelled, as in
     /// AutoCAD 2027.
     fn choose_file(&mut self, s: &mut Session, f: &insert_file::FileRef) -> Result<()> {
-        match f.define(s) {
-            Ok(name) => self.choose(s, &name),
+        match f.define(s, self.explode) {
+            // The removed links, if any, are told on the command line.
+            Ok((name, _)) => self.choose(s, &name),
             Err(e) => {
                 s.echo(e.to_string());
                 Ok(())
@@ -289,7 +346,7 @@ fn distance(t: &str) -> Result<f64> {
 
 /// A scale factor typed at `t`: 0 gets AutoCAD 2024's "Value must be nonzero.", anything that
 /// isn't a number the prompt's own message.
-fn nonzero(t: &str, not_a_number: &str) -> Result<f64> {
+pub(in crate::cmd::blocks) fn nonzero(t: &str, not_a_number: &str) -> Result<f64> {
     let v = number(t).ok_or_else(|| EngineError::Other(not_a_number.into()))?;
     if v == 0.0 {
         return Err(EngineError::Other(NONZERO.into()));
@@ -311,12 +368,15 @@ impl Interactive for InsertM {
             }
             InsStage::Redefine => {
                 let name = self.file.as_ref().map(|f| f.name.clone()).unwrap_or_default();
-                Prompt::new(format!("Block \"{name}\" already exists. Redefine it?"), KW).kw(&["Yes", "No"]).default("N")
+                Prompt::new(format!("Block \"{name}\" already exists. Redefine it?"), crate::cmd::curves::KW).kw(&["Yes", "No"]).default("N")
             }
             InsStage::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
             // Exploded, after the insertion point, it takes a number only.
             InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale if self.collect_only => {
+                Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default(self.scale.map_or(1.0, |v| v.x).to_string())
+            }
             InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
             InsStage::PresetAxis(i) => {
                 Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
@@ -340,7 +400,17 @@ impl Interactive for InsertM {
             InsStage::RowSpacing => Prompt::new("Enter distance between rows or specify unit cell (---)", Accept::POINT_OR_NUMBER),
             InsStage::Cell(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
             InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::POINT_OR_NUMBER),
-            InsStage::Attribs => self.questions.prompt(),
+            InsStage::Attribs => {
+                let AttAsk { prompt, default, .. } = self.attdefs.get(self.asked).cloned().unwrap_or_default();
+                let p = Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT);
+                // No default shown when there is none ("Value:", AutoCAD 2024), not "<>".
+                if default.is_empty() { p } else { p.default(default) }
+            }
+            InsStage::Verify => {
+                let (prompt, typed) =
+                    self.verifying().get(self.verified).map(|a| (a.prompt.clone(), a.value.clone().unwrap_or_default())).unwrap_or_default();
+                Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT).default(typed)
+            }
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -427,6 +497,10 @@ impl Interactive for InsertM {
                         Ok(Step::Continue)
                     }
                     Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter if self.collect_only => {
+                        self.stage = InsStage::Point;
+                        Ok(Step::Continue)
+                    }
                     Input::Enter => self.preset_scale(s, 1.0),
                     _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };
@@ -561,9 +635,34 @@ impl Interactive for InsertM {
                 };
             }
             InsStage::Attribs => {
-                if self.questions.answer(i) {
+                let Some(ask) = self.attdefs.get_mut(self.asked) else {
                     return self.advance(s);
+                };
+                let v = match i {
+                    Input::Text(t) => t,
+                    // A canvas click is no answer to a text prompt: the dialog stays up and the
+                    // attribute is asked for again, as Verify does. Enter keeps the default.
+                    Input::Point(_) => return Ok(Step::Continue),
+                    _ => ask.default.clone(),
+                };
+                ask.value = Some(v);
+                self.asked += 1;
+                return self.advance(s);
+            }
+            // Enter keeps the value typed.
+            InsStage::Verify => {
+                match i {
+                    Input::Text(t) => {
+                        if let Some(a) = self.verifying_now() {
+                            a.value = Some(t);
+                        }
+                    }
+                    Input::Enter => {}
+                    // A click or anything else is no answer: the value is asked for again.
+                    _ => return Ok(Step::Continue),
                 }
+                self.verified += 1;
+                return self.advance(s);
             }
         }
         Ok(Step::Continue)
@@ -571,24 +670,18 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        // Picking a new base point: the block sits at its definition position.
-        if self.stage == InsStage::BasePoint {
-            let placement = Placement::planar(self.dropped.unwrap_or(b.base.xy()), Vec2::new(1.0, 1.0), 0.0, None, Grid::ONE);
-            return vec![EntityKind::Insert(placement.reference(b))];
-        }
-        let at = self.at.unwrap_or(c);
-        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
-            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
-            (_, Some(x)) => Vec2::new(x, x),
-            _ => Vec2::new(1.0, 1.0),
-        });
-        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        vec![EntityKind::Insert(self.placement(at, scale, rot).reference(b))]
+        vec![EntityKind::Insert(self.reference_at(b, c))]
     }
     fn attribute_entry(&self) -> Option<AttribEntry> {
-        if self.stage != InsStage::Attribs {
+        // Only before the first answer: values typed at the command line go on there.
+        if !self.dialog || self.stage != InsStage::Attribs || self.asked > 0 || self.attdefs.is_empty() {
             return None;
         }
-        self.questions.entry(self.name.as_deref()?)
+        let rows = self
+            .attdefs
+            .iter()
+            .map(|a| AttribAsk { tag: a.tag.clone(), prompt: a.prompt.clone(), default: a.default.clone(), verify: a.verify })
+            .collect();
+        Some(AttribEntry::idle(self.name.clone().unwrap_or_default(), rows))
     }
 }

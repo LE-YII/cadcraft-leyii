@@ -30,30 +30,41 @@ pub use craft_dxf::Version;
 pub use dwg2000::UNSUPPORTED as DWG_2000_UNSUPPORTED;
 #[cfg(test)]
 pub(super) use hooks::install_test_io;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use hooks::recovery_writer;
 #[cfg(test)]
 pub(crate) use hooks::without_entity_sub_record;
 pub use hooks::{
-    DeliverHook, DwgCompatLost, DwgNotes, EntityCodec, EntitySubRecord, ImageHook, IoHooks, NotedIo, ObjectRecords, PdfImportHook, PlotHook,
-    ProxiesLost, SaveAs, WriteAsHook, deliver, dwg_notes, entity_codec, entity_sub_record, image_decoder, io, object_records, set_deliver,
-    set_dwg_compat_lost, set_dwg_notes, set_entity_codec, set_entity_sub_record, set_image_decoder, set_io, set_noted_io, set_object_records,
-    set_pdf_import, set_proxies_lost, set_write_as, write_as,
+    DeliverHook, Delivery, DwgCompatLost, DwgNotes, DxfCompatLost, EntityCodec, EntitySubRecord, ImageBackground, ImageHook, ImageOptions, IoHooks,
+    NotedIo, ObjectRecords, PdfImportHook, PlotHook, ProxiesLost, RecoveryWrite, SaveAs, WriteAsHook, deliver, dwg_notes, entity_codec,
+    entity_sub_record, image_decoder, io, object_records, set_deliver, set_dwg_compat_lost, set_dwg_notes, set_dxf_compat_lost, set_entity_codec,
+    set_entity_sub_record, set_image_decoder, set_io, set_noted_io, set_object_records, set_pdf_import, set_proxies_lost, set_recovery_write,
+    set_write_as, write_as,
 };
 pub(crate) use hooks::{plot_noted, write_noted};
+pub use loss::left_out_message;
 pub(super) use loss::report_loss;
 pub use loss::{DWG_NATIVE_RECORDS, drawing_version, drops_unknown, dxf_lost, loss_on_save, not_saved, not_saved_as, not_saved_message};
 pub(crate) use loss::{lost_message, lost_writing, own_version, report_dwg_notes, report_lost, report_notes};
+pub use open::keeps_file;
+pub(super) use open::load_referenced;
+pub(crate) use open::opened_on_a_view;
 #[cfg(windows)]
 pub use open::read_desktop;
 pub use open::{ControlledRead, OPEN_CANCELLED, ReadFile, finish_open, read_file, read_file_with, set_controlled_read};
 pub(super) use open::{DrawingSource, open_access};
-pub use save::on_disk;
+pub(crate) use save::update_room_labels;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use save::{check_output, write_output};
-pub(super) use save::{encode_output, new_folder, report_new_folder, save_options};
+pub use save::{drawing_to_save, on_disk};
+pub(super) use save::{new_folder, report_new_folder, save_options};
 pub use services::{FileServices, install_services};
 
 /// The rules the Command Aliases dialog checks before it sends an alias to ALIASEDIT.
-pub use pgp::{MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, layer_aliases, restore_aliases, user_alias_command};
+pub use pgp::{
+    MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, layer_aliases, restore_aliases, user_alias_command,
+    user_aliases_starting_with,
+};
 pub(crate) use pgp::{greek_alias, specs as alias_specs, user_alias};
 pub use template::clean_template;
 
@@ -146,7 +157,7 @@ pub(super) fn deliver_file(cmd: &str, path: &str, bytes: &[u8], hook: Option<Del
         _ => "application/octet-stream",
     };
     let deliver = hook.ok_or_else(|| bad(cmd, "files can't be written in this build; omit `path` to get the file as base64 `data`"))?;
-    deliver(&name, mime, bytes).map_err(|e| bad(cmd, format!("{name}: {e}")))
+    deliver(&name, mime, bytes, Delivery::Export).map_err(|e| bad(cmd, format!("{name}: {e}")))
 }
 
 /// `close [index]`: cancel the running command, remove the drawing (default: active), keep the active index valid, and bump the document epoch; an unknown index is an error.
@@ -158,6 +169,8 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     s.cancel();
     s.docs.remove(i);
     s.lisp_forget_closed();
+    // A drawing in the Block Editor keeps the drawing outside it too, to go back to.
+    crate::spatial::forget_closed(s.docs.iter().flat_map(|doc| [&*doc.doc, &**doc.drawing()]));
     if i < s.active {
         // An earlier drawing went away: the active one shifted down by one.
         s.active -= 1;
@@ -174,6 +187,7 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     s.cancel();
     s.docs.clear();
     s.lisp_forget_closed();
+    crate::spatial::forget_closed([]);
     s.active = 0;
     s.bump_doc_epoch();
     ok()
