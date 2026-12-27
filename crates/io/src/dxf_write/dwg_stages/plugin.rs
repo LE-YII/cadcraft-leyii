@@ -406,3 +406,144 @@ fn mixed_edits_are_atomic_and_the_cache_preserves_the_native_base() {
     assert!(crate::write(&bad, "merge.dwg").is_err());
     assert_eq!(crate::write(&first, "merge.dwg").unwrap(), bytes);
 }
+
+#[test]
+fn desktop_bulk_proxy_text_matches_full_bridge_and_survives_save() {
+    use cadcraft_doc::read_control::ReadControl;
+    use craft_dwg::direct::{Opened, desktop};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = native(source(Version::R2013, 31));
+    let mut app = AppId::new(APP);
+    app.handle = doc.allocate_handle();
+    doc.app_ids.add(app).unwrap();
+    for i in 0..OBJECTS {
+        let h = doc.named_objects_dictionary().unwrap().get(&format!("Probe{i}")).unwrap();
+        if i == 2 {
+            let ObjectType::ProxyObject(p) = doc.objects.get_mut(&h).unwrap() else { panic!("expected proxy") };
+            // Non-byte-aligned streams straddling a 127-byte DXF chunk.
+            p.payload = ProxyPayload::from_bits(&[0xAA; 127], 1015);
+            p.text_payload = ProxyPayload::from_bits(&[0xB0], 5);
+        }
+        let values = match i {
+            0 => vec![XDataValue::Integer16(17)],
+            1 => vec![XDataValue::String("keep^caret".into())],
+            _ => vec![XDataValue::String(format!("中文 {i} ")), XDataValue::String(String::new())],
+        };
+        doc.set_object_xdata_record(h, ExtendedDataRecord { application_name: APP.into(), values });
+    }
+    let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+    let Opened::Compatibility(view) = desktop::open(&bytes).unwrap() else { panic!("expected compatibility route") };
+    let (tail, _) = desktop::split_runs(&view.bytes).unwrap();
+    let (dxf, text) = desktop::split(tail).unwrap();
+    let records = desktop::index(&text, usize::MAX).unwrap();
+    assert_eq!(records.len(), OBJECTS - 2);
+    assert!(records.iter().any(|r| r.bits == 1015 && r.string_bits == 5 && r.body.len() == 128));
+    let mut oversized = text.clone();
+    oversized[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(desktop::index(&oversized, usize::MAX).is_none());
+    let groups = records.iter().map(|r| r.groups + r.body.len().div_ceil(127)).sum::<usize>();
+    assert!(desktop::index(&text, groups - 1).is_none());
+    assert!(desktop::index(&text[..text.len() - 1], groups).is_none());
+    assert!(desktop::index(&[text.as_slice(), text.as_slice()].concat(), usize::MAX).is_none());
+    assert!(desktop::split(&tail[..tail.len() - dxf.len() - 1]).is_err());
+    let mut invalid = text.clone();
+    *invalid.last_mut().unwrap() = 0xff;
+    assert!(desktop::index(&invalid, groups).unwrap().last().unwrap().visit(|_, _| {}).is_none());
+    let ctrl = ReadControl::new();
+    let mut empty = crate::Drawing::new_imperial();
+    assert!(crate::desktop_read::attach_proxy_text(&mut empty, &text, 0, &ctrl).is_err());
+    let reference = crate::read(&bytes, "reference.dwg").unwrap();
+    assert!(crate::read_bridge(&view.bytes, &ctrl).unwrap().foreign.objects == reference.foreign.objects);
+    let first = crate::read_desktop(&bytes, "first.dwg", &ctrl).unwrap();
+    assert!(reference == first);
+    assert!(first == crate::read_desktop(&bytes, "again.dwg", &ctrl).unwrap());
+    let sample =
+        |d: &crate::Drawing| d.foreign.objects.iter().flat_map(|o| &o.tags).filter(|r| r.code == 1000 && r.value.starts_with("中文 ")).count();
+    assert_eq!(sample(&first), OBJECTS - 2);
+    let saved = crate::write(&first, "copy.dwg").unwrap();
+    assert_eq!(sample(&crate::read(&saved, "copy.dwg").unwrap()), OBJECTS - 2);
+}
+
+#[test]
+fn desktop_linear_runs_skip_dxf_keep_order_and_survive_edit() {
+    use cadcraft_doc::{EntityKind, read_control::ReadControl};
+    use craft_dwg::direct::{Opened, desktop};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = native(source(Version::R2013, 31));
+    add_line(&mut doc, 11.);
+    let line = add_line(&mut doc, 12.);
+    use acadrust::{
+        entities::{Arc, Circle, Insert, LwPolyline, LwVertex},
+        tables::{BlockRecord, Layer},
+        types::Color,
+    };
+    let mut layer = Layer::new("测试层");
+    layer.handle = doc.allocate_handle();
+    doc.layers.add(layer).unwrap();
+    let mut block = BlockRecord::new("TEST_WING");
+    block.handle = doc.allocate_handle();
+    let owner = block.handle;
+    doc.block_records.add(block).unwrap();
+    let mut circle = Circle::from_coords(2., 3., 1., 2.);
+    circle.common.owner_handle = owner;
+    let circle = doc.add_entity(EntityType::Circle(circle)).unwrap();
+    let mut arc = Arc::from_coords(5., 6., 0., 4., 0.4, 1.3);
+    arc.common.color = Color::Index(4);
+    arc.common.layer = "测试层".into();
+    arc.common.linetype = "ByBlock".into();
+    let arc = doc.add_entity(EntityType::Arc(arc)).unwrap();
+    let mut pl = LwPolyline::new();
+    pl.vertices = vec![LwVertex::from_coords(2., 1.), LwVertex::from_coords(3., 4.), LwVertex::from_coords(1., 5.)];
+    pl.is_closed = true;
+    pl.vertices[0].bulge = 0.25;
+    pl.vertices[1].start_width = 0.5;
+    let pl = doc.add_entity(EntityType::LwPolyline(pl)).unwrap();
+    let ins =
+        doc.add_entity(EntityType::Insert(Insert::new("TEST_WING", Vector3::new(8., 9., 0.)).with_rotation(0.7).with_scale(2., 3., 1.))).unwrap();
+    let mut special = Line::from_points(Vector3::new(0., 13., 0.), Vector3::new(5., 13., 0.));
+    special.thickness = 2.;
+    let kept = doc.add_entity(EntityType::Line(special)).unwrap();
+    let mut point = 0;
+    for i in 1..=4 {
+        point = doc.add_entity(EntityType::Point(acadrust::entities::Point::from_coords(f64::from(i), 3., 7.))).unwrap().value();
+    }
+    let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+    let Opened::Compatibility(view) = desktop::open(&bytes).unwrap() else { panic!("expected compatibility route") };
+    let (tail, runs) = desktop::split_runs(&view.bytes).unwrap();
+    let (dxf, _) = desktop::split(tail).unwrap();
+    let tags = craft_dxf::parse(&dxf).unwrap();
+    let present =
+        |id: u64| tags.iter().any(|t| t.code == 5 && t.str_ref().and_then(cadcraft_doc::Handle::parse_hex) == Some(cadcraft_doc::Handle(id)));
+    assert!(present(kept.value()));
+    for id in [line.value(), point, arc.value(), circle.value(), pl.value(), ins.value()] {
+        assert!(runs.iter().any(|r| r.items.iter().any(|item| item.handle == id)), "{id:X}");
+        assert!(!present(id));
+    }
+    let ctrl = ReadControl::new();
+    let mut bad = view.bytes.clone();
+    let header = b"\0DWG-G2".len() + 4;
+    assert!(desktop::split_runs(&bad[..bad.len() - tail.len()]).is_err());
+    let last = bad.len() - tail.len();
+    bad[last - 8..last].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert!(desktop::split_runs(&bad).is_err());
+    let mut bad = view.bytes.clone();
+    bad[header..header + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(crate::read_bridge(&bad, &ctrl).is_err());
+    let reference = crate::read(&bytes, "standard.dwg").unwrap();
+    let mut first = crate::read_desktop(&bytes, "first.dwg", &ctrl).unwrap();
+    assert!(first == reference);
+    assert!(crate::read_bridge(&view.bytes, &ctrl).is_ok());
+    assert!(crate::read_desktop(&bytes, "again.dwg", &ctrl).unwrap() == reference);
+    assert!(first.model.modify(cadcraft_doc::Handle(line.value()), |e| {
+        let EntityKind::Line(l) = &mut e.kind else { panic!("expected line") };
+        l.b.x = 123.25;
+    }));
+    assert!(first.model.modify(cadcraft_doc::Handle(point), |e| {
+        let EntityKind::Point(p) = &mut e.kind else { panic!("expected point") };
+        p.p.z = 456.75;
+    }));
+    let saved = crate::write(&first, "edited.dwg").unwrap();
+    let back = crate::read(&saved, "edited.dwg").unwrap();
+    assert!(back.model.iter().any(|e| matches!(&e.kind,EntityKind::Line(l) if l.b.x==123.25)));
+    assert!(back.model.iter().any(|e| matches!(&e.kind,EntityKind::Point(p) if p.p.z==456.75)));
+}

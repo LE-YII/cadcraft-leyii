@@ -60,7 +60,8 @@
 | 插件图形缺失提示 | `ui-egui/src/opening/proxies.rs` 统计可绘制性、按图纸排队；`modal.rs` 负责与其他文件提示互斥 |
 | DWG 原生增量保存 | [计算变更](../crates/io/src/dwg_delta.rs)、[隔离合并与回读](../vendor/craft-dwg/src/merge.rs)、[引用保护](../vendor/craft-dwg/src/merge/links.rs)；`engine/src/autosave.rs` 选择恢复格式 |
 | DWG 插件对象保留 | [未知实体核对](../vendor/craft-dwg/src/records/opaque.rs)、[原生类表字段](../vendor/craft-dwg/src/records/classes.rs)、[六版对象对照](../crates/io/src/dxf_write/dwg_stages/plugin.rs)、[独立验收边界](leyii-backlog.md#dwg-p2) |
-| DWG 文档属性与文件依赖 | [原生记录与回读校验](../vendor/craft-dwg/src/records.rs)、`worker.rs` 协议 v15；`doc/src/foreign.rs` 按图纸保留，`io/src/desktop_read.rs` 处理缓存；[子进程测试](../apps/cadcraft-cli/tests/dwg_records.rs) |
+| DWG 文档属性与文件依赖 | [原生记录与回读校验](../vendor/craft-dwg/src/records.rs)、`worker.rs` 协议 v19、[桌面六类几何直传](../vendor/craft-dwg/src/direct/desktop/linear.rs)；`doc/src/foreign.rs` 按图纸保留，`io/src/desktop_read.rs` 处理缓存；[子进程测试](../apps/cadcraft-cli/tests/dwg_records.rs) |
+| DWG 桌面打开加速 | [代理对象二进制载荷及纯文本 XDATA 直接传输](../vendor/craft-dwg/src/direct/desktop.rs)、[按句柄合入及单图缓存](../crates/io/src/desktop_read.rs)、[对照与回写测试](../crates/io/src/dxf_write/dwg_stages/plugin.rs)；审计仍使用完整 DXF |
 | DWG 非模板数据库 | [原生数据库准入、局部修改与回读](../vendor/craft-dwg/src/direct/database.rs)、[句柄、字典、属性和阵列测试](../crates/io/src/dwg/direct/tests/database.rs)；区别于按模板创建和未知插件对象 MERGE |
 | DWG 工程图验收 | [准入原因码](../vendor/craft-dwg/src/fallback.rs)、[往返报告](../crates/io/src/roundtrip/corpus.rs)、[命令行门禁](../apps/cadcraft-cli/src/roundtrip.rs) `roundtrip --same-format --require-native-dwg`；内存编辑试验见 `io/src/dwg.rs::probe_edit` |
 | DWG 工程图对象 | [填充](../vendor/craft-dwg/src/direct/hatch.rs)、[尺寸与标注样式](../vendor/craft-dwg/src/direct/dimension.rs)、[关联与显示块](../vendor/craft-dwg/src/direct/links.rs)、[曲线与三维网格](../vendor/craft-dwg/src/direct/curves.rs)、[图纸空间与视口](../vendor/craft-dwg/src/direct/sheets.rs)、[单位与多布局源图](../vendor/craft-dwg/src/direct/settings.rs)；编辑模型投影在 `io/src/dwg/direct.rs` 及同名子模块，范围见[当前支持清单](leyii-backlog.md#dwg-direct) |

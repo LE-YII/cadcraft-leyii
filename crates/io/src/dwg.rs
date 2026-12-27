@@ -20,10 +20,27 @@ pub(super) fn shape(e: &Entity) -> Option<Shape> {
     }
 }
 
-pub(super) fn read(bytes: &[u8], control: &ReadControl) -> Result<SourceRead> {
+pub(super) fn read(bytes: &[u8], control: &ReadControl, bridge_limit: usize) -> Result<SourceRead> {
+    read_using(bytes, control, false, |dxf| {
+        if bridge_limit != 0 && dxf.len() <= bridge_limit {
+            Ok((read_bridge(&dxf, control)?, Some(dxf)))
+        } else {
+            Ok((read_bridge(dxf, control)?, None))
+        }
+    })
+}
+
+/// The audit retains original DXF bytes; desktop opens can cache a compressed
+/// rendition. Neither changes admission or the native records attached below.
+pub(super) fn read_using(
+    bytes: &[u8],
+    control: &ReadControl,
+    desktop: bool,
+    parse: impl FnOnce(Vec<u8>) -> Result<(Drawing, Option<Vec<u8>>)>,
+) -> Result<SourceRead> {
     control.stage(ReadStage::ConvertingDwg);
     #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-    let decoded = craft_dwg::direct::open(bytes);
+    let decoded = if desktop { craft_dwg::direct::desktop::open(bytes) } else { craft_dwg::direct::open(bytes) };
     #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
     let decoded = craft_dwg::decode_with_records(bytes, craft_dwg::Limits::DEFAULT);
     #[cfg(test)]
@@ -64,7 +81,15 @@ pub(super) fn read(bytes: &[u8], control: &ReadControl) -> Result<SourceRead> {
     #[cfg(all(target_os = "freebsd", target_arch = "aarch64"))]
     let reason = "not-probed";
     let craft_dwg::Conversion { bytes: dxf, notes, records, .. } = decoded;
-    let mut d = read_bridge(&dxf, control)?;
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let framed = craft_dwg::direct::desktop::framed(&dxf);
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    let framed = false;
+    let (mut d, bridge) = match parse(dxf) {
+        // Never publish a partial projection (e.g. if ownership filtering removed a proxy).
+        Err(_) if desktop && framed && !control.cancelled() => return read(bytes, control, 0),
+        result => result?,
+    };
     if !records.is_empty() {
         let foreign = std::sync::Arc::make_mut(&mut d.foreign);
         if craft_dwg::delta::required(&records) {
@@ -75,13 +100,13 @@ pub(super) fn read(bytes: &[u8], control: &ReadControl) -> Result<SourceRead> {
     d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
     Ok(SourceRead {
         drawing: d,
-        bridge: Some(dxf),
+        bridge,
         #[cfg(not(target_arch = "wasm32"))]
         dwg_admission: Some(reason),
     })
 }
 
-pub(super) fn read_bridge(dxf: &[u8], control: &ReadControl) -> Result<Drawing> {
+pub(super) fn read_bridge(dxf: impl AsRef<[u8]>, control: &ReadControl) -> Result<Drawing> {
     let d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
         IoError::Cancelled => IoError::Cancelled,
         e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
@@ -105,7 +130,7 @@ pub(super) fn probe_edit(d: &Drawing, original: &[u8]) -> &'static str {
     if bytes == original || bytes.get(..6) != original.get(..6) {
         return "unchanged-or-version-mismatch";
     }
-    let Ok(back) = read(&bytes, &ReadControl::default()) else { return "native-reopen-failed" };
+    let Ok(back) = read(&bytes, &ReadControl::default(), usize::MAX) else { return "native-reopen-failed" };
     if back.bridge.is_some() || !matches!(back.dwg_admission, Some("standalone-exact" | "source-exact")) {
         return "native-reopen-not-exact";
     }

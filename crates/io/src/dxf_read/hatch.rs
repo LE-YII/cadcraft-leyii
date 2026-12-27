@@ -4,6 +4,8 @@ use super::common::T;
 use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
 
 mod chain;
+mod retained;
+pub(super) use retained::Retained;
 
 /// Upper bound on the points the elliptic and spline edges of one HATCH's boundary are sampled
 /// into: the point budget the renderer gives one hatch's loops
@@ -123,7 +125,10 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
             let sampled_curve = path.sampled_curve;
             (if not_closed { Vec::new() } else { chain::chain(&path.points, &path.edges) }, sampled_curve)
         };
-        if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
+        // An edge chain includes its calculated end point. A closed polyline instead
+        // lists the actual vertices: even a very short last edge may be intentional.
+        // Only drop an exact repeated start there, not another vertex at each resave.
+        if verts.len() > 1 && verts.first().zip(verts.last()).is_some_and(|(a, b)| if flags & 2 != 0 { a.p == b.p } else { a.p.near(b.p, 1e-9) }) {
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);

@@ -94,6 +94,8 @@ pub mod direct;
 #[cfg(not(no_dwg_bridge))]
 mod legacy_check;
 #[cfg(not(no_dwg_bridge))]
+mod legacy_faces;
+#[cfg(not(no_dwg_bridge))]
 mod merge;
 #[cfg(not(no_dwg_bridge))]
 mod proxy_transport;
@@ -117,7 +119,7 @@ mod native {
     use std::io::{Cursor, Write};
     use std::panic::AssertUnwindSafe;
 
-    use super::{Limits, mb};
+    use super::{Limits, mb, worker::ReadMode};
 
     /// Read DWG bytes and return an ASCII DXF rendition, within [`Limits::DEFAULT`].
     ///
@@ -152,10 +154,15 @@ mod native {
     }
 
     pub(super) fn decode_with_records(bytes: &[u8], limits: Limits) -> Result<super::Conversion, String> {
-        open(bytes, limits, false)
+        open(bytes, limits, ReadMode::Decode, drop)
     }
 
-    pub(super) fn open(bytes: &[u8], limits: Limits, direct: bool) -> Result<super::Conversion, String> {
+    pub(super) fn open(
+        bytes: &[u8],
+        limits: Limits,
+        mode: ReadMode,
+        retire: impl FnOnce(acadrust::CadDocument),
+    ) -> Result<super::Conversion, String> {
         if bytes.len() > limits.max_dwg_bytes {
             return Err(format!(
                 "DWG: the file is {}, larger than the {} accepted by this bridge",
@@ -175,7 +182,7 @@ mod native {
             return Err(format!("DWG: {}", why.unwrap_or_else(|| "the file's objects couldn't be read".to_string())));
         }
         // Probe the untouched native document, before any compatibility transformations.
-        let fallback = if !direct {
+        let fallback = if mode == ReadMode::Decode {
             None
         } else if outcome.stats.skipped_source_records != 0 {
             Some(super::Fallback::Skipped)
@@ -189,6 +196,9 @@ mod native {
         };
         let mut notes = read_notes(&outcome.stats);
         let mut doc = outcome.document;
+        if !matches!(guarded(AssertUnwindSafe(|| super::legacy_faces::restore(bytes, &mut doc))), Ok(Some(()))) {
+            notes.push("DWG: could not recover all legacy typeface names from STYLE extended data".into());
+        }
         // application_objects replaces native records with proxies in the viewing copy.
         let native = super::merge::required(&doc);
         notes.extend(
@@ -203,12 +213,15 @@ mod native {
             let (s, were) = if orphans == 1 { ("", "was") } else { ("s", "were") };
             notes.push(format!("DWG: {orphans} DGN line style component{s} that no line style definition uses {were} left out"));
         }
+        let extras = if mode == ReadMode::Desktop { super::direct::desktop::extract(&mut doc) } else { Vec::new() };
+        let limit = limits.max_dxf_bytes.saturating_sub(extras.len());
         // Check whichever DXF actually reached the host, including the binary retry.
-        let finish = |bytes: Vec<u8>, mut notes: Vec<String>| {
+        let finish = |bytes: Vec<u8>, mut notes: Vec<String>| -> Result<super::Conversion, String> {
             let records = super::records::capture(&doc, &outcome.stats, &bytes, native, &mut notes);
-            super::Conversion { bytes, notes, records, fallback }
+            let bytes = super::direct::desktop::join(extras, bytes, limits.max_dxf_bytes)?;
+            Ok(super::Conversion { bytes, notes, records, fallback })
         };
-        let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+        let mut out = CappedWriter { buf: Vec::new(), limit, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
             mtext_contents(&doc, &mut out)?;
@@ -220,7 +233,7 @@ mod native {
             // block definitions) is tried again as binary DXF, which holds the same data in far
             // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
             // take this path, so they read exactly as before.
-            out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+            out = CappedWriter { buf: Vec::new(), limit, exceeded: false };
             let written = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)))
                 .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
             if !out.exceeded {
@@ -230,7 +243,7 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
-                return Ok(finish(add_header_vars_binary(out.buf, &doc.header), notes));
+                return finish(add_header_vars_binary(out.buf, &doc.header), notes);
             }
         }
         if out.exceeded {
@@ -242,7 +255,11 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok(finish(add_header_vars(out.buf, &doc.header), notes))
+        let result = finish(add_header_vars(out.buf, &doc.header), notes)?;
+        if mode == ReadMode::Desktop && result.bytes.len() >= 32 << 20 {
+            retire(doc);
+        }
+        Ok(result)
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -858,14 +875,33 @@ mod native {
         if table_style_row_margins(&mut rebuilt).is_err() {
             return;
         }
+        // A recompose index can point at a style whose only rows happen to
+        // equal our defaults. Removing its last row would also delete its
+        // CELLSTYLEMAP and the index on the next DXF conversion.
+        let indexed: std::collections::HashSet<_> = doc
+            .named_objects_dictionary()
+            .and_then(|d| d.get("ACDB_RECOMPOSE_DATA"))
+            .and_then(|h| doc.objects.get(&h))
+            .and_then(|o| match o {
+                ObjectType::XRecord(r) => Some(&r.entries),
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter(|e| e.code == 330)
+            .filter_map(|e| e.value.as_handle())
+            .collect();
         for (h, object) in &mut doc.objects {
             let ObjectType::TableStyle(style) = object else { continue };
             let Some(ObjectType::TableStyle(generated)) = rebuilt.objects.get(h) else { continue };
             let unique = ROW_NAMES.map(|name| style.modern_overrides.iter().filter(|(_, row)| row.name == name).count() == 1);
-            style.modern_overrides.retain(|(key, row)| {
+            let keep = |(key, row): &(i32, acadrust::objects::NamedTableCellStyle)| {
                 !ROW_NAMES.iter().zip(unique).any(|(name, one)| *name == row.name && one)
                     || !generated.modern_overrides.iter().any(|(generated_key, generated_row)| key == generated_key && row == generated_row)
-            });
+            };
+            if !indexed.contains(h) || style.modern_overrides.iter().any(keep) {
+                style.modern_overrides.retain(keep);
+            }
         }
     }
 
@@ -2276,6 +2312,65 @@ mod native {
         }
     }
 
+    // The pre-2018 DXF reader merges ACAD_MLATT lines and deletes their dictionaries.
+    // The DWG encoder for those versions cannot emit the merged form. Keep the actual
+    // records on a same-version save, protecting only dictionary keys during parsing.
+    const LINE_KEY: &str = "ACAD_MLATT";
+    const TEMP_KEY: &str = "CCAD_MLATT";
+
+    fn protect_split_attributes(data: &mut [u8]) -> Result<usize, String> {
+        if !data.windows(LINE_KEY.len()).any(|s| s == LINE_KEY.as_bytes()) || data.starts_with(b"AutoCAD Binary DXF") {
+            return Ok(0);
+        }
+        let mut lines = data.split_mut(|b| *b == b'\n');
+        let mut dictionary = false;
+        let mut count = 0;
+        while let (Some(code), Some(value)) = (lines.next(), lines.next()) {
+            match code.trim_ascii() {
+                b"0" => dictionary = value.trim_ascii() == b"DICTIONARY",
+                b"3" if dictionary => {
+                    if value.trim_ascii().eq_ignore_ascii_case(TEMP_KEY.as_bytes()) {
+                        return Err("DWG: conflicting multiline attribute transport key".into());
+                    }
+                    if value.trim_ascii() == LINE_KEY.as_bytes() {
+                        let offset = value.len() - value.trim_ascii_start().len();
+                        if let Some(key) = value.get_mut(offset..offset + LINE_KEY.len()) {
+                            key.copy_from_slice(TEMP_KEY.as_bytes());
+                            count += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(count)
+    }
+
+    fn restore_split_attributes(doc: &mut acadrust::CadDocument, expected: usize) -> Result<(), String> {
+        if expected == 0 {
+            return Ok(());
+        }
+        let mut restored = 0;
+        for object in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::Dictionary(dict) = object else { continue };
+            for (key, _) in &mut dict.entries {
+                if key == TEMP_KEY {
+                    *key = LINE_KEY.into();
+                    restored += 1;
+                }
+            }
+            for key in &mut dict.hard_owner_entries {
+                if key == TEMP_KEY {
+                    *key = LINE_KEY.into();
+                }
+            }
+        }
+        if restored != expected {
+            return Err("DWG: multiline attribute dictionary lost in conversion".into());
+        }
+        Ok(())
+    }
+
     /// `kept`: the version the DXF's carried-over groups were read from ([`dxf_to_dwg_kept_as`]).
     fn convert(
         dxf: &[u8],
@@ -2319,10 +2414,13 @@ mod native {
             (dxf_class_names(&data), super::proxy_transport::source_classes(&data), legacy, numbers)
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
-        let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        let mut data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        let split =
+            if version == kept && version.is_some_and(|v| v < acadrust::DxfVersion::AC1032) { protect_split_attributes(&mut data)? } else { 0 };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        restore_split_attributes(&mut doc, split)?;
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2366,6 +2464,7 @@ mod native {
             margin_error = table_style_row_margins(&mut doc).err();
             mleader_style_versions(&mut doc);
             table_style_xdata_from_dxf(&mut doc)?;
+            super::legacy_faces::prepare(&mut doc)?;
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
             // #376: the down-level marker now precedes existing ACAD xdata as a pair.

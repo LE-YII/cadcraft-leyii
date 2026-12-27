@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use craft_dxf::{Tag, record_slices, section_slices};
+use craft_dxf::{SectionRef, Tag, record_slices};
 
 /// A binary DXF file's first bytes, from the DXF specification.
 const BINARY_PREFIX: &[u8] = b"AutoCAD Binary DXF";
@@ -24,8 +24,8 @@ const MAX_TEXT_PROBE_BYTES: usize = 16 * 1024;
 
 /// The IMAGEFRAME mode `bytes` sets in `tags`, or `None` when it sets none that can be used (the
 /// caller then leaves the drawing's default, 1).
-pub(super) fn image_frame(bytes: &[u8], tags: &[Tag]) -> Option<i64> {
-    let (index, parsed) = selected(tags)?;
+pub(super) fn image_frame_in(bytes: &[u8], tags: &[Tag], sections: &[SectionRef<'_>]) -> Option<i64> {
+    let (index, parsed) = selected(tags, sections)?;
     if bytes.starts_with(BINARY_PREFIX) {
         // Already a number: 0, 1 and 2 are the modes, anything else is not one.
         return (0..=2).contains(&parsed).then_some(parsed);
@@ -36,9 +36,9 @@ pub(super) fn image_frame(bytes: &[u8], tags: &[Tag]) -> Option<i64> {
 /// Where the drawing's IMAGEFRAME group is in `tags`, and the number the parser read there: the
 /// first group 70 of the last RASTERVARIABLES record of an OBJECTS section, as the reader takes it
 /// (`T::i` finds the record's first group 70, and a later record replaces an earlier one).
-fn selected(tags: &[Tag]) -> Option<(usize, i64)> {
+fn selected(tags: &[Tag], sections: &[SectionRef<'_>]) -> Option<(usize, i64)> {
     let mut found = None;
-    for section in section_slices(tags) {
+    for section in sections {
         if section.name != "OBJECTS" {
             continue;
         }
@@ -190,6 +190,10 @@ fn plain_mode(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image_frame(bytes: &[u8], tags: &[Tag]) -> Option<i64> {
+        image_frame_in(bytes, tags, &craft_dxf::section_slices(tags))
+    }
 
     /// The tags of an ASCII file, as the parser makes them.
     fn tags_of(file: &str) -> Vec<Tag> {

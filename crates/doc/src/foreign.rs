@@ -63,6 +63,55 @@ pub struct ForeignExtra {
     /// polyline's segments by them, so they are written back while the polyline's vertices are
     /// where they were read ([`vertex_ids_for`]).
     pub vertex_ids: Vec<VertexId>,
+    /// Explicit zero in DIMENSION group 42, as distinct from no cached measurement.
+    pub zero_dim_measurement: bool,
+    /// Original curved boundaries by loop index. The editor works on sampled vertices;
+    /// only an unchanged loop may use its source edges again.
+    pub hatch_paths: Option<std::sync::Arc<BTreeMap<usize, HatchPath>>>,
+    /// A sole, explicitly open boundary has no drawable loop. Retain its geometry and
+    /// association separately, never as a closed polygon in the editor.
+    pub open_hatch: Option<std::sync::Arc<OpenHatch>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenHatch {
+    pub flags: i64,
+    pub edges: Vec<HatchEdge>,
+    pub sources: Vec<Handle>,
+    pub elevation: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HatchPath {
+    pub vertices: Vec<cadcraft_geom::PolyVertex>,
+    pub edges: Vec<HatchEdge>,
+}
+
+/// The supported subset of an edge-list hatch. No source handles or unchecked DXF groups.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HatchEdge {
+    Line(cadcraft_geom::Vec2, cadcraft_geom::Vec2),
+    Arc {
+        center: cadcraft_geom::Vec2,
+        radius: f64,
+        start_deg: f64,
+        end_deg: f64,
+        ccw: bool,
+    },
+    /// DXF ray angles, not the eccentric parameters used for tessellation.
+    Ellipse {
+        center: cadcraft_geom::Vec2,
+        major: cadcraft_geom::Vec2,
+        ratio: f64,
+        start_deg: f64,
+        end_deg: f64,
+        ccw: bool,
+    },
+    Spline {
+        degree: usize,
+        knots: Vec<f64>,
+        control: Vec<cadcraft_geom::Vec2>,
+    },
 }
 
 /// A vertex of a lightweight polyline as it was read: its identifier and its point as the
@@ -94,6 +143,9 @@ impl ForeignExtra {
             && self.props.is_empty()
             && self.tail.is_empty()
             && self.vertex_ids.is_empty()
+            && !self.zero_dim_measurement
+            && self.hatch_paths.is_none()
+            && self.open_hatch.is_none()
     }
 }
 
@@ -168,6 +220,9 @@ pub struct Foreign {
     pub objects: Vec<ForeignObject>,
     /// Entries of the named object dictionary that CADCraft doesn't write itself: (key, object).
     pub dictionary: Vec<(String, Handle)>,
+    /// Imported table styles with extension dictionaries. Never restore the old
+    /// CELLSTYLEMAP over a style edited in the drawing.
+    pub original_table_styles: BTreeMap<Handle, crate::TableStyle>,
     /// Extras of entities, by handle.
     pub entities: BTreeMap<Handle, ForeignExtra>,
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks

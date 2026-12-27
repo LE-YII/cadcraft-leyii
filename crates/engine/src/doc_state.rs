@@ -393,12 +393,30 @@ impl DocState {
         Ok(())
     }
     fn put_paper_view(&mut self, v: View) {
+        self.store_display_view(v);
+        if self.space == Space::Model {
+            self.keep_untiled_twist(v);
+        }
+    }
+    fn store_display_view(&mut self, v: View) {
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
             Some((_, slot)) => *slot = v,
             None => self.views.push((self.space.clone(), v)),
         }
-        if self.space == Space::Model {
-            self.keep_untiled_twist(v);
+    }
+    /// Navigate the display only, even inside an unlocked layout viewport. Unlike
+    /// `set_view_quiet`, this never writes a viewport entity or drawing metadata.
+    /// `from` and `to` are offsets from the display centre in pre-zoom world units.
+    pub fn pan_zoom_display(&mut self, from: Vec2, to: Vec2, factor: f64) {
+        let v = self.paper_view();
+        if !usable_view(&v) || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let height = if factor == 1.0 { v.height } else { (v.height / factor).clamp(1e-9, super::Session::MAX_ZOOM_HEIGHT) };
+        let center = v.center + (from - to * (height / v.height));
+        let next = View { center, height, twist: v.twist };
+        if usable_view(&next) && next != v {
+            self.store_display_view(next);
         }
     }
     /// An untiled Model tab keeps its view twist in the drawing as a lone `*Active` VPORT tile

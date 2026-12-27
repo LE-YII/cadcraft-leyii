@@ -122,6 +122,78 @@ fn room_to_place(n: usize, refused_past: Option<usize>) -> Result<()> {
     probe.try_reserve_exact(n.saturating_mul(PER_ENTITY)).map_err(|_| out_of_memory(n, "entities in the drawing"))
 }
 
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn append_direct(
+    run: craft_dwg::direct::desktop::Run,
+    out: &mut Vec<(Option<String>, bool, Entity)>,
+    hp: &mut HandlePolicy<'_>,
+    rx: &Rx,
+    records: usize,
+) -> Result<()> {
+    use super::{Arc, Circle, Insert, Line, LwPolyline, Point, PolyVertex, Rgb, Vec3};
+    use craft_dwg::direct::desktop::Primitive;
+    let invalid = || IoError::Format("DWG: inconsistent geometry owner or handle".into());
+    let owner = Handle(run.owner).hex();
+    if hp.source_wins != run.model
+        || (if run.model {
+            !rx.brs.get(&owner).is_some_and(|s| s.eq_ignore_ascii_case("*Model_Space"))
+        } else {
+            rx.block_owner.as_ref() != Some(&owner)
+        })
+    {
+        return Err(invalid());
+    }
+    entity_room(out, records, run.items.len(), rx.entities_refused_past)?;
+    hp.seen.try_reserve(run.items.len()).map_err(|_| invalid())?;
+    for (index, item) in run.items.into_iter().enumerate() {
+        if index % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check()?;
+        }
+        let handle = Handle(item.handle);
+        if (!run.model && hp.reserved.contains(&handle)) || !hp.seen.insert(handle) {
+            return Err(invalid());
+        }
+        let common = Common {
+            layer: item.layer,
+            linetype: item.linetype,
+            ltscale: item.scale,
+            lineweight: Lineweight::from_dxf(item.weight),
+            color: if item.color <= 256 { Color::from_aci(item.color as i16) } else { Color::True(Rgb::from_u32(item.color & 0xffffff)) },
+            ..Common::default()
+        };
+        let kind = match item.shape {
+            Primitive::Line([x, y, z, u, v, w]) => EntityKind::Line(Line { a: Vec3::new(x, y, z), b: Vec3::new(u, v, w) }),
+            Primitive::Point([x, y, z]) => EntityKind::Point(Point { p: Vec3::new(x, y, z), angle: 0. }),
+            Primitive::Circle([x, y, z, radius]) => EntityKind::Circle(Circle { center: Vec3::new(x, y, z), radius }),
+            Primitive::Arc([x, y, z, radius, start, end]) => EntityKind::Arc(Arc { center: Vec3::new(x, y, z), radius, start, end }),
+            Primitive::Polyline { flags, width, elevation, vertices } => EntityKind::LwPolyline(LwPolyline {
+                closed: flags & 1 != 0,
+                plinegen: flags & 2 != 0,
+                elevation,
+                const_width: width,
+                vertices: vertices
+                    .into_iter()
+                    .map(|[x, y, bulge, start_width, end_width]| PolyVertex { p: Vec2::new(x, y), bulge, start_width, end_width })
+                    .collect(),
+            }),
+            Primitive::Insert { block, transform: [x, y, z, u, v, w, rotation] } => EntityKind::Insert(Insert {
+                block,
+                insert: Vec3::new(x, y, z),
+                scale: Vec3::new(u, v, w),
+                rotation,
+                attribs: Vec::new(),
+                cols: 1,
+                rows: 1,
+                col_spacing: 0.,
+                row_spacing: 0.,
+                clip: None,
+            }),
+        };
+        out.push((Some(owner.clone()), false, Entity { handle, common, kind }));
+    }
+    Ok(())
+}
+
 pub(super) fn parse_entities(
     recs: &[(String, &[Tag])],
     d: &mut Drawing,
@@ -136,6 +208,16 @@ pub(super) fn parse_entities(
     // for mesh faces past the count, it grows fallibly as entities are admitted (`entity_room`).
     let records = recs.iter().filter(|(kind, _)| !matches!(kind.as_str(), "VERTEX" | "ATTRIB" | "SEQEND")).count();
     let mut out = entity_list(records, MAX_RESERVED_ENTITIES)?;
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    if !rx.linear.is_empty() {
+        let key = if hp.source_wins { Some(Handle(0)) } else { rx.block_owner.as_deref().and_then(Handle::parse_hex) };
+        if let Some(run) = key.and_then(|k| rx.linear.remove(&k)) {
+            if run.anchor != 0 {
+                return Err(IoError::Format("DWG: invalid geometry prefix".into()));
+            }
+            append_direct(run, &mut out, hp, rx, records)?;
+        }
+    }
     let mut i = 0;
     let mut next_check = 0;
     while let Some((kind, tags)) = recs.get(i) {
@@ -205,7 +287,20 @@ pub(super) fn parse_entities(
             // The faces go straight into the room reserved for them, after the entity, with fresh
             // handles in face order.
             let faces = (!extra.is_empty()).then(|| (owner.clone(), c.clone()));
+            #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+            let run = if rx.linear.is_empty() { None } else { rx.linear.remove(&h) };
             out.push((owner, paper, Entity { handle: h, common: c, kind: k }));
+            #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+            if let Some(run) = run {
+                if handle != Some(h)
+                    || run.anchor != h.0
+                    || paper
+                    || out.last().and_then(|v| v.0.as_deref()).and_then(Handle::parse_hex) != Some(Handle(run.owner))
+                {
+                    return Err(IoError::Format("DWG: inconsistent primitive anchor".into()));
+                }
+                append_direct(run, &mut out, hp, rx, records)?;
+            }
             if let Some((owner, c)) = faces {
                 for f in extra {
                     let handle = fresh_entity_handle(d, hp.seen, hp.reserved);

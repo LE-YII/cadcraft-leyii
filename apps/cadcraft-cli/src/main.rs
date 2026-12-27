@@ -1,5 +1,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(target_os = "windows")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     // A copy of this program started to read or write a DWG file does only that.
     if let Some(code) = cadcraft_io::dwg_worker::serve_if_asked() {

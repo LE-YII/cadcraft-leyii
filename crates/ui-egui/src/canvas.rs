@@ -24,6 +24,7 @@ mod hover_details;
 mod list;
 mod pick;
 mod press;
+mod touch;
 mod viewport;
 mod widgets;
 
@@ -43,6 +44,7 @@ use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebui
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
+pub(crate) use touch::route_touch;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -207,6 +209,7 @@ pub struct CanvasState {
     /// drawn (object snaps, tracking and ortho move the rubber band, not the crosshair).
     pub grid: Option<Vec2>,
     pan_last: Option<Pos2>,
+    touch: touch::Gesture,
     /// True when the latest scroll came from a trackpad (or other precise-scrolling device):
     /// scrolling then pans and pinch zooms. A notched mouse wheel clears it so the wheel zooms.
     scroll_pans: bool,
@@ -436,6 +439,7 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
+    app.canvas.touch.navigate(&mut app.session, nav.rect);
     handle_scroll_zoom(app, ui, nav, inside);
     handle_button_navigation(app, nav, inside);
     if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
@@ -1399,7 +1403,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let zoomed = navigation.xf.scale != xf.scale;
     let large = app.canvas.large_list();
     let now = ui.input(|i| i.time);
-    if large && zoomed && now.is_finite() {
+    // A real last-finger release is an explicit end of navigation. Start the
+    // final detail build now, including when End carries the last pinch delta.
+    if app.canvas.touch.take_release() {
+        app.canvas.zoom_until = None;
+    } else if large && zoomed && now.is_finite() {
         app.canvas.zoom_until = Some(now + 0.065);
     }
     if let Some(until) = app.canvas.zoom_until {
@@ -1544,6 +1552,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // under the moving crosshair. After navigation, re-test at the new world position.
     let navigating = app.canvas.zoom_until.is_some()
         || app.canvas.pan_last.is_some()
+        || app.canvas.touch.active()
         || (app.canvas.scroll_pans && pointer.scroll != egui::Vec2::ZERO)
         || app.session.realtime_pan_active()
         || app.session.realtime_zoom_active();

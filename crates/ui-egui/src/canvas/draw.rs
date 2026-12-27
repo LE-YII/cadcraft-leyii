@@ -332,12 +332,15 @@ fn drawing_callback(c: &CanvasState, list: &DisplayList, xf: &Xf, callback: crat
         // joins. The multisampled pan texture would blend their edges twice.
         && callback.points_per_mm == 0.0
         && c.zoom_until.is_none()
+        && !c.building()
         && xf.twist == 0.
         && !list.prims.is_empty()
     {
-        let dragging = c.pan_last.is_some();
+        let dragging = c.pan_last.is_some() || c.touch.active();
+        // Dense model-space overviews benefit from the same 1:1 pan margin as
+        // sheets. The cache checks the mesh, scale and device-pixel alignment;
+        // never resample vectors during a pinch or a fractional translation.
         let padded = c.full_sheet.is_none()
-            && list.sheet.is_some()
             && list.images.is_empty()
             && list.prims.len() >= 150_000
             && list.bounds.width() * xf.scale < f64::from(xf.rect.width()) * 4.

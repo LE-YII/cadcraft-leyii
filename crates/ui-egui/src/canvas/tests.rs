@@ -632,7 +632,7 @@ fn viewports_freezing_hidden(app: &mut CadApp) -> (String, String) {
 /// An app with two model-space lines, the second on the layer "Hidden", and the two viewports of
 /// [`viewports_freezing_hidden`]: (app, the first line, the second line, the viewport that
 /// freezes "Hidden", the viewport that freezes nothing).
-fn lines_in_two_viewports() -> (CadApp, Handle, Handle, String, String) {
+pub(super) fn lines_in_two_viewports() -> (CadApp, Handle, Handle, String, String) {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     for y in [0, 30] {
         app.run("line", serde_json::json!({ "points": [[0, y], [100, y]] })).unwrap();

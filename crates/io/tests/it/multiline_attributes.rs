@@ -378,3 +378,35 @@ fn entmod_leaves_the_embedded_text_alone() {
     let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
     assert_eq!(a.multiline.map(|m| m.mtext.contents), Some("SITE^JNAME".to_string()));
 }
+
+/// The legacy bridge must not merge split line attributes and then write the
+/// embedded MTEXT control codes into the first line of a pre-2018 DWG.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn split_legacy_attributes_keep_their_lines_and_extension_dictionaries() {
+    use acadrust::{DxfReader, DxfVersion, DxfWriter};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let input = dxf(&FIXTURE.replace("SITE\\PNAME", "\\W0.7500;"));
+    let mut source = DxfReader::from_reader(std::io::Cursor::new(input.into_bytes())).unwrap().read().unwrap();
+    source.version = DxfVersion::AC1027;
+    let split = DxfWriter::new(&source).write_to_vec().unwrap();
+    let mut d = read_dxf(&split).unwrap();
+    let lines = |d: &Drawing| reference(d).attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<Vec<_>>();
+    // The legacy DXF writer suffixes every line. The DWG reader uses the real
+    // first tag from group 2 of ACAD_MLATT, not the synthetic DXF suffix.
+    let mut expected = lines(&d);
+    assert_eq!(expected, [("LABEL_001".into(), "NORTH".into()), ("LABEL_002".into(), "WELL 7".into())]);
+    expected[0].0 = "LABEL".into();
+    let key = cadcraft_doc::Handle(0x31);
+    let dict = d.foreign.entities[&key].xdict.unwrap();
+    let default = definition(&d).text.value.clone();
+    let opts = SaveOptions { version: Some(Version::R2013), binary: false };
+    for _ in 0..2 {
+        let saved = cadcraft_io::write_with(&d, "split.dwg", &opts).unwrap();
+        d = cadcraft_io::read(&saved, "split.dwg").unwrap();
+        assert_eq!(definition(&d).text.value, default);
+        assert_eq!(lines(&d), expected);
+        assert_eq!(d.foreign.entities[&key].xdict, Some(dict));
+        assert!(d.foreign.objects.iter().any(|o| o.handle == dict && o.tags.iter().any(|t| t.code == 3 && t.value == "ACAD_MLATT")));
+    }
+}

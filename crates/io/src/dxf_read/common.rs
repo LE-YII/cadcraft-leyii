@@ -57,7 +57,7 @@ pub(super) fn outside_app(tags: &[Tag]) -> impl Iterator<Item = (usize, &Tag)> {
     let mut in_app = false;
     tags.iter().enumerate().filter(move |(_, t)| {
         if t.code == 102 {
-            in_app = t.str().starts_with('{');
+            in_app = t.str_ref().is_some_and(|s| s.starts_with('{'));
         }
         !in_app && t.code != 102
     })
@@ -82,8 +82,9 @@ const ENTITY_CODES: [i32; 14] = [67, 410, 8, 6, 347, 62, 370, 48, 60, 420, 430, 
 /// such a record pays for the copy.
 fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     let outside_app = || outside_app(tags);
-    let marked = outside_app().any(|(_, t)| t.code == 100 && t.str() == "AcDbEntity");
-    let end = outside_app().find(|(_, t)| (marked && t.code == 100 && t.str() != "AcDbEntity") || t.code == 101).map_or(tags.len(), |(i, _)| i);
+    let marked = outside_app().any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity"));
+    let end =
+        outside_app().find(|(_, t)| (marked && t.code == 100 && t.str_ref() != Some("AcDbEntity")) || t.code == 101).map_or(tags.len(), |(i, _)| i);
     let groups = tags.get(..end).unwrap_or(tags);
     let after_own_marker = marked && tags.get(end).is_some_and(|t| t.code == 100);
     if !after_own_marker || self::outside_app(groups).any(|(_, t)| t.code == 8) {
@@ -93,32 +94,68 @@ fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     Cow::Owned(groups.iter().chain(run).cloned().collect())
 }
 
-pub(super) fn common(t: &T) -> Common {
-    let groups = entity_groups(t.0);
-    let e = T(&groups);
-    let mut c = Common { layer: e.s(8).unwrap_or_else(|| "0".into()), linetype: e.s(6).unwrap_or_else(|| "ByLayer".into()), ..Common::default() };
-    if let Some(v) = e.i(62) {
-        c.color = Color::from_aci(v as i16);
-        if v < 0 {
-            c.color = Color::ByLayer;
-            c.visible = true;
+fn appearance(tags: &[Tag]) -> Common {
+    let groups = entity_groups(tags);
+    let mut c = Common::default();
+    let (mut layer, mut linetype, mut aci, mut rgb) = (None, None, None, None);
+    // Reverse assignment keeps the first occurrence of each code. True colour
+    // overrides indexed colour independently of their order in the record.
+    for tag in groups.iter().rev() {
+        match tag.code {
+            8 => layer = Some(tag),
+            6 => linetype = Some(tag),
+            62 => aci = Some(tag.i64()),
+            420 => rgb = Some(tag.i64()),
+            370 => c.lineweight = Lineweight::from_dxf(tag.i64() as i16),
+            48 => {
+                let scale = tag.f64();
+                c.ltscale = if scale > 0.0 { scale } else { 1.0 };
+            }
+            60 => c.visible = tag.i64() != 1,
+            440 => c.transparency = transparency_440(tag.i64()),
+            _ => {}
         }
     }
-    if let Some(tc) = e.i(420) {
+    if let Some(tag) = layer {
+        c.layer = tag.str();
+    }
+    if let Some(tag) = linetype {
+        c.linetype = tag.str();
+    }
+    if let Some(tc) = rgb {
         c.color = Color::True(Rgb::from_u32(tc as u32));
+    } else if let Some(v) = aci.filter(|v| *v >= 0) {
+        c.color = Color::from_aci(v as i16);
     }
-    if let Some(lw) = e.i(370) {
-        c.lineweight = Lineweight::from_dxf(lw as i16);
+    c
+}
+
+/// LINE and POINT have fixed-size geometry. Read their coordinates and common
+/// geometric fields together rather than searching the record for each axis.
+pub(super) fn linear_geometry(tags: &[Tag]) -> (Common, Vec3, Vec3, f64) {
+    let mut c = appearance(tags);
+    let (mut a, mut b, mut angle) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+    for tag in tags.iter().rev() {
+        match tag.code {
+            10 => a.x = tag.f64(),
+            20 => a.y = tag.f64(),
+            30 => a.z = tag.f64(),
+            11 => b.x = tag.f64(),
+            21 => b.y = tag.f64(),
+            31 => b.z = tag.f64(),
+            39 => c.thickness = tag.f64(),
+            50 => angle = tag.f64(),
+            210 => c.extrusion.x = tag.f64(),
+            220 => c.extrusion.y = tag.f64(),
+            230 => c.extrusion.z = tag.f64(),
+            _ => {}
+        }
     }
-    if let Some(s) = e.f(48) {
-        c.ltscale = if s > 0.0 { s } else { 1.0 };
-    }
-    if e.i(60) == Some(1) {
-        c.visible = false;
-    }
-    if let Some(v) = e.i(440) {
-        c.transparency = transparency_440(v);
-    }
+    (c, a, b, angle)
+}
+
+pub(super) fn common(t: &T) -> Common {
+    let mut c = appearance(t.0);
     c.thickness = t.fd(39, 0.0);
     c.extrusion = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
     c
@@ -255,6 +292,35 @@ pub(super) fn plan_of_tilted(n: Vec3, elevation: f64, vertices: &[PolyVertex], c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linear_geometry_keeps_first_values_and_subclass_boundaries() {
+        let tags = [
+            Tag::s(100, "AcDbEntity"),
+            Tag::s(8, "墙体"),
+            Tag::i(420, 0x123456),
+            Tag::i(62, -3),
+            Tag::i(60, 1),
+            Tag::s(100, "AcDbLine"),
+            Tag::s(8, "other"),
+            Tag::i(420, 0),
+            Tag::f(10, 2.0),
+            Tag::f(10, 9.0),
+            Tag::f(31, 4.0),
+            Tag::f(39, 3.0),
+            Tag::f(230, -1.0),
+            Tag::f(50, 45.0),
+            Tag::f(50, 90.0),
+        ];
+        let (c, a, b, angle) = linear_geometry(&tags);
+        assert_eq!(c, common(&T(&tags)));
+        assert_eq!(c.layer, "墙体");
+        assert_eq!(c.color, Color::True(Rgb::from_u32(0x123456)));
+        assert!(!c.visible);
+        assert_eq!(a, Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(b, Vec3::new(0.0, 0.0, 4.0));
+        assert_eq!(angle, 45.0);
+    }
 
     /// A normal on the Z axis, either way up and of any length, moves no point, so [`tilted`]
     /// answers without sampling the object's arcs; any other normal gathers them.

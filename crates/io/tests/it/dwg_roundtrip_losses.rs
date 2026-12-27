@@ -253,3 +253,64 @@ fn viewport_twist_survives_dxf_and_dwg() {
         }
     }
 }
+
+#[test]
+fn legacy_typeface_keeps_chinese_name_and_flags() {
+    use cadcraft_io::{SaveOptions, Version};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.header.set_str("DWGCODEPAGE", "GB2312");
+    let key = ("STYLE".to_string(), "STANDARD".to_string());
+    let data: Vec<_> =
+        [(1001, "ACAD"), (1000, "宋体"), (1071, "34306")].into_iter().map(|(code, value)| RawTag { code, value: value.into() }).collect();
+    std::sync::Arc::make_mut(&mut d.foreign).records.entry(key.clone()).or_default().xdata = data.clone();
+    for version in [Version::R2000, Version::R2004, Version::R2007] {
+        let opts = SaveOptions { version: Some(version), binary: false };
+        let mut current = d.clone();
+        for _ in 0..2 {
+            let bytes = cadcraft_io::write_with(&current, "style.dwg", &opts).unwrap();
+            current = cadcraft_io::read(&bytes, "style.dwg").unwrap();
+            assert_eq!(current.foreign.records[&key].xdata, data, "{version:?}");
+        }
+    }
+}
+
+#[test]
+#[cfg(not(all(target_os = "freebsd", target_arch = "aarch64")))]
+fn named_cell_styles_retain_their_dictionary_and_recompose_targets() {
+    use acadrust::objects::{NamedTableCellStyle, ObjectType};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut source = acadrust::CadDocument::new();
+    source.version = acadrust::DxfVersion::AC1032;
+    for obj in source.objects.values_mut() {
+        if let ObjectType::TableStyle(style) = obj {
+            style.modern_overrides.push((101, NamedTableCellStyle { id: 101, name: "Highlight".into(), ..Default::default() }));
+        }
+    }
+    let bytes = acadrust::DwgWriter::write_to_vec(&source).unwrap();
+    // Force the compatibility path. The native database path retains the
+    // original bytes and does not expose a DXF object graph to inspect.
+    let (bridge, _) = craft_dwg::decode(&bytes, craft_dwg::Limits::DEFAULT).unwrap();
+    let original = cadcraft_io::read(&bridge, "table.dxf").unwrap();
+    let mut back = through_dwg(&original);
+    for d in [&original, &back] {
+        let f = &d.foreign;
+        let (_, index) = f.dictionary.iter().find(|(k, _)| k == "ACDB_RECOMPOSE_DATA").unwrap();
+        let record = f.objects.iter().find(|o| o.handle == *index && o.kind == "XRECORD").unwrap();
+        let owner = record.tags.iter().rev().find(|t| t.code == 330).unwrap();
+        let key = &f.targets[&Handle::parse_hex(&owner.value).unwrap()];
+        assert_eq!(key.0, "NOD/ACAD_TABLESTYLE");
+        let dict = f.records[key].xdict.unwrap();
+        let map = f.objects.iter().find(|o| o.kind == "CELLSTYLEMAP" && o.tags.iter().any(|t| t.code == 330 && t.value == dict.hex())).unwrap();
+        assert!(map.tags.iter().any(|t| t.value == "Highlight"));
+        let dictionary = f.objects.iter().find(|o| o.handle == dict).unwrap();
+        assert!(dictionary.tags.iter().any(|t| t.code == 360 && t.value == map.handle.hex()));
+    }
+    // Refresh built-in rows after an edit without losing custom styles.
+    for s in &mut back.table_styles {
+        s.margin += 1.0;
+    }
+    let edited = through_dwg(&back);
+    assert_eq!(edited.table_styles[0].margin, back.table_styles[0].margin);
+    assert!(edited.foreign.objects.iter().any(|o| o.kind == "CELLSTYLEMAP" && o.tags.iter().any(|t| t.value == "Highlight")));
+}

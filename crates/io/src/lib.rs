@@ -106,7 +106,7 @@ fn ext(name: impl AsRef<Path>) -> String {
 /// Read a drawing; the format comes from the content (DXF ASCII/binary, DWG) or the name
 /// (SVG and gzip-compressed SVGZ).
 pub fn read(bytes: &[u8], name: impl AsRef<Path>) -> Result<Drawing> {
-    read_source(bytes, name.as_ref()).map(|(d, _)| d)
+    read_controlled(bytes, name, &ReadControl::default())
 }
 
 /// [`read`] for a read on another thread (#3830): its stages go to `control`, and once `control`
@@ -114,23 +114,21 @@ pub fn read(bytes: &[u8], name: impl AsRef<Path>) -> Result<Drawing> {
 /// sections, every few hundred records and between the passes that put the drawing together; a
 /// DWG's conversion can't be stopped once it runs, so it is checked before and after.
 pub fn read_controlled(bytes: &[u8], name: impl AsRef<Path>, control: &ReadControl) -> Result<Drawing> {
-    read_source_with(bytes, name.as_ref(), control).map(|(d, _)| d)
+    let opened = read_with_bridge_limit(bytes, name.as_ref(), control, 0)?;
+    debug_assert!(opened.bridge.is_none());
+    Ok(opened.drawing)
 }
 
+#[cfg(test)]
 /// Also return compatibility DXF bytes when used. Native opens have no DXF rendition.
 pub(crate) fn read_source(bytes: &[u8], name: &Path) -> Result<(Drawing, Option<Vec<u8>>)> {
-    read_source_with(bytes, name, &ReadControl::default())
+    read_detailed(bytes, name, &ReadControl::default()).map(|r| (r.drawing, r.bridge))
 }
 
 #[cfg(test)]
 thread_local! {
     /// Tests: cancel the read while its DWG is converted, which can't be stopped from inside.
     pub(crate) static CANCEL_IN_DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// [`read_source`] with a [`ReadControl`] ([`read_controlled`]).
-fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<(Drawing, Option<Vec<u8>>)> {
-    read_detailed(bytes, name, control).map(|r| (r.drawing, r.bridge))
 }
 
 /// Ephemeral evidence from the actual open, not part of the drawing or its notes.
@@ -141,11 +139,17 @@ struct SourceRead {
     dwg_admission: Option<&'static str>,
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 fn read_detailed(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<SourceRead> {
+    // The audit needs the original bridge for an independent record census.
+    read_with_bridge_limit(bytes, name, control, usize::MAX)
+}
+
+fn read_with_bridge_limit(bytes: &[u8], name: &Path, control: &ReadControl, bridge_limit: usize) -> Result<SourceRead> {
     let stop = || if control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) };
     stop()?;
     if craft_dwg::is_dwg(bytes) {
-        return dwg::read(bytes, control);
+        return dwg::read(bytes, control, bridge_limit);
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),

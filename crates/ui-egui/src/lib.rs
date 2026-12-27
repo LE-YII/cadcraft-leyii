@@ -1687,6 +1687,10 @@ impl CadApp {
     /// the previous one.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         capture::note_raw_geometry(self, ctx, raw);
+        // The paired pointer events below are specific to the native egui-winit backend.
+        if cfg!(any(target_os = "windows", test)) {
+            canvas::route_touch(self, ctx, raw);
+        }
         // The forwarded window's modifiers hold for the frame its keys go in (Shift+Copy is
         // COPYBASE); the next frame puts the main window's back, before its own changes.
         if !self.forwarded.is_empty() {

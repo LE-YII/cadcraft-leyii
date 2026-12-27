@@ -320,10 +320,30 @@ original drawing. Cross-version legacy output still uses the conservative rules.
 Native `SummaryInfo`, `FileDepList` and application class metadata take a separate route.
 Once the ASCII or binary bridge is ready, [the decoder](../vendor/craft-dwg/src/records.rs)
 reads the source version, eight text fields, ordered property pairs and typed dependencies
-from the native document. Worker protocol v15 sends these bytes separately from DXF and
+from the native document. Worker protocol v19 sends these bytes separately from DXF and
 diagnostics. The host keeps an immutable `Foreign::dwg_records` per drawing, including
-on a desktop conversion cache hit (counted against the 48 MiB budget). Neither path
-resolves stored paths.
+on a desktop conversion cache hit. Neither path resolves stored paths.
+
+Desktop OPEN can [send simple geometry directly](../vendor/craft-dwg/src/direct/desktop/linear.rs).
+LINE, POINT, LWPOLYLINE, CIRCLE, ARC and plain INSERT can share a binary run
+at the start of model space or a block definition, or after a retained entity.
+Each item carries its own handle, layer, colour, linetype, scale and lineweight.
+The host reserves handles and checks owner and space before restoring the
+original sequence and applying draw order. Complex records (including attributed
+inserts and hatch boundaries) stay in DXF. Invalid frames retry ordinary OPEN.
+
+Desktop OPEN can also [transfer proxy data directly](../vendor/craft-dwg/src/direct/desktop.rs)
+for modern DWGs with many plain string-only XDATA records. Their strings and
+eligible binary bodies bypass DXF (the host restores both bit counts and 127-byte chunks):
+the ordinary bridge still decides which proxies to keep, resolves their pointers and
+checks application records. The host checks the total group budget and matches the
+payload by handle before publishing the drawing. A mismatch retries ordinary OPEN
+in the worker. Windows desktop and CLI binaries use mimalloc for the many
+short-lived tag and decoder allocations. The audit route always receives the full DXF. Desktop caches at most one
+conversion for a source up to 48 MiB, comparing the original bytes on reuse. The
+128 MiB cache budget includes source, native records and the plain or compressed
+rendition (including both optional frames); it never includes a live editable drawing.
+
 DWG output restores those records after bridge fixups and checks the resulting
 fields on the same strict readback as any legacy checks. A downgrade below 2004,
 invalid snapshot, or mismatch aborts before backup and replacement. Incomplete

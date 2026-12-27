@@ -317,11 +317,14 @@ pub(super) fn entity_with_table_budget(
     if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
         return None;
     }
+    if matches!(kind, "LINE" | "POINT") {
+        let (c, a, b, angle) = super::common::linear_geometry(tags);
+        let k = if kind == "LINE" { EntityKind::Line(Line { a, b }) } else { EntityKind::Point(Point { p: a, angle: angle.to_radians() }) };
+        return Some((c, k));
+    }
     let t = T(tags);
     let mut c = common(&t);
     let k = match kind {
-        "LINE" => EntityKind::Line(Line { a: t.p(10), b: t.p(11) }),
-        "POINT" => EntityKind::Point(Point { p: t.p(10), angle: t.fd(50, 0.0).to_radians() }),
         "CIRCLE" => EntityKind::Circle(Circle { center: ocs(&c, t.p(10)), radius: t.fd(40, 1.0).abs() }),
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
@@ -754,6 +757,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         (_, EntityKind::Unknown(u)) => {
             u.graphics = cadcraft_doc::proxy_entities(&u.proxy_graphics_bytes(), &rx.proxy_tables, h);
         }
+        ("HATCH", EntityKind::Hatch(hatch)) => rx.hatch_paths.capture(h, tags, hatch),
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
             crate::dxf_ext::restore_true_colors(tags, &mut dm.overrides);

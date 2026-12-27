@@ -52,6 +52,8 @@ struct BlockProps {
 /// Handle maps and references gathered while reading.
 #[derive(Default)]
 struct Rx {
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    linear: HashMap<Handle, craft_dwg::direct::desktop::Run>,
     from_dwg: bool,
     /// STYLE record handle (upper case) → text style name.
     styles: HashMap<String, String>,
@@ -114,6 +116,7 @@ struct Rx {
     block_owner: Option<String>,
     /// The points HATCH boundary curves may still be sampled into.
     curves: hatch::CurvePoints,
+    hatch_paths: hatch::Retained,
     /// LTYPE records read with only their first `MAX_LINETYPE_ELEMENTS` dash elements.
     linetypes_cut: usize,
     /// IMAGE entity handle, as read (a repeated one reassigned) → its IMAGEDEF handle (upper case).
@@ -249,7 +252,7 @@ pub fn read(bytes: &[u8]) -> Result<Drawing> {
 
 /// The DWG bridge emits explicit viewport defaults that are absent from its source. `control`
 /// gets the stages and can stop the read ([`crate::read_controlled`]).
-pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadControl) -> Result<Drawing> {
+pub(super) fn read_with_origin(bytes: impl AsRef<[u8]>, from_dwg: bool, control: &ReadControl) -> Result<Drawing> {
     read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, from_dwg, control)
 }
 
@@ -279,20 +282,79 @@ fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
     tags.iter().find(|t| t.code == 1).and_then(Tag::str_ref).and_then(|t| Handle::parse_hex(t.trim()))
 }
 
+/// Validate and reserve the omitted records before the DXF reader can allocate their handles.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn reserve_direct(
+    runs: Vec<craft_dwg::direct::desktop::Run>,
+    secs: &[craft_dxf::SectionRef<'_>],
+    mut groups: usize,
+    rx: &mut Rx,
+    d: &mut Drawing,
+    reserved_entity_handles: &mut HashSet<Handle>,
+) -> Result<usize> {
+    let limit = craft_dxf::max_tags();
+    let invalid = || IoError::Format("DWG: inconsistent primitive handles or budget".into());
+    let mut direct = HashSet::new();
+    for run in runs {
+        rx.check()?;
+        // Count a conservative upper bound including optional style groups.
+        groups = groups.checked_add(run.items.len() * 24).filter(|n| *n <= limit).ok_or_else(invalid)?;
+        direct.try_reserve(run.items.len()).map_err(|_| invalid())?;
+        if run.model {
+            reserved_entity_handles.try_reserve(run.items.len()).map_err(|_| invalid())?;
+        }
+        for item in &run.items {
+            if let craft_dwg::direct::desktop::Primitive::Polyline { vertices, .. } = &item.shape {
+                groups = groups.checked_add(vertices.len() * 5).filter(|n| *n <= limit).ok_or_else(invalid)?;
+            }
+            let h = Handle(item.handle);
+            if !direct.insert(h) || (run.model && !reserved_entity_handles.insert(h)) {
+                return Err(invalid());
+            }
+            d.bump_handseed(h);
+            d.reserve_handle(h);
+        }
+        let key = if run.anchor == 0 && !run.model { run.owner } else { run.anchor };
+        if rx.linear.insert(Handle(key), run).is_some() {
+            return Err(invalid());
+        }
+    }
+    if !direct.is_empty()
+        && secs
+            .iter()
+            .filter(|s| matches!(s.name, "BLOCKS" | "ENTITIES" | "OBJECTS"))
+            // Only the record identity: SORTENTSTABLE also uses group 5
+            // for sort keys which legitimately name these entities.
+            .flat_map(|s| s.tags.split(|t| t.code == 0).skip(1))
+            .filter_map(|record| record.iter().find(|t| t.code == 5))
+            .filter_map(Tag::str_ref)
+            .filter_map(Handle::parse_hex)
+            .any(|h| direct.contains(&h))
+    {
+        return Err(invalid());
+    }
+    Ok(groups)
+}
+
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 fn read_budgeted(
-    bytes: &[u8],
+    input: impl AsRef<[u8]>,
     mut table_cells_left: usize,
     curve_points: usize,
     entities_refused_past: Option<usize>,
     from_dwg: bool,
     control: &ReadControl,
 ) -> Result<Drawing> {
+    let bytes = input.as_ref();
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let (bytes, runs) = if from_dwg { craft_dwg::direct::desktop::split_runs(bytes).map_err(IoError::Format)? } else { (bytes, Vec::new()) };
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let (bytes, proxy_text) = if from_dwg { craft_dwg::direct::desktop::split(bytes).map_err(IoError::Format)? } else { (bytes, Vec::new()) };
     // Splitting the text into groups (craft-dxf) has no check inside; it is checked around.
     control.stage(ReadStage::ParsingDxf);
     #[cfg(not(target_arch = "wasm32"))]
-    let parsed = super::desktop_read::parse_large(bytes, control).map_or_else(|| craft_dxf::parse(bytes), Ok);
+    let parsed = super::desktop_read::parse_large(bytes, from_dwg, control).map_or_else(|| craft_dxf::parse(bytes), Ok);
     #[cfg(target_arch = "wasm32")]
     let parsed = craft_dxf::parse(bytes);
     #[cfg(test)]
@@ -307,6 +369,12 @@ fn read_budgeted(
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
+    }
+    // IMAGEFRAME is the last field that needs the spelling in the source bytes.
+    let image_frame = frame::image_frame_in(bytes, &tags, &secs);
+    drop(input);
+    if control.cancelled() {
+        return Err(IoError::Cancelled);
     }
     let mut d = Drawing::new_imperial();
     d.layouts.clear();
@@ -348,6 +416,8 @@ fn read_budgeted(
         reserved_entity_handles.try_reserve(1).map_err(|_| out_of_memory(reserved_entity_handles.len().saturating_add(1), "entity handles"))?;
         reserved_entity_handles.insert(h);
     }
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let groups = reserve_direct(runs, &secs, tags.len(), &mut rx, &mut d, &mut reserved_entity_handles)?;
     let mut objs = Objects::default();
     // Every handle another program's file already uses is taken before anything gets a new one:
     // its $HANDSEED can be lower than its handles, and entities made while reading (the faces of
@@ -421,6 +491,12 @@ fn read_budgeted(
             _ => {}
         }
     }
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    if !rx.linear.is_empty() {
+        return Err(IoError::Format("DWG: missing primitive anchor".into()));
+    }
+    drop(seen_handles);
+    drop(reserved_entity_handles);
     // Proxy graphics name layers and linetypes by their place in the file's tables, and saving
     // writes them unchanged: the tables keep the file's order, with what CADCraft adds after it.
     keep_file_order(&mut d.layers, |l| &l.name, &rx.proxy_tables.layers, &[]);
@@ -454,7 +530,6 @@ fn read_budgeted(
     // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
-    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
     crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
@@ -479,6 +554,13 @@ fn read_budgeted(
     }
     rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
+    drop(secs);
+    drop(tags);
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    if !proxy_text.is_empty() {
+        super::desktop_read::attach_proxy_text(&mut d, &proxy_text, groups, control)?;
+    }
+    std::mem::take(&mut rx.hatch_paths).attach(&mut d);
     if let Some(text) = older_styles {
         let f = std::sync::Arc::make_mut(&mut d.foreign);
         if text.trim() == crate::dxf_ext::OLDER_STYLES_LISTED {

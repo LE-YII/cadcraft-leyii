@@ -9,6 +9,13 @@ use super::{
     Version, W, dxf_ext,
 };
 
+fn open_boundary<'a>(d: &'a Drawing, e: &Entity, h: &Hatch) -> Option<&'a cadcraft_doc::foreign::OpenHatch> {
+    if !h.associative || !h.loops.is_empty() || e.common.extrusion != Vec3::Z {
+        return None;
+    }
+    d.foreign.entities.get(&e.handle)?.open_hatch.as_deref().filter(|path| path.elevation == h.elevation)
+}
+
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
 /// the same space or block → the hatches it bounds (AutoCAD links the two both ways; without the
 /// reactor the hatch no longer follows its boundary there).
@@ -21,7 +28,8 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
             if !h.associative {
                 continue;
             }
-            for s in h.loops.iter().flat_map(|l| &l.sources) {
+            let open = open_boundary(d, e, h).filter(|p| p.sources.iter().all(|s| *s != e.handle && st.contains(*s)));
+            for s in h.loops.iter().flat_map(|l| &l.sources).chain(open.into_iter().flat_map(|p| &p.sources)) {
                 if *s != e.handle && st.contains(*s) {
                     let r = out.entry(*s).or_default();
                     let own = e.handle.hex();
@@ -515,10 +523,12 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
         // measurements carry DIMLFAC; angles are radians. A negative factor means 1.0 in model
         // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
-        // dimension unchanged since it was read keeps the file's value (what its block shows); a
-        // file that left it at 0 gets it computed.
-        let measurement = dm.with_factor(g.measurement, &style, in_paper);
-        w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
+        // retained picture keeps its stored cache, including explicit zeros from older DWGs.
+        // Missing group 42 and regenerated pictures still get a fresh measurement.
+        let cached = as_read
+            && dm.measurement.is_finite()
+            && (dm.measurement != 0.0 || d.foreign.entities.get(&e.handle).is_some_and(|x| x.zero_dim_measurement));
+        w.f(42, if cached { dm.measurement } else { dm.with_factor(g.measurement, &style, in_paper) });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
         }
@@ -744,6 +754,56 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
     }
 }
 
+fn write_hatch_edges(w: &mut W, edges: &[cadcraft_doc::foreign::HatchEdge], cx: &Ctx) {
+    use cadcraft_doc::foreign::HatchEdge;
+    w.i(93, edges.len() as i64);
+    for edge in edges {
+        match edge {
+            HatchEdge::Line(a, b) => {
+                w.i(72, 1);
+                w.p2(10, *a);
+                w.p2(11, *b);
+            }
+            HatchEdge::Arc { center, radius, start_deg, end_deg, ccw } => {
+                w.i(72, 2);
+                w.p2(10, *center);
+                w.f(40, *radius);
+                w.f(50, *start_deg);
+                w.f(51, *end_deg);
+                w.i(73, i64::from(*ccw));
+            }
+            HatchEdge::Ellipse { center, major, ratio, start_deg, end_deg, ccw } => {
+                w.i(72, 3);
+                w.p2(10, *center);
+                w.p2(11, *major);
+                w.f(40, *ratio);
+                w.f(50, *start_deg);
+                w.f(51, *end_deg);
+                w.i(73, i64::from(*ccw));
+            }
+            HatchEdge::Spline { degree, knots, control } => {
+                w.i(72, 4);
+                w.i(94, *degree as i64);
+                w.i(73, 0);
+                w.i(74, 0);
+                w.i(95, knots.len() as i64);
+                w.i(96, control.len() as i64);
+                for &k in knots {
+                    w.f(40, k);
+                }
+                for &p in control {
+                    w.p2(10, p);
+                }
+                // The bridge decoder consumes the first 97 after a spline as a fit count
+                // even for R2004. Keep it separate from the loop's following source count.
+                if cx.bridge || cx.target >= Version::R2010 {
+                    w.i(97, 0);
+                }
+            }
+        }
+    }
+}
+
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
 fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
@@ -758,24 +818,46 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, &h.pattern);
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
-        w.i(91, h.loops.len() as i64);
+        let open = open_boundary(d, e, h).filter(|path| {
+            let own = e.handle.hex();
+            path.sources.iter().all(|s| w.reactors.get(s).is_some_and(|r| r.contains(&own)))
+        });
+        w.i(91, h.loops.len() as i64 + i64::from(open.is_some()));
+        if let Some(path) = open {
+            w.i(92, path.flags);
+            write_hatch_edges(w, &path.edges, cx);
+            w.i(97, path.sources.len() as i64);
+            for s in &path.sources {
+                w.s(330, s.hex());
+            }
+        }
         // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
         // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
         let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
-        for l in &h.loops {
-            // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
+        let paths = d.foreign.entities.get(&e.handle).and_then(|x| x.hatch_paths.as_deref());
+        for (index, l) in h.loops.iter().enumerate() {
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
-            let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
-            w.i(72, i64::from(has_bulge));
-            w.i(73, 1);
-            w.i(93, l.vertices.len() as i64);
-            for v in &l.vertices {
-                w.p2(10, v.p);
-                if has_bulge {
-                    w.f(42, v.bulge);
+            let flags = i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
+            if let Some(path) = paths.and_then(|paths| paths.get(&index))
+                && l.boundary_flags.unwrap_or(0) & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0
+                && path.vertices == l.vertices
+                && e.common.extrusion == Vec3::Z
+            {
+                w.i(92, flags);
+                write_hatch_edges(w, &path.edges, cx);
+            } else {
+                w.i(92, flags | 2);
+                let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
+                w.i(72, i64::from(has_bulge));
+                w.i(73, 1);
+                w.i(93, l.vertices.len() as i64);
+                for v in &l.vertices {
+                    w.p2(10, v.p);
+                    if has_bulge {
+                        w.f(42, v.bulge);
+                    }
                 }
             }
             // Source boundary objects of an associative hatch (the ones still beside it, in

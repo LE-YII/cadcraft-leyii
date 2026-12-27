@@ -437,3 +437,54 @@ fn an_unchanged_dimension_keeps_its_stored_text_midpoint_and_measurement() {
     assert!((sx - (x + 0.5)).abs() < 1e-9 && (sy - y).abs() < 1e-9, "text midpoint moved to {sx}, {sy}");
     assert!((sm - 10.0004).abs() < 1e-9, "measurement rewritten as {sm}");
 }
+
+#[test]
+fn nested_dimension_keeps_midpoint_only_while_its_picture_is_retained() {
+    let mut d = Drawing::new_metric();
+    let mut picture = Block::new("*D13");
+    picture.entities.push(Entity::new(d.new_handle(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10., 0., 0.) })));
+    d.blocks.insert(picture.name.clone(), Arc::new(picture));
+    let mut dm = linear([0., 0.], [10., 0.], [5., 3.]);
+    dm.text_mid = Vec3::new(99., 103., 0.);
+    dm.measurement = 10.0004;
+    for (link, retained) in [(Some("*D13"), true), (Some("*D99"), false), (None, false)] {
+        dm.block = link.map(str::to_string);
+        let mut nested = Block::new("PART");
+        nested.entities.push(Entity::new(d.new_handle(), EntityKind::Dimension(dm.clone())));
+        d.blocks.insert(nested.name.clone(), Arc::new(nested));
+        let written = cadcraft_io::write_dxf(&d);
+        let values = dimension_values(&written);
+        if retained {
+            assert_eq!(values, (99., 103., 10.0004));
+            assert_eq!(dimension_values(&resave(&written)), values);
+        } else {
+            assert_ne!(values.0, 99.);
+            assert_eq!(values.2, 10.);
+        }
+    }
+}
+
+#[test]
+fn a_stored_zero_measurement_is_distinct_from_a_missing_or_regenerated_one() {
+    let mut d = Drawing::new_metric();
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(linear([0., 0.], [10., 0.], [5., 3.]))).unwrap();
+    let original = cadcraft_io::write_dxf(&d);
+    let mut lines: Vec<_> = original.lines().collect();
+    let dim = lines.iter().position(|v| v.trim() == "DIMENSION").unwrap();
+    let at = (dim + 1..lines.len()).step_by(2).find(|&i| lines[i].trim() == "42").unwrap();
+    lines[at + 1] = "0.0";
+    let zero = lines.join("\n") + "\n";
+    assert_eq!(dimension_values(&resave(&zero)).2, 0.0);
+    lines.drain(at..at + 2);
+    assert_eq!(dimension_values(&resave(&(lines.join("\n") + "\n"))).2, 10.0);
+    let mut edited = cadcraft_io::read_dxf(zero.as_bytes()).unwrap();
+    edited
+        .modify_entity(h, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.p14.x = 15.;
+                dm.block = None;
+            }
+        })
+        .unwrap();
+    assert_eq!(dimension_values(&cadcraft_io::write_dxf(&edited)).2, 15.0);
+}

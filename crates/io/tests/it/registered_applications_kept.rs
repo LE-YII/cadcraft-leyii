@@ -119,3 +119,36 @@ fn registered_applications_alone_note_no_version() {
     assert!(d.foreign.appids.iter().any(|n| n == "Other_App"), "{:?}", d.foreign.appids);
     assert_eq!(d.foreign.version, None);
 }
+
+#[test]
+fn registered_app_keeps_its_own_dictionary_and_record_on_resave() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut text = String::new();
+    let mut objects = false;
+    for r in records(&source(false)) {
+        let app = r[0].1 == "APPID" && value(&r, 2) == Some("Other_App");
+        if r[0].1 == "SECTION" {
+            objects = value(&r, 2) == Some("OBJECTS");
+        }
+        let root = objects && r[0].1 == "DICTIONARY" && value(&r, 330) == Some("0");
+        for (c, v) in r {
+            text.push_str(&format!("{c}\n{v}\n"));
+            if app && c == 5 {
+                text.push_str("102\n{ACAD_XDICTIONARY\n360\n7A02\n102\n}\n");
+            }
+        }
+        if root {
+            text.push_str("0\nDICTIONARY\n5\n7A02\n330\n7A00\n100\nAcDbDictionary\n280\n1\n281\n1\n3\nDETAIL\n360\n7A03\n0\nXRECORD\n5\n7A03\n330\n7A02\n100\nAcDbXrecord\n280\n1\n1\nretained\n");
+        }
+    }
+    let mut d = read_dxf(text.as_bytes()).unwrap();
+    d.bump_handseed(cadcraft_doc::Handle(0x7A03));
+    for pass in 0..=2 {
+        let h = d.foreign.records[&("APPID".into(), "OTHER_APP".into())].xdict.unwrap();
+        assert_eq!(h, cadcraft_doc::Handle(0x7A02));
+        assert!(d.foreign.objects.iter().any(|o| o.handle.0 == 0x7A03 && o.tags.iter().any(|t| t.code == 1 && t.value == "retained")));
+        if pass < 2 {
+            d = read(&write(&d, "app.dwg").unwrap(), "app.dwg").unwrap();
+        }
+    }
+}

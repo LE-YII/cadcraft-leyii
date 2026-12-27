@@ -18,6 +18,7 @@ mod curves;
 mod database;
 mod links;
 pub use curves::Curve;
+pub mod desktop;
 mod dimension;
 pub use dimension::{Annotation, DimFormat, MAX_DIM_STYLES, Measure};
 mod hatch;
@@ -146,7 +147,11 @@ pub enum Opened {
 
 /// OPEN is distinct from DECODE: callers requesting DXF always receive DXF.
 pub fn open(bytes: &[u8]) -> Result<Opened, String> {
-    let c = crate::worker::open(bytes, Limits::DEFAULT, true)?;
+    opened(bytes, crate::worker::ReadMode::Open)
+}
+
+fn opened(bytes: &[u8], mode: crate::worker::ReadMode) -> Result<Opened, String> {
+    let c = crate::worker::open(bytes, Limits::DEFAULT, mode)?;
     if c.fallback.is_some() && (c.records == SOURCE || c.records == source::VIEW || c.records == MODEL) {
         return Err(INVALID.into());
     }

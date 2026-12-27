@@ -23,9 +23,8 @@ pub struct HatchLoop {
 
 impl HatchLoop {
     /// Internal `boundary_flags` bit, never a DXF group 92 bit: the reader sets it when an
-    /// elliptic or spline edge was sampled into this loop's vertices. The exact curve is not
-    /// retained, so saving the loop as a polyline changes its geometry rather than only how
-    /// the boundary is encoded.
+    /// elliptic or spline edge was sampled into this loop's vertices. Saving that loop as a polyline changes its geometry.
+    /// The file reader can keep supported source edges separately for unchanged loops.
     pub const SAMPLED_CURVE: i64 = 1 << 6;
 }
 

@@ -668,6 +668,10 @@ pub fn install(rs: &egui_wgpu::RenderState, faults: &Arc<GpuFaults>, stencil: Op
 
 /// Free the vertex data of every layer; what is drawn next is uploaded again.
 pub(crate) fn free_meshes(renderer: &mut egui_wgpu::Renderer) {
+    // The resolved canvas and its multisample attachment can be larger than
+    // the vertex buffers. They have no reuse once the last drawing closes.
+    #[cfg(not(target_arch = "wasm32"))]
+    renderer.callback_resources.remove::<pan::Cache>();
     let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return };
     for l in &mut res.layers {
         l.key = None;

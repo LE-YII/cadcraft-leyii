@@ -55,18 +55,13 @@ fn rel(p: Vec2, origin: Vec2) -> [f32; 2] {
 }
 
 fn push_vertex(out: &mut Vec<u8>, p: [f32; 2], c: [u8; 4]) {
-    out.extend_from_slice(&p[0].to_le_bytes());
-    out.extend_from_slice(&p[1].to_le_bytes());
-    out.extend_from_slice(&c);
+    // Write a complete vertex with one capacity check, not one per component.
+    out.extend_from_slice([p[0].to_le_bytes(), p[1].to_le_bytes(), c].as_flattened());
 }
 
 fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width: f32, start: f32) {
-    for v in [a[0], a[1], b[0], b[1]] {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out.extend_from_slice(&c);
-    out.extend_from_slice(&width.to_le_bytes());
-    out.extend_from_slice(&start.to_le_bytes());
+    let fields = [a[0].to_le_bytes(), a[1].to_le_bytes(), b[0].to_le_bytes(), b[1].to_le_bytes(), c, width.to_le_bytes(), start.to_le_bytes()];
+    out.extend_from_slice(fields.as_flattened());
 }
 
 /// Lineweight in screen points for a primitive (as on the CPU path), or `None` for a hairline.

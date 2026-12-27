@@ -1,5 +1,5 @@
 //! Resolve vectors at four samples per pixel when the view settles. Reuse the
-//! result at 1:1 (never rescale a screenshot), with a pan margin on dense sheets.
+//! result at 1:1 (never rescale a screenshot), with a pan margin on dense drawings.
 //! Paper, images, cursor, selection, and other overlays remain live.
 use super::{CanvasCallback, GpuTarget, Resources};
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor, wgpu};
@@ -43,7 +43,7 @@ fn whole_pixels(d: [f32; 2]) -> bool {
     d.iter().all(|v| (v.round() - v).abs() <= 0.002)
 }
 
-struct Cache {
+pub(super) struct Cache {
     base: View,
     ready: Option<View>,
     color: wgpu::TextureView,

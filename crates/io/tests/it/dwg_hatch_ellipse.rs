@@ -76,3 +76,24 @@ fn a_non_circular_elliptic_arc_keeps_its_dwg_endpoints() {
     let expected_min = 50.0 - 10.0 / 2.0_f64.sqrt();
     assert!((min - expected_min).abs() < 0.02 && (max - 50.0).abs() < 0.02, "arc x range {min}..{max}");
 }
+
+#[test]
+fn resaving_a_non_circular_elliptic_edge_keeps_its_parameters_and_endpoints() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let original = dwg_with_elliptic_hole(std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_2, 0.5);
+    let d = cadcraft_io::read(&original, "hole.dwg").unwrap();
+    let saved = cadcraft_io::write(&d, "hole.dwg").unwrap();
+    let back = cadcraft_io::read(&saved, "hole.dwg").unwrap();
+    let hole = back
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Hatch(h) => h.loops.iter().find(|l| !l.outer),
+            _ => None,
+        })
+        .unwrap();
+    assert_ne!(hole.boundary_flags.unwrap() & cadcraft_doc::HatchLoop::SAMPLED_CURVE, 0);
+    let (a, b) = hole_extent(&original);
+    let (x, y) = hole_extent(&saved);
+    assert!((x - a).abs() < 1e-8 && (y - b).abs() < 1e-8, "arc x range {a}..{b} became {x}..{y}");
+}

@@ -332,6 +332,15 @@ fn view3d(t: &T) -> Option<View3d> {
     Some(View3d { direction, target, center, lens_length, front_clip, back_clip, mode })
 }
 
+fn legacy_block_units(tags: &[Tag]) -> Option<i64> {
+    // ACAD DesignCenter Data v1 stored insertion units before BLOCK_RECORD had group 70.
+    let values = crate::dxf_ext::xdata_list(crate::dxf_ext::xdata(tags, "ACAD"), "DesignCenter Data");
+    match values {
+        [version, units] if version.code == 1070 && version.i64() == 1 && units.code == 1070 => Some(units.i64()),
+        _ => None,
+    }
+}
+
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
     // Per-handle counters for generated blank-record names (see below).
     let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -357,7 +366,7 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.styles.insert(handle.trim().to_ascii_uppercase(), name);
             }
             "BLOCK_RECORD" => {
-                let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
+                let units = table.i(70).or_else(|| legacy_block_units(tags)).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
                 let props = BlockProps {
                     units,
                     explodable: table.i(280).unwrap_or(1) != 0,

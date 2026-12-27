@@ -288,3 +288,19 @@ fn derived_paths_without_a_pixel_size_drop_the_bit() {
     assert_eq!(path_values(&hatches[0], 92), [saved(7), saved(20)].map(|flags| flags.to_string()));
     assert_eq!(path_values(&hatches[1], 92), [saved(5).to_string()]);
 }
+
+#[test]
+fn a_short_final_polyline_edge_is_not_a_repeated_closing_point() {
+    let vertices = [(0., 0.), (2., 0.), (2., 3.), (0., 3.), (0., 8e-10), (0., 0.)];
+    let text = format!(
+        "0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n2\nSOLID\n70\n1\n71\n0\n91\n1\n{}75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n",
+        boundary(&vertices, 3)
+    );
+    let mut drawing = read_dxf(text.as_bytes()).unwrap();
+    for _ in 0..3 {
+        let EntityKind::Hatch(h) = &drawing.model.iter().next().unwrap().kind else { panic!("missing hatch") };
+        assert_eq!(h.loops[0].vertices.len(), 5);
+        assert_eq!(h.loops[0].vertices[4].p.y, 8e-10);
+        drawing = read_dxf(write_dxf(&drawing).as_bytes()).unwrap();
+    }
+}

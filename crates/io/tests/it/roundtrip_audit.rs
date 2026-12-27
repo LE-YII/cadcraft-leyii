@@ -1676,3 +1676,26 @@ fn a_source_used_by_two_associations_lists_both_dimassocs_once() {
     assert_eq!(one_reactor_group(&again, &line.hex(), true).len(), 2);
     assert!(again.dangling().is_empty(), "{:?}", again.dangling());
 }
+
+#[test]
+fn trailing_unknown_entities_stay_in_their_own_blocks() {
+    let mut d = Drawing::new_metric();
+    for i in 0..256 {
+        let mut b = cadcraft_doc::Block::new(&format!("Part{i}"));
+        let widget = cadcraft_doc::Unknown {
+            dxf_type: "ACME_WIDGET".into(),
+            tags: vec![cadcraft_doc::RawTag { code: 1, value: i.to_string() }],
+            graphics: vec![],
+        };
+        b.entities.push(cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Unknown(widget)));
+        d.blocks.insert(b.name.clone(), std::sync::Arc::new(b));
+    }
+    let saved = write_dxf(&d);
+    let back = read_dxf(saved.as_bytes()).unwrap();
+    for i in 0..256 {
+        let block = back.block(&format!("Part{i}")).unwrap();
+        assert_eq!(block.entities.len(), 1);
+        let EntityKind::Unknown(widget) = &block.entities.iter().next().unwrap().kind else { panic!("missing widget") };
+        assert!(widget.tags.iter().any(|t| t.code == 1 && t.value == i.to_string()));
+    }
+}

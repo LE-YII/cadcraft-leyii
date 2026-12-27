@@ -205,7 +205,16 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
             *t = Tag::s(345, h);
         }
     }
-    let apps = ["ACAD", dxf_ext::APP, "AcadAnnotative", dxf_ext::LAYER_TRANSPARENCY_APP, dxf_ext::LAYER_DESCRIPTION_APP];
+    let mut apps = vec!["ACAD", dxf_ext::APP, "AcadAnnotative", dxf_ext::LAYER_TRANSPARENCY_APP, dxf_ext::LAYER_DESCRIPTION_APP];
+    // APPIDs with their own extras must exist before finish() resolves dictionary
+    // ownership. The final pass still adds names used only by the outgoing XDATA.
+    let mut seen: HashSet<_> = apps.iter().map(|n| n.to_ascii_uppercase()).collect();
+    for app in &d.foreign.appids {
+        let name = app.to_ascii_uppercase();
+        if !name.is_empty() && d.foreign.records.contains_key(&("APPID".into(), name.clone())) && seen.insert(name) {
+            apps.push(app);
+        }
+    }
     let th = table_head(w, "APPID", apps.len());
     for app in apps {
         record_head(w, "APPID", &th, "AcDbRegAppTableRecord");
@@ -1506,6 +1515,19 @@ fn plan_anno_contexts(
     }
 }
 
+fn keep_nested_dimensions(d: &Drawing, user_blocks: &[(String, String, &Block)], cx: &mut Ctx) {
+    // Nested dimensions bypass dimension_block_definitions: their pictures are ordinary
+    // retained blocks. Keep group 11 and 42 in sync with those unchanged pictures too.
+    for e in user_blocks.iter().flat_map(|(_, _, block)| block.entities.iter()) {
+        if let EntityKind::Dimension(dm) = &e.kind
+            && let Some(picture) = dm.block.as_deref().and_then(|name| d.block(name))
+            && !picture.entities.is_empty()
+        {
+            cx.dim_blocks_as_read.insert(e.handle);
+        }
+    }
+}
+
 /// AutoCAD 2008, the 2007 format: `contexts`).
 fn dimension_block_definitions(
     d: &Drawing,
@@ -1808,6 +1830,24 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
     block_renames
 }
 
+fn assign_block_handles(d: &Drawing, w: &mut W, user_blocks: &mut [(String, String, &Block)], bridge: bool) {
+    // Keep source block-record identities through the DWG bridge. In particular a
+    // dynamic block's representation XDATA names the parent by handle, not by name.
+    let records: HashMap<_, _> = d
+        .foreign
+        .handles
+        .iter()
+        .filter(|(h, (kind, _))| bridge && kind == "BLOCK_RECORD" && h.0 > 0 && h.0 < d.handseed.min(cadcraft_doc::HANDLE_LIMIT))
+        .map(|(h, (_, name))| (name.as_str(), *h))
+        .collect();
+    for (_, handle, block) in user_blocks {
+        *handle = match records.get(block.name.to_ascii_uppercase().as_str()) {
+            Some(h) if w.used.insert(h.0) => h.hex(),
+            _ => w.h(),
+        };
+    }
+}
+
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
 /// file ends up in) has, and the foreign objects the file keeps, by their handles in the drawing.
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
@@ -1879,10 +1919,10 @@ pub(super) fn tags_kept_for(
             (name, String::new(), b.as_ref())
         })
         .collect();
-    user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
-    let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
+    assign_block_handles(d, &mut w, &mut user_blocks, bridge);
     let mut cx =
         Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, bridge, ..Ctx::default() };
+    keep_nested_dimensions(d, &user_blocks, &mut cx);
     cx.block_renames = block_renames;
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();

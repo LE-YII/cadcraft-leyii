@@ -30,13 +30,21 @@ use super::{Conversion, Limits, records::MAX_BYTES};
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
 /// Bumped when the messages change: an app updated while running may start a newer copy.
-const PROTOCOL: u8 = 15;
+const PROTOCOL: u8 = 19;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const MERGE: u8 = 3;
 const OPEN: u8 = 4;
 const CREATE: u8 = 5;
 const REVISE: u8 = 6;
+const DESKTOP: u8 = 7;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ReadMode {
+    Decode,
+    Open,
+    Desktop,
+}
 const CRASH: u8 = 0xff;
 /// How long one file may take before the worker is stopped. It can't be interrupted otherwise.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -105,11 +113,15 @@ pub fn decode(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), St
 
 /// Decode and retain the native records that don't fit the bridge DXF.
 pub fn decode_with_records(bytes: &[u8], limits: Limits) -> Result<Conversion, String> {
-    open(bytes, limits, false)
+    open(bytes, limits, ReadMode::Decode)
 }
 
-pub(super) fn open(bytes: &[u8], limits: Limits, direct: bool) -> Reply {
-    let op = if direct { OPEN } else { DECODE };
+pub(super) fn open(bytes: &[u8], limits: Limits, mode: ReadMode) -> Reply {
+    let op = match mode {
+        ReadMode::Open => OPEN,
+        ReadMode::Decode => DECODE,
+        ReadMode::Desktop => DESKTOP,
+    };
     // Before starting a process, and so the same limit holds with or without one.
     if bytes.len() > limits.max_dwg_bytes {
         return super::native::decode_with_records(bytes, limits);
@@ -123,7 +135,7 @@ pub(super) fn open(bytes: &[u8], limits: Limits, direct: bool) -> Reply {
             }
             Ok(c)
         }
-        None if in_process_allowed() => super::native::open(bytes, limits, direct),
+        None if in_process_allowed() => super::native::open(bytes, limits, mode, drop),
         None => Err(NO_WORKER.to_string()),
     }
 }
@@ -378,7 +390,7 @@ fn write_reply(out: &mut impl Write, reply: Reply) -> std::io::Result<()> {
 }
 
 /// What a request asks for, or why it can't be served.
-fn handle(mut b: &[u8]) -> Reply {
+fn handle(mut b: &[u8], retire: impl FnOnce(acadrust::CadDocument)) -> Reply {
     let bad = || "the DWG worker got a request it can't read (a different bridge version?)".to_string();
     if take(&mut b, 1).and_then(<[u8]>::first) != Some(&PROTOCOL) {
         return Err(bad());
@@ -389,7 +401,14 @@ fn handle(mut b: &[u8]) -> Reply {
     let version_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
     let version = take(&mut b, usize::from(version_len)).and_then(|v| std::str::from_utf8(v).ok()).ok_or_else(bad)?;
     match op {
-        DECODE | OPEN => super::native::open(b, Limits { max_dwg_bytes, max_dxf_bytes }, op == OPEN),
+        DECODE | OPEN | DESKTOP => {
+            let mode = match op {
+                DESKTOP => ReadMode::Desktop,
+                OPEN => ReadMode::Open,
+                _ => ReadMode::Decode,
+            };
+            super::native::open(b, Limits { max_dwg_bytes, max_dxf_bytes }, mode, retire)
+        }
         CREATE => Ok(Conversion { bytes: super::direct::create(b)?, notes: Vec::new(), records: Vec::new(), fallback: None }),
         ENCODE => {
             // The version the DXF's carried-over groups were read from; empty for none.
@@ -415,11 +434,19 @@ fn handle(mut b: &[u8]) -> Reply {
 /// Serve the one request on `input`. The exit code is 0 unless the reply couldn't be sent.
 fn serve(input: impl Read, mut output: impl Write) -> i32 {
     let mut request = Vec::new();
-    let reply = match input.take(MAX_REQUEST).read_to_end(&mut request) {
-        Ok(_) => handle(&request),
-        Err(e) => Err(format!("the DWG worker could not read its request: {e}")),
-    };
-    i32::from(write_reply(&mut output, reply).is_err())
+    std::thread::scope(|scope| {
+        // A large decoder document can own millions of allocations. Release
+        // them while sending the completed desktop projection. A failed
+        // spawn drops the closure (and document) here; scope joins on exit.
+        let retire = |doc| {
+            let _ = std::thread::Builder::new().spawn_scoped(scope, move || drop(doc));
+        };
+        let reply = match input.take(MAX_REQUEST).read_to_end(&mut request) {
+            Ok(_) => handle(&request, retire),
+            Err(e) => Err(format!("the DWG worker could not read its request: {e}")),
+        };
+        i32::from(write_reply(&mut output, reply).is_err())
+    })
 }
 
 #[cfg(test)]
@@ -475,7 +502,7 @@ mod tests {
             &[PROTOCOL, DECODE, 1, 2, 3],
             &[PROTOCOL, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ] {
-            assert!(handle(request).is_err(), "{request:?}");
+            assert!(handle(request, drop).is_err(), "{request:?}");
         }
     }
 
@@ -485,13 +512,13 @@ mod tests {
     fn an_encode_request_carries_the_kept_version() {
         let bad = "the DWG worker got a request it can't read (a different bridge version?)";
         let short = self::request(ENCODE, Limits::DEFAULT, "AC1032");
-        assert_eq!(handle(&short).unwrap_err(), bad);
+        assert_eq!(handle(&short, drop).unwrap_err(), bad);
         for kept in ["", "AC1032"] {
             let mut request = self::request(ENCODE, Limits::DEFAULT, "AC1032");
             push_str(&mut request, kept);
             request.extend(0u32.to_le_bytes());
             request.extend(b"not a drawing");
-            let err = handle(&request).unwrap_err();
+            let err = handle(&request, drop).unwrap_err();
             assert_ne!(err, bad, "kept {kept:?}");
         }
     }
