@@ -394,6 +394,26 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // it keeps the meaning it has for an insert or a hatch.
     let viewports_only = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))));
     let (hs, left_out) = LeftOut::split(s, hs)?;
+    // Reject the whole request before creating a layer or changing other selected objects.
+    for h in &hs {
+        if let Some(flags) = d.entity(*h).and_then(|e| d.foreign.proxy_edit_flags(e)) {
+            for (key, bit) in [
+                ("color", 4),
+                ("layer", crate::cmd::proxy::LAYER),
+                ("linetype", 16),
+                ("ltscale", 32),
+                ("visible", 64),
+                ("lineweight", 256),
+                ("transparency", 0),
+                ("thickness", 0),
+                ("xdata", 0),
+            ] {
+                if flags & bit == 0 && p.get(key).is_some_and(|v| !v.is_null()) {
+                    return Err(bad("properties.set", format!("proxy {} does not allow {key}", h.hex())));
+                }
+            }
+        }
+    }
     let color = p.get("color").map(|c| parse_color(c).ok_or_else(|| bad("properties.set", "bad colour"))).transpose()?;
     let transparency = p
         .get("transparency")

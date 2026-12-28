@@ -49,7 +49,15 @@ pub const fn name_for(identity: LaunchIdentity) -> &'static str {
     }
 }
 
-/// The drawn caption for the window ([`crate::chrome`]): stable draws its name exactly as before.
+/// Window title and About heading only. Keep the OS app name, profile and taskbar identity unchanged.
+pub fn caption() -> &'static str {
+    match identity() {
+        LaunchIdentity::Stable => "CADCraft-leyii",
+        LaunchIdentity::NightlyV1 => "CADCraft-leyii Nightly",
+    }
+}
+
+/// The original channel name shown on the Start page.
 pub fn drawn_name() -> &'static str {
     name_for(identity())
 }

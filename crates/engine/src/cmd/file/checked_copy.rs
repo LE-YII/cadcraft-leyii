@@ -25,18 +25,7 @@ pub(super) fn check_target(path: &str, opts: &SaveAs) -> Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
-    // A normal rename could replace a file created during verification. Link the
-    // flushed temporary file under a new name only, or fail without overwriting.
-    crate::atomic_write::write_making_folders_with(path, bytes, |tmp, dest| {
-        if dest != path {
-            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "choose a new DWG file, not a link"));
-        }
-        std::fs::hard_link(tmp, dest)?;
-        // The copy has been delivered even if cleanup of the staging name fails.
-        let _ = std::fs::remove_file(tmp);
-        Ok(())
-    })
-    .map_err(|e| bad("saveas", format!("{}: {e}", path.display())))
+    crate::atomic_write::publish_new(path, bytes).map_err(|e| bad("saveas", format!("{}: {e}", path.display())))
 }
 
 // Rewritten tables, blocks and dictionaries receive new handles. Compare their

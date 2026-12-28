@@ -44,7 +44,9 @@ pub use hooks::{
 pub(crate) use hooks::{plot_noted, write_noted};
 pub use loss::left_out_message;
 pub(super) use loss::report_loss;
-pub use loss::{DWG_NATIVE_RECORDS, drawing_version, drops_unknown, dxf_lost, loss_on_save, not_saved, not_saved_as, not_saved_message};
+pub use loss::{
+    DWG_NATIVE_RECORDS, drawing_version, drops_unknown, dxf_lost, loss_on_save, loss_on_save_as, not_saved, not_saved_as, not_saved_message,
+};
 pub(crate) use loss::{lost_message, lost_writing, own_version, report_dwg_notes, report_lost, report_notes};
 pub use open::keeps_file;
 pub(super) use open::load_referenced;

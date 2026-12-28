@@ -229,7 +229,7 @@ pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
 }
 
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles, false);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -304,21 +304,25 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, unwritten) = dwg_view(d, dwg);
+    proxy_bridge(d, dwg, false)
+}
+
+pub(crate) fn proxy_bridge(d: &Drawing, dwg: Version, verified: bool) -> (String, craft_dwg::Unwritten) {
+    let (mut tags, unwritten) = dwg_view(d, dwg, verified);
     bridge_markers(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), unwritten)
 }
 
-fn dwg_view(d: &Drawing, dwg: Version) -> (Vec<Tag>, craft_dwg::Unwritten) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
-    let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 && d.foreign.version.as_deref() != Some(dwg.code()) {
+fn dwg_view(d: &Drawing, dwg: Version, verified: bool) -> (Vec<Tag>, craft_dwg::Unwritten) {
+    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, verified);
+    let mut unwritten = legacy_table_losses(d, dwg);
+    if dwg == Version::R2007 && d.foreign.version.is_none() {
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             let mut source = d.clone();
             std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = sections::tags_kept_for(&source, Version::R2000, dwg, false, true, true).0;
+            tags = sections::tags_kept_for(&source, Version::R2000, dwg, false, true, true, verified).0;
             unwritten.insert("VISUALSTYLE".into(), omitted);
         }
     }
@@ -344,6 +348,22 @@ fn dwg_view(d: &Drawing, dwg: Version) -> (Vec<Tag>, craft_dwg::Unwritten) {
     (tags, unwritten)
 }
 
+// AC1015 has no TABLESTYLE writer. Its cell maps and recompose links are
+// omitted even when the source itself was a down-saved AC1015 file.
+fn legacy_table_losses(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    let mut lost = craft_dwg::Unwritten::new();
+    if version == Version::R2000 {
+        let count = d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("CELLSTYLEMAP")).count();
+        if count != 0 {
+            lost.insert("CELLSTYLEMAP".into(), count);
+        }
+        if d.foreign.dictionary.iter().any(|(name, _)| name.eq_ignore_ascii_case("ACDB_RECOMPOSE_DATA")) {
+            lost.insert("ACDB_RECOMPOSE_DATA".into(), 1);
+        }
+    }
+    lost
+}
+
 fn legacy_proxy_counts(d: &Drawing) -> (usize, usize) {
     let objects = d.foreign.objects.iter().filter(|o| o.kind.trim().eq_ignore_ascii_case("ACAD_PROXY_OBJECT")).count();
     let entities = crate::dxf_raw::all_entities(d)
@@ -352,17 +372,23 @@ fn legacy_proxy_counts(d: &Drawing) -> (usize, usize) {
     (objects, entities)
 }
 
+/// The verified copy keeps eligible proxies across versions. Count the same
+/// bridge view as the encoder, without encoding or reopening a second DWG.
+pub fn dwg_copy_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
+    if version == Version::R2007 && legacy_proxy_counts(d) != (0, 0) { dwg_view(d, version, true).1 } else { dwg_compat_lost(d, version) }
+}
+
 /// Version-specific DWG omissions. Includes all pre-2013 proxies; the engine falls back
 /// to its conservative estimate only when the host has no compatibility hook.
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     if version >= Version::R2013 {
         return craft_dwg::Unwritten::new();
     }
-    let downgrade = version == Version::R2007 && d.foreign.version.as_deref() != Some(version.code());
+    let downgrade = version == Version::R2007 && d.foreign.version.is_none();
     if legacy_proxy_counts(d) == (0, 0) && !(downgrade && d.foreign.objects.iter().any(legacy_visual_style)) {
-        return craft_dwg::Unwritten::new();
+        return legacy_table_losses(d, version);
     }
-    dwg_view(d, version).1
+    dwg_view(d, version, false).1
 }
 
 /// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted
@@ -386,7 +412,7 @@ fn legacy_visualstyles_kept(d: &Drawing, kept: &std::collections::HashSet<cadcra
 }
 
 /// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
-/// property pairs. Only same-version 2007 saves get checked legacy output.
+/// property pairs. The checked encoder requires a known source version.
 fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
         return false;
@@ -415,7 +441,7 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true, false);
     match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],

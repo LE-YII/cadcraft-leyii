@@ -321,13 +321,23 @@ fn block_definition_properties_and_constant_attdefs_roundtrip() {
         modes: Default::default(),
     };
     for (i, a) in [attdef("COMPANY", false, true), attdef("SECRET", true, true), attdef("SHEET", false, false)].into_iter().enumerate() {
-        b.entities.push(Entity::new(Handle(0x500 + i as u64), EntityKind::AttDef(a)));
+        let mut entity = Entity::new(Handle(0x500 + i as u64), EntityKind::AttDef(a));
+        entity.common.thickness = [9000.0, 10000.0, 0.0][i];
+        b.entities.push(entity);
     }
     d.blocks.insert("Title".into(), std::sync::Arc::new(b));
     d.blocks.insert("Plain".into(), std::sync::Arc::new(Block::new("Plain")));
     d.bump_handseed(Handle(0x510));
     let back = roundtrip(&d);
     let t = back.block("Title").unwrap();
+    let thicknesses = |block: &Block| block.entities.iter().map(|e| e.common.thickness).collect::<Vec<_>>();
+    assert_eq!(thicknesses(t), [9000.0, 10000.0, 0.0]);
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    {
+        crate::dwg_worker::allow_in_process();
+        let dwg = read(&write(&d, "title.dwg").unwrap(), "title.dwg").unwrap();
+        assert_eq!(thicknesses(dwg.block("Title").unwrap()), [9000.0, 10000.0, 0.0]);
+    }
     assert_eq!((t.description.as_str(), t.units, t.explodable), ("Drawing title block", 4, false));
     let flags: Vec<(String, bool, bool)> = t
         .entities
@@ -4216,15 +4226,18 @@ fn tilted_text_is_placed_as_seen_from_above() {
         assert!((got - want).abs() < 1e-9, "insert {:?}", tx.insert);
     }
     assert!((tx.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", tx.rotation);
-    // Its points are plan coordinates now, so the plane is spent rather than kept on the entity.
-    assert_eq!(d.model.iter().next().unwrap().common.extrusion, Vec3::Z);
+    // World anchors and the original plane are both needed for a reversible save.
+    let normal = Vec3::new(0.6, 0.0, 0.8);
+    assert_eq!(d.model.iter().next().unwrap().common.extrusion, normal);
+    let reopened = roundtrip(&d);
+    assert!((reopened.model.iter().next().unwrap().common.extrusion - normal).len() < 1e-12);
     // The text takes up its place in the drawing instead of an area millions of units across.
     let b = d.extents(&Space::Model);
     for (got, want) in [(b.min.x, 1000.0), (b.min.y, 2000.0)] {
         assert!((got - want).abs() < 10.0, "extents {b:?}");
     }
-    // Saved flat in the WCS (no extrusion), it reads back in the same place.
-    let b2 = roundtrip(&d).extents(&Space::Model);
+    // Restoring its OCS must not move the text in plan.
+    let b2 = reopened.extents(&Space::Model);
     assert!((b2.min - b.min).len() < 1e-6 && (b2.max - b.max).len() < 1e-6, "{b2:?} vs {b:?}");
 
     // A plain text and one whose extrusion only carries noise are untouched.
@@ -4745,6 +4758,17 @@ fn attributes_of_a_tilted_reference_stay_with_its_block() {
     assert_eq!(reference.matches(flat_plane).count(), 2);
     let text = format!("{blocks}0\nINSERT\n{plane}{}", reference.replace(flat_plane, plane));
     let d = read(text.as_bytes(), "r.dxf").unwrap();
+    let check = |drawing: &Drawing| {
+        let e = drawing.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap();
+        let expected = Vec3::new(0.3, -0.2, 0.93).normalized();
+        assert!((e.common.extrusion - expected).len() < 1e-10);
+    };
+    check(&roundtrip(&d));
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    {
+        crate::dwg_worker::allow_in_process();
+        check(&read(&write(&d, "tilted.dwg").unwrap(), "tilted.dwg").unwrap());
+    }
     let (defs, refs) = attributes(&d);
     assert_eq!(refs.len(), 2);
     for a in &refs {

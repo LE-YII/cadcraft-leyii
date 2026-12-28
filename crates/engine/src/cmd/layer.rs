@@ -408,7 +408,8 @@ fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
 /// Put `hs` on `layer` (LAYMCH, LAYCUR), leaving the ones that can't be edited as they are and
 /// saying how many those were.
 fn move_to_layer(s: &mut Session, hs: Vec<cadcraft_doc::Handle>, layer: &str) -> Result<Value> {
-    let (hs, left_out) = super::props::LeftOut::split(s, hs)?;
+    let (mut hs, left_out) = super::props::LeftOut::split(s, hs)?;
+    super::proxy::filter(s, &mut hs, super::proxy::LAYER)?;
     // Nothing to move adds no layer and no undo step.
     if !hs.is_empty() {
         let d = s.doc_mut()?;

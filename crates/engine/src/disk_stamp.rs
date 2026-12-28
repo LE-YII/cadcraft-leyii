@@ -17,6 +17,8 @@ pub struct DiskStamp {
     // The exact DWG signature belongs to the last successful read/write, not
     // the undoable drawing header or the provenance of its foreign records.
     pub(crate) dwg_version: Option<craft_dxf::Version>,
+    /// A readable DWG signature older than our oldest writer, not a DXF or a new file.
+    pub(crate) pre_2000_dwg: bool,
 }
 
 impl DiskStamp {
@@ -24,7 +26,8 @@ impl DiskStamp {
         let mut h = DefaultHasher::new();
         h.write(bytes);
         let dwg_version = craft_dxf::Version::ALL.iter().copied().find(|v| bytes.starts_with(v.code().as_bytes()));
-        DiskStamp { len: bytes.len() as u64, hash: h.finish(), dwg_version }
+        let pre_2000_dwg = matches!(bytes.get(..6), Some(b"AC1009" | b"AC1012" | b"AC1014"));
+        DiskStamp { len: bytes.len() as u64, hash: h.finish(), dwg_version, pre_2000_dwg }
     }
 }
 

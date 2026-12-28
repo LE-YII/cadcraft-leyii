@@ -247,6 +247,21 @@ fn create_exclusive(path: &Path, permissions: Option<&Permissions>) -> io::Resul
     options.open(path)
 }
 
+/// Publish a completed copy only if its name is still unused.
+pub fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A normal rename could replace a file created during verification. Link the
+    // flushed temporary file under a new name only, or fail without overwriting.
+    write_making_folders_with(path, bytes, |tmp, dest| {
+        if dest != path {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "choose a new DWG file, not a link"));
+        }
+        std::fs::hard_link(tmp, dest)?;
+        // The copy has been delivered even if cleanup of the staging name fails.
+        let _ = std::fs::remove_file(tmp);
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

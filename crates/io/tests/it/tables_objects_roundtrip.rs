@@ -398,3 +398,12 @@ fn soft_insulation_dxf_roundtrip_keeps_shape_reference_and_rendering() {
 fn soft_insulation_dwg_roundtrip_keeps_shape_reference_and_rendering() {
     soft_insulation_roundtrip(true);
 }
+
+#[test]
+fn unreferenced_shape_files_survive_without_becoming_text_styles() {
+    let input = b"0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nSTYLE\n0\nSTYLE\n5\nAF\n2\n\n70\n1\n3\nspare.shx\n0\nENDTAB\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(input).unwrap();
+    let back = round_trip(&d);
+    assert_eq!(back.foreign.shape_files, vec![("spare.shx".into(), 1)]);
+    assert!(back.text_style("spare.shx").is_none());
+}

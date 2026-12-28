@@ -511,7 +511,7 @@ fn desktop_linear_runs_skip_dxf_keep_order_and_survive_edit() {
     let Opened::Compatibility(view) = desktop::open(&bytes).unwrap() else { panic!("expected compatibility route") };
     let (tail, runs) = desktop::split_runs(&view.bytes).unwrap();
     let (dxf, _) = desktop::split(tail).unwrap();
-    let tags = craft_dxf::parse(&dxf).unwrap();
+    let tags = craft_dxf::parse(dxf).unwrap();
     let present =
         |id: u64| tags.iter().any(|t| t.code == 5 && t.str_ref().and_then(cadcraft_doc::Handle::parse_hex) == Some(cadcraft_doc::Handle(id)));
     assert!(present(kept.value()));

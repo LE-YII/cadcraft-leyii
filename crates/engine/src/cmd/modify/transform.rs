@@ -460,9 +460,10 @@ pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, picked: ReadRecor
     f.text_fit_tags.extend(picked.tags);
 }
 
-pub(super) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {
+pub(crate) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let d = s.doc()?;
-    let free: Vec<Handle> = hs.iter().copied().filter(|h| !d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked)).collect();
+    let mut free: Vec<_> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| !d.layer(&e.common.layer).is_some_and(|l| l.locked))).collect();
+    crate::cmd::proxy::filter(s, &mut free, crate::cmd::proxy::ERASE)?;
     let n = erase_kept(s, &free)?;
     s.set_selection(Vec::new());
     Ok(n)

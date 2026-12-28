@@ -198,7 +198,15 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
-fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode) -> Result<(usize, Vec<String>)> {
+fn save_as(
+    s: &mut Session,
+    cmd: &str,
+    path: &str,
+    opts: &SaveAs,
+    mode: SaveMode,
+    lost: &mut std::collections::BTreeMap<String, usize>,
+    converted: bool,
+) -> Result<(usize, Vec<String>)> {
     let checked = mode == SaveMode::CheckedDwgCopy;
     if s.doc()?.refedit.is_some() {
         return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
@@ -220,12 +228,35 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, mode: SaveMode
     refresh_output(s, path)?;
     // Save the host drawing even in the Block Editor. Images show the active view.
     let snapshot = output_snapshot(s, path)?;
-    if cmd == "save" && opts.version == Some(Version::R2000) && super::dwg2000::requires_newer_version(&snapshot) {
+    // Ctrl+S with a version preference is a SAVEAS to the current path. An
+    // overwrite override only acknowledges an external edit, not data loss.
+    let dwg = cadcraft_doc::Format::from_path(path) == Some(cadcraft_doc::Format::Dwg);
+    if dwg
+        && opts.version.unwrap_or_else(|| own_version(&snapshot, path)) == Version::R2000
+        && (cmd == "save" || s.state()?.path.as_deref().is_some_and(|own| same_drawing_path(own, path)))
+        && super::dwg2000::requires_newer_version(&snapshot)
+    {
         return Err(bad(cmd, super::dwg2000::UNSUPPORTED));
     }
-    let (bytes, notes) = write_bytes(&snapshot, cmd, path, opts)?;
-    if cmd == "save"
-        && let Some(version) = opts.version
+    let (bytes, notes) = if converted {
+        let encode = super::services::dwg_copy().ok_or_else(|| bad(cmd, "DWG conversion is not available"))?;
+        let portable = opts.portable_fonts.then(|| Drawing { portable_fonts: true, ..(*snapshot).clone() });
+        let (bytes, omitted, notes, links_changed) = encode(portable.as_ref().unwrap_or(&snapshot), Version::R2007).map_err(|e| bad(cmd, e))?;
+        for kind in ["ACAD_PROXY_ENTITY", "ACAD_PROXY_OBJECT"] {
+            lost.remove(kind);
+        }
+        lost.extend(omitted);
+        if (links_changed || lost.keys().any(|k| cadcraft_doc::foreign::protected_dwg_loss(k)))
+            && s.state()?.path.as_deref().is_some_and(|p| same_drawing_path(p, path))
+        {
+            return Err(bad(cmd, "DWG: conversion would discard protected data; use SAVEAS with a different file name"));
+        }
+        (bytes, notes)
+    } else {
+        write_bytes(&snapshot, cmd, path, opts)?
+    };
+    if dwg
+        && let Some(version) = opts.version.or(converted.then_some(Version::R2007))
         && !bytes.starts_with(version.code().as_bytes())
     {
         return Err(bad(cmd, "the DWG writer did not return the requested version"));
@@ -429,6 +460,12 @@ pub(in crate::cmd) fn report_new_folder(s: &mut Session, r: &mut Value, folder: 
 fn save_reporting(s: &mut Session, path: &str, requested: Option<SaveAs>, mode: SaveMode) -> Result<Value> {
     let checked = mode == SaveMode::CheckedDwgCopy;
     let st = s.state()?;
+    // A pre-2000 DWG has no matching writer. An automatic conversion must never
+    // replace its source, even if the user accepted an unrelated loss warning.
+    if st.disk.is_some_and(|stamp| stamp.pre_2000_dwg) && st.path.as_deref().is_some_and(|own| same_drawing_path(own, path)) {
+        let cmd = if requested.is_some() { "saveas" } else { "save" };
+        return Err(bad(cmd, "DWG: the original version predates DWG 2000; use SAVEAS with a different file name"));
+    }
     let default = own_version(st.drawing(), path);
     let (cmd, opts) = match requested {
         Some(opts) => ("saveas", opts),
@@ -441,12 +478,24 @@ fn save_reporting(s: &mut Session, path: &str, requested: Option<SaveAs>, mode: 
         }
     };
     let version = opts.version.unwrap_or(default);
-    let lost = lost_writing(st.drawing(), path, version);
+    let (mut lost, converted) = super::loss::save_plan(st, path, version, !checked && !opts.binary);
+    // A preference change or an external-change override is not permission to
+    // discard a plug-in record. A separate conversion must leave the source intact.
+    if cadcraft_doc::Format::from_path(path) == Some(cadcraft_doc::Format::Dwg)
+        && !converted
+        && lost.keys().any(|k| cadcraft_doc::foreign::protected_dwg_loss(k))
+        && st.path.as_deref().is_some_and(|own| same_drawing_path(own, path))
+    {
+        return Err(bad(
+            cmd,
+            "DWG: the selected version would discard proxy objects, visual styles or table style dependencies; use SAVEAS with a different file name",
+        ));
+    }
     if checked && (!lost.is_empty() || !super::dwg_notes(st.drawing()).is_empty()) {
         return Err(bad(cmd, "the requested DWG version would still omit or truncate data; no copy was saved"));
     }
     let folder = new_folder(path);
-    let (n, notes) = save_as(s, cmd, path, &opts, mode)?;
+    let (n, notes) = save_as(s, cmd, path, &opts, mode, &mut lost, converted)?;
     let mut r = saved(path, n);
     if checked {
         r["checkedDwgCopy"] = json!(true);

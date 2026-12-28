@@ -565,6 +565,89 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     same.then_some(original.height * scale)
 }
 
+/// Convert resolved plan anchors back to the source text plane before writing.
+fn text_plane(d: &Drawing, t: &Text, insert: Vec3, standalone: Option<&Entity>) -> (Vec3, Option<Vec3>, f64, HAlign) {
+    // Resolve fonts and alignment in plan first. Attributes have a separate OCS convention.
+    let (mut insert, mut align, mut turn, mut horizontal) = (insert, t.align_pt, t.rotation, t.halign);
+    if let Some(e) = standalone {
+        let n = e.common.extrusion;
+        let ocs = |p| super::entity::to_ocs(e, p);
+        if n.z < 0.0 {
+            // Invert mirror_text: left and right exchange anchors, fitted text exchanges endpoints.
+            turn = -turn;
+            match horizontal {
+                HAlign::Left => {
+                    horizontal = HAlign::Right;
+                    align = Some(t.insert);
+                }
+                HAlign::Right => {
+                    horizontal = HAlign::Left;
+                    insert = align.unwrap_or(t.insert);
+                    if t.valign == VAlign::Baseline {
+                        align = None;
+                    }
+                }
+                HAlign::Aligned | HAlign::Fit => {
+                    insert = align.unwrap_or(t.insert);
+                    align = Some(t.insert);
+                }
+                _ => {}
+            }
+            insert = ocs(insert);
+            align = align.map(ocs);
+        } else if crate::dxf_read::common::off_axis(n) {
+            insert = ocs(insert);
+            align = align.map(ocs);
+            // A vertical plane has no unique inverse in plan. Prefer the imported angle
+            // only while its projection still matches; otherwise solve for the new direction.
+            let original = d.foreign.entities.get(&e.handle).and_then(|x| x.text_plane_angle);
+            turn = original.filter(|a| (crate::dxf_read::common::plan_frame(n, *a).1 - turn).abs() < 1e-12).unwrap_or_else(|| {
+                let m = cadcraft_geom::Mat4::ocs(n).m;
+                let (s, c) = turn.sin_cos();
+                if n.z.abs() < 1e-12 {
+                    if m[0][0] * c + m[1][0] * s < 0.0 { std::f64::consts::PI } else { 0.0 }
+                } else {
+                    (m[0][0] * s - m[1][0] * c).atan2(m[1][1] * c - m[0][1] * s)
+                }
+            });
+        }
+    }
+    (insert, align, turn, horizontal)
+}
+
+fn fitted_text_for_write(d: &Drawing, t: &Text, source: (Handle, usize)) -> Text {
+    let mut resolved = t.clone();
+    // Imported dimensions use the originating font's measurements. A substituted font
+    // must not replace them while the fitting inputs still match the read-time snapshot.
+    // The record at the text's own position is its own while no attribute before it was
+    // removed or added, so one that fits it gives the height, scaled where the two points
+    // were moved. Only when that record is another text's are those around it looked at
+    // ([`records_near`]): first for one this text is exactly as, with its two points as far
+    // apart and at the same height, then for one that fits it at another distance.
+    type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
+    let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
+    let as_now = |(original, _): &&Record| {
+        relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
+    };
+    let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
+    let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
+    let read_height = own.or_else(|| around(true)).or_else(|| around(false));
+    if let Some(height) = read_height {
+        if t.halign == HAlign::Aligned && !t.value.is_empty() {
+            resolved.height = height;
+        }
+        if let Some(second) = t.align_pt {
+            let distance = t.insert.xy().dist(second.xy());
+            if distance.is_finite() && distance > 1e-12 {
+                resolved.rotation = t.insert.xy().angle_to(second.xy());
+            }
+        }
+    } else {
+        resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
+    }
+    resolved
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -573,8 +656,10 @@ pub(super) fn text_tags(
     attrib: Option<(&Attrib, Version)>,
     attdef_prompt: Option<&str>,
     source: (cadcraft_doc::Handle, usize),
-    layout_orientation: bool,
+    entity_and_bridge: (Option<&Entity>, bool),
 ) {
+    let (standalone, bridge) = entity_and_bridge;
+    let layout_orientation = standalone.is_some_and(|e| e.common.matches_layout_orientation());
     // Standalone TEXT the layout orientation turns is drawn unrotated, so its
     // computed baseline follows that rotation; attributes and definitions keep
     // their stored rotation, as the renderer draws them. Group 50 below still
@@ -582,36 +667,7 @@ pub(super) fn text_tags(
     let rotation = if attrib.is_none() && attdef_prompt.is_none() && layout_orientation { 0.0 } else { t.rotation };
     let fitted;
     let t = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
-        let mut resolved = t.clone();
-        // Imported dimensions use the originating font's measurements. A substituted font
-        // must not replace them while the fitting inputs still match the read-time snapshot.
-        // The record at the text's own position is its own while no attribute before it was
-        // removed or added, so one that fits it gives the height, scaled where the two points
-        // were moved. Only when that record is another text's are those around it looked at
-        // ([`records_near`]): first for one this text is exactly as, with its two points as far
-        // apart and at the same height, then for one that fits it at another distance.
-        type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
-        let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
-        let as_now = |(original, _): &&Record| {
-            relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
-        };
-        let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
-        let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
-        let read_height = own.or_else(|| around(true)).or_else(|| around(false));
-        if let Some(height) = read_height {
-            if t.halign == HAlign::Aligned && !t.value.is_empty() {
-                resolved.height = height;
-            }
-            if let Some(second) = t.align_pt {
-                let distance = t.insert.xy().dist(second.xy());
-                if distance.is_finite() && distance > 1e-12 {
-                    resolved.rotation = t.insert.xy().angle_to(second.xy());
-                }
-            }
-        } else {
-            resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
-        }
-        fitted = resolved;
+        fitted = fitted_text_for_write(d, t, source);
         &fitted
     } else {
         t
@@ -638,7 +694,13 @@ pub(super) fn text_tags(
     // An attribute or text with no string draws nothing, so nothing of it is drawn from the wrong
     // end: untouched, it keeps its stored point even where that is its alignment point.
     let draws_nothing = t.value.is_empty() && !attdef;
-    let own = if draws_nothing && since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+    // A substitute font must not shift a stored anchor of an unchanged
+    // attribute or bottom-left TEXT. Edited records still need a new baseline.
+    let keep_anchor = bridge
+        && (attrib.is_some() || (t.halign == HAlign::Left && t.valign == VAlign::Bottom))
+        && t.align_pt == Some(t.insert)
+        && d.foreign.text_fits.get(&source.0).and_then(|v| v.get(source.1)).is_some_and(|(original, _)| original == t);
+    let own = if (draws_nothing || keep_anchor) && since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
         t.insert
     } else {
         text_insert(d, t, since_read, rotation)
@@ -661,11 +723,12 @@ pub(super) fn text_tags(
         }
         _ => own,
     };
+    let (insert, align, turn, horizontal) = text_plane(d, t, insert, standalone);
     w.p(10, insert);
     w.f(40, t.height);
     w.s(1, crate::dxf_read::mtext_dxf::encode_line(&t.value));
-    if t.rotation != 0.0 {
-        w.f(50, t.rotation.to_degrees());
+    if turn != 0.0 {
+        w.f(50, turn.to_degrees());
     }
     if (t.width_factor - 1.0).abs() > 1e-12 {
         w.f(41, t.width_factor);
@@ -679,7 +742,7 @@ pub(super) fn text_tags(
     if generation != 0 {
         w.i(71, generation);
     }
-    let h = match t.halign {
+    let h = match horizontal {
         HAlign::Left => 0,
         HAlign::Center => 1,
         HAlign::Right => 2,
@@ -696,8 +759,11 @@ pub(super) fn text_tags(
     if h != 0 {
         w.i(72, h);
     }
-    if let Some(a) = t.align_pt {
+    if let Some(a) = align {
         w.p(11, a);
+    }
+    if let Some(e) = standalone {
+        super::entity::extrusion(w, e);
     }
     match attrib {
         Some((a, target)) => {

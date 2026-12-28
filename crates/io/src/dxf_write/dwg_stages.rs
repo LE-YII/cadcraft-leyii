@@ -242,7 +242,7 @@ fn native_control(bytes: &[u8], v: Version) -> BTreeMap<String, VisualStyle> {
 // B: use the same outbound R2000 tags before dwg_bridge's 2007 filter, but feed
 // them to the raw codec instead of the shared writer and its other fixups.
 fn unfiltered_control(drawing: &crate::Drawing, v: Version, baseline: &BTreeMap<String, VisualStyle>) {
-    let mut tags = super::sections::tags_kept_for(drawing, Version::R2000, v, false, true, true).0;
+    let mut tags = super::sections::tags_kept_for(drawing, Version::R2000, v, false, true, true, false).0;
     super::bridge_markers(&mut tags);
     let raw = craft_dxf::write_ascii(&tags).into_bytes();
     if v == Version::R2007 {

@@ -80,6 +80,19 @@ fn identical_drawings_have_no_differences() {
 }
 
 #[test]
+fn duplicate_class_names_match_once_per_occurrence() {
+    let mut a = drawing();
+    let mut b = a.clone();
+    Arc::make_mut(&mut b.foreign).classes.push(vec![tag(1, "ACME_WIDGET"), tag(2, "AnotherWidget"), tag(3, "Acme")]);
+    assert!(cmp(&b, &b).is_empty());
+    assert_eq!(cmp(&a, &b).tally(Category::Class), Tally { added: 1, ..Tally::default() });
+    assert_eq!(cmp(&b, &a).tally(Category::Class), Tally { lost: 1, ..Tally::default() });
+    a = b.clone();
+    Arc::make_mut(&mut a.foreign).classes[0][1].value = "ChangedWidget".into();
+    assert_eq!(cmp(&a, &b).tally(Category::Class), Tally { changed: 1, ..Tally::default() });
+}
+
+#[test]
 fn geometry_is_compared_by_handle_within_the_tolerance() {
     let a = drawing();
     let h = first_handle(&a, "LINE");
@@ -182,7 +195,7 @@ fn hatch_boundary_representation_does_not_hide_other_flags() {
 }
 
 /// A D-shaped SOLID hatch whose curved side is one elliptic edge (group 92 = 1). Reading samples
-/// that edge into straight segments, and the writer saves the sampled loop as a polyline.
+/// that edge into straight segments for editing, while retaining the original edge for saving.
 fn elliptic_edge_hatch_round_trip() -> (Drawing, Drawing) {
     let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
                0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
@@ -197,7 +210,7 @@ fn elliptic_edge_hatch_round_trip() -> (Drawing, Drawing) {
 }
 
 #[test]
-fn hatch_boundary_sampled_from_an_elliptic_edge_is_a_geometry_change() {
+fn an_elliptic_edge_round_trips_but_flattening_it_is_a_geometry_change() {
     let (before, after) = elliptic_edge_hatch_round_trip();
     let get_loop = |d: &Drawing| {
         let e = d.model.iter().next().unwrap();
@@ -209,6 +222,13 @@ fn hatch_boundary_sampled_from_an_elliptic_edge_is_a_geometry_change() {
     let b = get_loop(&after);
     assert_eq!(a.boundary_flags.map(|f| f & !HatchLoop::SAMPLED_CURVE), Some(1));
     assert!(a.boundary_flags.is_some_and(|f| f & HatchLoop::SAMPLED_CURVE != 0), "the read side is marked sampled");
+    assert_eq!(a, b);
+    assert_eq!(cmp(&before, &after).tally(Category::Geometry).changed, 0);
+    // Simulate losing the original edge, for example after exhausting the retention budget.
+    let mut flattened = before.clone();
+    Arc::make_mut(&mut flattened.foreign).entities.get_mut(&Handle(0x100)).unwrap().hatch_paths = None;
+    let after = crate::read_dxf(crate::write_dxf(&flattened).as_bytes()).unwrap();
+    let b = get_loop(&after);
     assert_eq!(b.boundary_flags, Some(3));
     assert!(a.vertices.len() > 4, "the elliptic edge is sampled: {:?}", a.vertices);
     assert_eq!(a.vertices, b.vertices);
@@ -355,6 +375,35 @@ fn renamed_anonymous_blocks_are_matched_by_their_entities() {
     assert_eq!(c.tally(Category::Xdata), Tally::default(), "{:#?}", c.differences);
     assert_eq!(c.tally(Category::Block), Tally { lost: 0, added: 0, changed: 1 }, "{:#?}", c.differences);
     assert!(c.differences.iter().any(|d| d.detail == "1 anonymous blocks saved under new names (e.g. *D1 → *D7)"), "{:#?}", c.differences);
+}
+
+#[test]
+fn empty_dynamic_blocks_require_both_identities_and_still_compare_contents() {
+    let make = |name: &str, parent: u64, value: &str| {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+        let f = Arc::make_mut(&mut d.foreign);
+        let key = ("BLOCK_RECORD".to_string(), name.to_string());
+        f.handles.insert(Handle(0x230), key.clone());
+        f.handles.insert(Handle(parent), ("BLOCK_RECORD".into(), "ORIGINAL".into()));
+        f.records.insert(
+            key,
+            ForeignExtra {
+                xdata: vec![tag(1001, "AcDbBlockRepBTag"), tag(1070, "1"), tag(1005, &Handle(parent).hex()), tag(1001, "ACME"), tag(1070, value)],
+                ..Default::default()
+            },
+        );
+        d
+    };
+    let a = make("*U91", 0x231, "1");
+    let b = make("*U5", 0x231, "1");
+    let c = cmp(&a, &b);
+    assert_eq!(c.tally(Category::Geometry).total(), 0);
+    assert_eq!(c.tally(Category::Xdata).total(), 0);
+    assert_eq!(c.tally(Category::Block), Tally { changed: 1, ..Default::default() });
+    assert_eq!(cmp(&a, &make("*U5", 0x231, "2")).tally(Category::Xdata).changed, 1);
+    assert_eq!(cmp(&a, &make("*U5", 0x240, "1")).tally(Category::Geometry).changed, 1);
 }
 
 #[test]
@@ -1243,4 +1292,106 @@ fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
     report.files[0].routes[0] = r;
     let (reg, _) = verdict(&Baseline::from_report(&report), &report);
     assert!(reg.is_empty(), "{reg:?}");
+}
+
+#[test]
+fn a_viewport_style_renumbering_requires_the_same_resolved_style_and_view() {
+    let viewport = |id: u64, style: Option<&str>, width: f64| {
+        let mut d = Drawing::new_metric();
+        let v = Viewport { width, extra: vec![tag(348, &Handle(id).hex())], ..Viewport::default() };
+        d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(v)).unwrap();
+        if let Some(name) = style {
+            Arc::make_mut(&mut d.foreign).handles.insert(Handle(id), ("NOD/ACAD_VISUALSTYLE".into(), name.into()));
+        }
+        d
+    };
+    let a = viewport(0xF5, Some("2DWIREFRAME"), 20.);
+    let renumbered = cmp(&a, &viewport(0xF992, Some("2DWIREFRAME"), 20.));
+    assert_eq!(renumbered.tally(Category::Handle).changed, 1);
+    assert_eq!(renumbered.tally(Category::Geometry).changed, 0);
+    for (name, width) in [(None, 20.), (Some("REALISTIC"), 20.), (Some("2DWIREFRAME"), 21.)] {
+        assert_eq!(cmp(&a, &viewport(0xF992, name, width)).tally(Category::Geometry).changed, 1);
+    }
+}
+
+#[test]
+fn a_straight_loop_can_change_encoding_beside_an_unchanged_ellipse() {
+    let (mut a, mut b) = square_edge_hatch_round_trip();
+    let (curved, _) = elliptic_edge_hatch_round_trip();
+    let EntityKind::Hatch(ellipse) = &curved.model.iter().next().unwrap().kind else { panic!("expected HATCH") };
+    for d in [&mut a, &mut b] {
+        d.modify_entity(first_handle(d, "HATCH"), |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.loops.push(ellipse.loops[0].clone());
+            }
+        })
+        .unwrap();
+    }
+    assert_eq!(cmp(&a, &b).tally(Category::Representation).changed, 1);
+    b.modify_entity(first_handle(&b, "HATCH"), |e| {
+        if let EntityKind::Hatch(h) = &mut e.kind {
+            h.loops[1].boundary_flags = Some(3);
+        }
+    })
+    .unwrap();
+    assert_eq!(cmp(&a, &b).tally(Category::Geometry).changed, 1);
+}
+
+#[test]
+fn only_explicit_default_viewport_lighting_is_representation() {
+    let a = Viewport::default();
+    let mut b = Viewport { extra: vec![tag(292, "1"), tag(282, "1"), tag(141, "0.0"), tag(142, "0.0")], ..a.clone() };
+    let opts = Options::default();
+    let out = Out::new(&opts);
+    assert!(viewport_default_lighting(&a, &b, &out.norm()));
+    b.width += 1.;
+    assert!(!viewport_default_lighting(&a, &b, &out.norm()));
+    b.width = a.width;
+    b.extra[2].value = "0.5".into();
+    assert!(!viewport_default_lighting(&a, &b, &out.norm()));
+}
+
+#[test]
+fn empty_e_blocks_require_stable_record_handles() {
+    let make = |name: &str, id| {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: name.into(), ..Default::default() })).unwrap();
+        Arc::make_mut(&mut d.foreign).handles.insert(Handle(id), ("BLOCK_RECORD".into(), name.into()));
+        d
+    };
+    let array = make("*A25546", 0x1350);
+    assert_eq!(cmp(&array, &make("*A4", 0x1350)).tally(Category::Geometry).changed, 0);
+    assert_eq!(cmp(&array, &make("*E4", 0x1350)).tally(Category::Geometry).changed, 1);
+    let u = make("*U8", 0x1350);
+    assert_eq!(cmp(&u, &make("*U4", 0x1350)).tally(Category::Geometry).changed, 0);
+    assert_eq!(cmp(&u, &make("*U4", 0x1351)).tally(Category::Geometry).changed, 1);
+    let a = make("*E145", 0x2348);
+    assert_eq!(cmp(&a, &make("*E27", 0x2348)).tally(Category::Geometry).changed, 0);
+    assert_eq!(cmp(&a, &make("*E27", 0x2349)).tally(Category::Geometry).changed, 1);
+}
+
+#[test]
+fn binary_xdata_requires_exact_bytes_and_group_boundaries() {
+    let a = [tag(1004, "AABB"), tag(1004, ""), tag(1002, "}"), tag(1004, "CC")];
+    let mut b = [tag(1004, "aa"), tag(1004, "bb"), tag(1002, "}"), tag(1004, "cc")];
+    assert!(binary_rechunked(&a, &b));
+    b[1] = tag(1004, "BC");
+    assert!(!binary_rechunked(&a, &b));
+    b[1] = tag(1004, "BBCC");
+    b[3] = tag(1004, "");
+    assert!(!binary_rechunked(&a, &b));
+    assert!(!binary_rechunked(&[tag(1004, "")], &[]));
+    assert!(!binary_rechunked(&[tag(1004, "A"), tag(1004, "B")], &[tag(1004, "AB")]));
+}
+
+#[test]
+fn layer_case_does_not_mask_other_changes() {
+    let mut a = drawing();
+    a.layers[0].linetype = "CONTINUOUS".into();
+    let mut b = a.clone();
+    b.layers[0].linetype = "Continuous".into();
+    assert_eq!(only(&cmp(&a, &b), Category::Representation, Change::Changed).len(), 1);
+    b.layers[0].color = Color::Index(3);
+    assert_eq!(only(&cmp(&a, &b), Category::Table, Change::Changed).len(), 1);
 }

@@ -63,27 +63,38 @@ pub struct ForeignExtra {
     /// polyline's segments by them, so they are written back while the polyline's vertices are
     /// where they were read ([`vertex_ids_for`]).
     pub vertex_ids: Vec<VertexId>,
+    /// Original polygon grid flags, M and N. Only reusable with matching connectivity.
+    pub polygon_grid: Option<[i64; 3]>,
+    /// Original TEXT angle in its plane. Edge-on projection loses the inclination.
+    pub text_plane_angle: Option<f64>,
     /// Explicit zero in DIMENSION group 42, as distinct from no cached measurement.
     pub zero_dim_measurement: bool,
     /// Original curved boundaries by loop index. The editor works on sampled vertices;
     /// only an unchanged loop may use its source edges again.
     pub hatch_paths: Option<std::sync::Arc<BTreeMap<usize, HatchPath>>>,
-    /// A sole, explicitly open boundary has no drawable loop. Retain its geometry and
+    /// Explicitly open boundaries have no drawable loop. Retain their geometry and
     /// association separately, never as a closed polygon in the editor.
     pub open_hatch: Option<std::sync::Arc<OpenHatch>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenHatch {
-    pub flags: i64,
-    pub edges: Vec<HatchEdge>,
-    pub sources: Vec<Handle>,
+    pub paths: Vec<OpenHatchPath>,
+    pub closed: Vec<crate::HatchLoop>,
     pub elevation: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct OpenHatchPath {
+    pub flags: i64,
+    pub edges: Vec<HatchEdge>,
+    pub sources: Vec<Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct HatchPath {
-    pub vertices: Vec<cadcraft_geom::PolyVertex>,
+    /// None for a dense single spline: regenerate its sample for an exact edit check.
+    pub vertices: Option<Vec<cadcraft_geom::PolyVertex>>,
     pub edges: Vec<HatchEdge>,
 }
 
@@ -110,6 +121,7 @@ pub enum HatchEdge {
     Spline {
         degree: usize,
         knots: Vec<f64>,
+        weights: Vec<f64>,
         control: Vec<cadcraft_geom::Vec2>,
     },
 }
@@ -142,6 +154,8 @@ impl ForeignExtra {
             && self.color_book.is_none()
             && self.props.is_empty()
             && self.tail.is_empty()
+            && self.polygon_grid.is_none()
+            && self.text_plane_angle.is_none()
             && self.vertex_ids.is_empty()
             && !self.zero_dim_measurement
             && self.hatch_paths.is_none()
@@ -191,6 +205,10 @@ impl DwgXrefs {
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
+    /// Unnamed STYLE records for SHX shapes, not selectable text styles.
+    pub shape_files: Vec<(String, i64)>,
+    /// Original code page declaration, independent of opaque object versions.
+    pub source_code_page: Option<String>,
     /// Bounded, immutable native document records from the DWG worker. Never
     /// interpreted as DXF tags, paths to load, or editable header variables.
     pub dwg_records: std::sync::Arc<[u8]>,
@@ -216,6 +234,8 @@ pub struct Foreign {
     pub classes: Vec<Vec<RawTag>>,
     /// Classes retain every source position, including duplicate names.
     pub complete_class_table: bool,
+    /// The complete positional table came from the DWG decoder, not a user DXF.
+    pub dwg_class_table: bool,
     /// Kept objects, in file order.
     pub objects: Vec<ForeignObject>,
     /// Entries of the named object dictionary that CADCraft doesn't write itself: (key, object).
@@ -285,6 +305,31 @@ pub struct KeptAttrib {
 }
 
 impl Foreign {
+    /// None for ordinary entities. An unresolved proxy has no editing rights.
+    pub fn proxy_edit_flags(&self, e: &crate::Entity) -> Option<u16> {
+        let crate::EntityKind::Unknown(u) = &e.kind else { return None };
+        if !u.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY") {
+            return None;
+        }
+        let flags = || {
+            if !self.complete_class_table || self.classes.len() != self.class_order.len() {
+                return None;
+            }
+            let i = class_index(class_number(u.tags.iter().map(|r| (r.code, r.value.as_str()))))?;
+            let class = self.classes.get(i)?;
+            let field = |code| {
+                let mut values = class.iter().filter(|t| t.code == code);
+                let first = values.next()?.value.trim();
+                values.next().is_none().then_some(first)
+            };
+            if field(281)? != "1" || field(1)?.is_empty() || !field(1)?.eq_ignore_ascii_case(self.class_order.get(i)?) {
+                return None;
+            }
+            field(90)?.parse::<u16>().ok()
+        };
+        Some(flags().unwrap_or(0))
+    }
+
     /// The class of the file's CLASSES a proxy's group 91 names (see [`class_number`]), if any.
     /// Saving as DWG keeps a proxy with that class and leaves out one whose class it can't name.
     pub fn proxy_class(&self, tags: &[RawTag]) -> Option<&str> {
@@ -292,7 +337,8 @@ impl Foreign {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.dwg_records.is_empty()
+        self.shape_files.is_empty()
+            && self.dwg_records.is_empty()
             && self.dwg_source.is_empty()
             && self.objects.is_empty()
             && self.dictionary.is_empty()
@@ -410,6 +456,50 @@ impl Foreign {
         }
     }
 
+    /// Inline DWG modeler data must be complete and unambiguous. A record name
+    /// alone is not enough: never write an empty solid for a truncated data store.
+    pub fn inline_sab_entities(&self) -> std::collections::BTreeSet<Handle> {
+        let mut valid = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for rec in data_store_records(&self.data_store) {
+            if !rec.first().is_some_and(|t| t.value.trim().eq_ignore_ascii_case("ACDSRECORD")) {
+                continue;
+            }
+            let Some(h) = data_store_owner(rec).and_then(|t| Handle::parse_hex(t.value.trim())) else { continue };
+            let Some(start) = rec.iter().position(|t| t.code == 2 && t.value.trim().eq_ignore_ascii_case("ASM_Data")) else { continue };
+            if !seen.insert(h) {
+                valid.remove(&h);
+                continue;
+            }
+            let mut size = None;
+            let mut bytes = Some(0usize);
+            let mut magic = String::new();
+            for t in rec.iter().skip(start + 1).take_while(|t| t.code != 2) {
+                if t.code == 94 {
+                    size = t.value.trim().parse::<usize>().ok();
+                }
+                if t.code != 310 {
+                    continue;
+                }
+                let hex = t.value.trim();
+                if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    bytes = None;
+                    break;
+                }
+                bytes = bytes.and_then(|n| n.checked_add(hex.len() / 2));
+                magic.extend(hex.chars().take(30 - magic.len()));
+            }
+            magic.make_ascii_uppercase();
+            if bytes == size
+                && size.is_some_and(|n| n > 30)
+                && (magic == "414349532042696E61727946696C65" || magic.starts_with("41534D2042696E61727946696C65"))
+            {
+                valid.insert(h);
+            }
+        }
+        valid
+    }
+
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
     /// (320) that holds its `ASM_Data`. A 320 without one doesn't keep an entity's geometry.
     pub fn data_store_entities(&self) -> std::collections::BTreeSet<Handle> {
@@ -473,6 +563,11 @@ fn saved_entities(d: &crate::Drawing) -> impl Iterator<Item = &std::sync::Arc<cr
 fn count(out: &mut BTreeMap<String, usize>, kind: &str) {
     let n: &mut usize = out.entry(kind.to_ascii_uppercase()).or_default();
     *n = n.saturating_add(1);
+}
+
+/// Known omissions that must not be accepted for an in-place DWG save.
+pub fn protected_dwg_loss(kind: &str) -> bool {
+    is_proxy(kind) || ["VISUALSTYLE", "CELLSTYLEMAP", "ACDB_RECOMPOSE_DATA"].iter().any(|name| kind.eq_ignore_ascii_case(name))
 }
 
 /// Whether a DXF type is a proxy (ACAD_PROXY_OBJECT, ACAD_PROXY_ENTITY).
@@ -598,7 +693,13 @@ fn material_name_group(tags: &[RawTag]) -> Option<usize> {
 /// Whether a symbol name belongs to an attached xref (`xref|name`): the DXF writer leaves such
 /// symbols out, and the contents of xref blocks too ([`Block::xref_path`](crate::Block::xref_path)).
 pub fn xref_dependent(name: &str) -> bool {
-    name.contains('|')
+    // Local anonymous definitions from reference edits can be named
+    // *U|REF1632. The pipe here does not identify an external drawing.
+    let Some((owner, suffix)) = name.split_once('|') else { return false };
+    !(owner.eq_ignore_ascii_case("*U")
+        && suffix.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("REF"))
+        && suffix.len() > 3
+        && suffix.bytes().skip(3).all(|c| c.is_ascii_digit()))
 }
 
 /// The records of a data store section's groups: each starts at a `0` group and runs to the next
@@ -847,6 +948,17 @@ pub fn class_number<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)> + 
 /// The place in CLASSES a class number names (500 is the first class).
 pub fn class_index(number: Option<i64>) -> Option<usize> {
     usize::try_from(number?.checked_sub(500)?).ok()
+}
+
+/// Row-major DWG polygon grid as one-based polyface indices; never trust declared counts.
+pub fn grid_indices([flags, m, n]: [i64; 3], len: usize) -> Option<impl Iterator<Item = [i32; 4]>> {
+    if flags & !33 != 16 || !(2..=32767).contains(&m) || !(2..=32767).contains(&n) || usize::try_from(m * n).ok()? != len {
+        return None;
+    }
+    let rows = if flags & 1 != 0 { m } else { m - 1 };
+    let cols = if flags & 32 != 0 { n } else { n - 1 };
+    let at = move |i: i64, j: i64| ((i % m) * n + j % n + 1) as i32;
+    Some((0..rows).flat_map(move |i| (0..cols).map(move |j| [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)])))
 }
 
 #[cfg(test)]

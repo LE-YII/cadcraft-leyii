@@ -225,8 +225,13 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
             return Err(RoundtripError::BaselineInReport { baseline: b.clone(), out }.into());
         }
     }
-    let mut opts =
-        corpus::CorpusOptions { cross_format: !a.same_format, census: !a.no_census, probe_native_edit: a.require_native_dwg, ..Default::default() };
+    let mut opts = corpus::CorpusOptions {
+        target_dwg: a.target_dwg,
+        cross_format: !a.same_format,
+        census: !a.no_census,
+        probe_native_edit: a.require_native_dwg,
+        ..Default::default()
+    };
     opts.compare.abs_tol = a.tolerance;
     if a.keep_saved {
         opts.keep_saved = Some(out.join("saved"));

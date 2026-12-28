@@ -355,20 +355,25 @@ fn checked_dwg_copy_handles_an_entity_in_model_space() {
 
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-fn legacy_visualstyles_warn_only_when_downgrading_to_2007_dwg() {
+fn legacy_visualstyles_warn_only_when_the_target_writer_drops_them() {
     install();
     cadcraft_io::dwg_worker::allow_in_process();
     let mut drawing = legacy_drawing(0, 1);
     std::sync::Arc::make_mut(&mut drawing.foreign).version = Some("AC1024".into());
     let mut session = Session::empty();
     session.open_drawing(drawing, "styles.dxf", None);
-    // The drawing is read as R2007, so a DWG save of it counts the omitted style.
-    assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
+    // A known source layout can now be preserved even on a 2010 → 2007 downgrade.
+    assert!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").is_empty());
     assert!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dxf").is_empty());
-    let saves = [("dwg", 2007, true), ("dwg", 2013, false), ("dxf", 2007, false), ("dxf", 2010, false), ("dxf", 2013, true), ("dxf", 2018, true)];
+    let saves = [("dwg", 2007, false), ("dwg", 2013, false), ("dxf", 2007, false), ("dxf", 2010, false), ("dxf", 2013, true), ("dxf", 2018, true)];
     for (format, version, lost) in saves {
         let start = session.log.len();
         let result = session.execute("document.bytes", &json!({"format": format, "version": version})).unwrap();
+        if format == "dwg" {
+            let bytes = cadcraft_engine::cmd::file::base64_decode(result["data"].as_str().unwrap()).unwrap();
+            let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
+            assert!(back.foreign.objects.iter().any(|o| o.kind == "VISUALSTYLE" && o.tags.iter().any(|t| t.code == 2 && t.value == "Synthetic0")));
+        }
         if lost {
             assert_eq!(not_saved(&result), json!({ "VISUALSTYLE": 1 }), "{format} {version}");
             assert!(session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
@@ -377,6 +382,11 @@ fn legacy_visualstyles_warn_only_when_downgrading_to_2007_dwg() {
             assert!(!session.log[start..].iter().any(|message| message.contains("VISUALSTYLE")), "{format} {version}");
         }
     }
+    // Without a source layout the encoder still leaves the fixed-property style out.
+    std::sync::Arc::make_mut(&mut session.doc_mut().unwrap().foreign).version = None;
+    assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&session, "styles.dwg").get("VISUALSTYLE"), Some(&1));
+    let result = session.execute("document.bytes", &json!({"format":"dwg","version":2007})).unwrap();
+    assert_eq!(not_saved(&result), json!({"VISUALSTYLE":1}));
 }
 
 /// A linetype with more dash elements than a DWG counts is saved with its first 255, and each
@@ -494,4 +504,107 @@ fn dash_wblock_of_the_whole_drawing_reports_a_pre_2007_dxf() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert!(std::path::Path::new(&path).exists());
     assert!(s.log.iter().any(|l| l.contains("DXF before 2007") && l.ends_with("1 ACAD_PROXY_ENTITY")), "{:?}", s.log);
+}
+
+#[test]
+fn proxy_edits_require_class_permissions_and_keep_the_payload() {
+    install();
+    let mut d = drawing("AC1032", |owner| {
+        let mut proxies = three_proxies(owner);
+        proxies[0].splice(4..4, [("102".into(), "{PLUGIN".into()), ("62".into(), "3".into()), ("102".into(), "}".into())]);
+        proxies
+    });
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.classes[0].iter_mut().find(|t| t.code == 90).unwrap().value = "100".into(); // colour, scale, visibility
+    let mut s = Session::empty();
+    s.open_drawing(d, "edit.dxf", None);
+    assert!(s.execute("properties.set", &json!({"handle":"AAA1","layer":"Forbidden"})).is_err());
+    assert!(s.doc().unwrap().layer("Forbidden").is_none());
+    assert!(s.execute("properties.set", &json!({"handle":"AAA2","color":1})).is_err());
+    s.execute("properties.set", &json!({"handle":"AAA1","color":1,"ltscale":2.5,"visible":false})).unwrap();
+    assert_eq!(s.execute("erase", &json!({"handle":"AAA1"})).unwrap()["erased"], 0);
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "edit.dxf").unwrap();
+    let back = cadcraft_io::read(&bytes, "edit.dxf").unwrap();
+    let e = back.model.iter().find(|e| e.handle.hex() == "AAA1").unwrap();
+    assert_eq!(e.common.color.to_aci(), 1);
+    assert!(matches!(&e.kind, cadcraft_engine::doc::EntityKind::Unknown(u) if u.tags.iter().any(|t| t.code == 62 && t.value == "3")));
+    assert_eq!(e.common.ltscale, 2.5);
+    assert!(!e.common.visible);
+    assert!(matches!(&e.kind, cadcraft_engine::doc::EntityKind::Unknown(u) if u.tags.iter().any(|t| t.code == 310 && t.value == "AABB")));
+}
+
+#[test]
+fn proxy_erase_skips_unresolved_classes_and_can_be_undone() {
+    install();
+    let mut s = Session::empty();
+    s.open_drawing(drawing("AC1032", three_proxies), "erase.dxf", None);
+    assert_eq!(s.execute("erase", &json!({"handles":["AAA1","AAA2"]})).unwrap()["erased"], 1);
+    assert!(s.doc().unwrap().model.iter().any(|e| e.handle.hex() == "AAA2"));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().count(), 3);
+}
+
+fn restricted_proxy() -> (Session, cadcraft_engine::doc::Handle) {
+    install();
+    let mut d = drawing("AC1032", three_proxies);
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    f.classes[0].iter_mut().find(|t| t.code == 90).unwrap().value = "0".into();
+    let h = d.model.iter().find(|e| e.handle.hex() == "AAA1").unwrap().handle;
+    let mut s = Session::empty();
+    s.open_drawing(d, "edit.dxf", None);
+    (s, h)
+}
+
+#[test]
+fn proxy_delete_and_cut_keep_restricted_members_and_the_previous_clipboard() {
+    for cmd in ["erase.selection", "erase", "cutclip", "cutbase"] {
+        let (mut s, h) = restricted_proxy();
+        s.execute("line", &json!({"points":[[1,2],[3,4]]})).unwrap();
+        let line = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Line(_))).unwrap().handle;
+        s.execute("copyclip", &json!({"handle":line.hex()})).unwrap();
+        let key = if cmd.starts_with("cut") { "cut" } else { "erased" };
+        s.set_selection(vec![h]);
+        assert_eq!(s.execute(cmd, &json!({"base":[0,0]})).unwrap()[key], 0, "{cmd}");
+        assert!(s.doc().unwrap().entity(h).is_some());
+        assert_eq!(s.clipboard[0].handle, line);
+        assert!(s.log.iter().any(|m| m.contains("Skipped proxy")));
+        s.set_selection(vec![h, line]);
+        assert_eq!(s.execute(cmd, &json!({"base":[0,0]})).unwrap()[key], 1, "{cmd}");
+        assert!(s.doc().unwrap().entity(h).is_some() && s.doc().unwrap().entity(line).is_none());
+        assert_eq!(s.clipboard.len(), 1);
+        s.execute("undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().entity(line).is_some());
+        assert!(s.doc().unwrap().entity(h).is_some());
+    }
+}
+
+#[test]
+fn proxy_layer_commands_do_not_create_a_forbidden_layer_or_move_restricted_members() {
+    let (mut s, h) = restricted_proxy();
+    let r = s.execute("laymch", &json!({"handle":"AAA1","layer":"Forbidden"})).unwrap();
+    assert_eq!(r["changed"], 0);
+    assert!(s.doc().unwrap().layer("Forbidden").is_none());
+    s.doc_mut().unwrap().ensure_layer("Other");
+    s.doc_mut().unwrap().header.set_str("CLAYER", "Other");
+    assert_eq!(s.execute("laycur", &json!({"handle":"AAA1"})).unwrap()["changed"], 0);
+    assert_eq!(s.doc().unwrap().entity(h).unwrap().common.layer, "0");
+    let mut allowed = Session::empty();
+    allowed.open_drawing(drawing("AC1032", three_proxies), "allowed.dxf", None);
+    let r = allowed.execute("laymch", &json!({"handles":["AAA1","AAA2"],"layer":"Other"})).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert_eq!(allowed.doc().unwrap().entity(h).unwrap().common.layer, "Other");
+}
+
+#[test]
+fn proxy_block_operations_refuse_before_writing_or_removing_members() {
+    let (mut s, h) = restricted_proxy();
+    let dir = TempDir::new("restricted-wblock");
+    let path = dir.path_str("copy.dxf");
+    assert!(s.execute("-wblock", &json!({"handle":"AAA1","path":path})).is_err());
+    assert!(!std::path::Path::new(&path).exists());
+    for keep in ["convert", "delete"] {
+        assert!(s.execute("block", &json!({"handle":"AAA1","name":"Test","keep":keep})).is_err());
+        assert!(s.doc().unwrap().block("Test").is_none());
+        assert!(s.doc().unwrap().entity(h).is_some());
+    }
 }

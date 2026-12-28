@@ -94,12 +94,19 @@ fn entity_groups(tags: &[Tag]) -> Cow<'_, [Tag]> {
     Cow::Owned(groups.iter().chain(run).cloned().collect())
 }
 
-fn appearance(tags: &[Tag]) -> Common {
+pub(crate) fn appearance(tags: &[Tag]) -> Common {
     let groups = entity_groups(tags);
     let mut c = Common::default();
     let (mut layer, mut linetype, mut aci, mut rgb) = (None, None, None, None);
     // Reverse assignment keeps the first occurrence of each code. True colour
     // overrides indexed colour independently of their order in the record.
+    let filtered;
+    let groups = if groups.iter().any(|t| t.code == 102) {
+        filtered = outside_app(&groups).map(|(_, t)| t.clone()).collect::<Vec<_>>();
+        filtered.as_slice()
+    } else {
+        groups.as_ref()
+    };
     for tag in groups.iter().rev() {
         match tag.code {
             8 => layer = Some(tag),
@@ -177,7 +184,7 @@ pub(super) fn ocs_n(n: Vec3, p: Vec3) -> Vec3 {
 ///
 /// Unlike [`tilted`], this asks about the plane rather than about how far a point moves: a text at
 /// the origin barely moves under a tilt, but the direction it runs in plan does change.
-pub(super) fn off_axis(n: Vec3) -> bool {
+pub(crate) fn off_axis(n: Vec3) -> bool {
     n.is_finite() && n.len() > 1e-12 && n.x.hypot(n.y) > 1e-3 * n.len()
 }
 
@@ -185,7 +192,7 @@ pub(super) fn off_axis(n: Vec3) -> bool {
 /// drawn flat, as seen from above: the matrix that takes a point in that plane to the WCS, and the
 /// turn a direction at `turn` in the plane (group 50's angle) takes in plan. A direction seen
 /// edge-on has no plan direction, so the file's turn is kept for it.
-pub(super) fn plan_frame(n: Vec3, turn: f64) -> (cadcraft_geom::Mat4, f64) {
+pub(crate) fn plan_frame(n: Vec3, turn: f64) -> (cadcraft_geom::Mat4, f64) {
     let m = cadcraft_geom::Mat4::ocs(n);
     let ax = Vec3::new(m.m[0][0], m.m[1][0], m.m[2][0]);
     let ay = Vec3::new(m.m[0][1], m.m[1][1], m.m[2][1]);

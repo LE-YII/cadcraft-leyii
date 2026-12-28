@@ -12,6 +12,8 @@ pub struct FileServices {
     pub noted_io: NotedIo,
     pub image_decoder: ImageHook,
     pub write_as: WriteAsHook,
+    pub dwg_copy: DwgCopy,
+    pub dwg_copy_lost: DwgCompatLost,
     pub pdf_import: PdfImportHook,
     pub entity_codec: EntityCodec,
     pub entity_sub_record: EntitySubRecord,
@@ -21,6 +23,22 @@ pub struct FileServices {
     pub dxf_compat_lost: super::DxfCompatLost,
     pub recovery_write: super::RecoveryWrite,
     pub dwg_notes: DwgNotes,
+}
+
+type DwgCopy = fn(&cadcraft_doc::Drawing, super::Version) -> Result<(Vec<u8>, std::collections::BTreeMap<String, usize>, Vec<String>, bool), String>;
+
+pub(super) fn dwg_copy() -> Option<DwgCopy> {
+    match PROVIDER.get()? {
+        Provider::Shared(services) => Some(services.dwg_copy),
+        Provider::Individual => None,
+    }
+}
+
+pub(super) fn dwg_copy_lost() -> Option<DwgCompatLost> {
+    match PROVIDER.get()? {
+        Provider::Shared(services) => Some(services.dwg_copy_lost),
+        Provider::Individual => None,
+    }
 }
 
 enum Provider {

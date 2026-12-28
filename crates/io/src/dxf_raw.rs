@@ -390,7 +390,9 @@ fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &
     let one = |(kind, _, t): &&ReadRec<'_>| {
         // Ordinary geometry has no extension data. LWPOLYLINE and DIMENSION
         // also carry type-specific extras, so always inspect those in full.
-        if !matches!(*kind, "LWPOLYLINE" | "DIMENSION") && !t.iter().any(|tag| matches!(tag.code, 102 | 284 | 347 | 430 | 1001)) {
+        if !matches!(*kind, "LWPOLYLINE" | "POLYLINE" | "DIMENSION")
+            && !t.iter().any(|tag| matches!(tag.code, 102 | 284 | 347 | 430 | 1001) || (*kind == "TEXT" && tag.code == 210))
+        {
             return None;
         }
         let handle = record_handle(t)?;
@@ -447,6 +449,20 @@ fn extra(kind: &str, tags: &[Tag], entity: bool, unknown: bool, kept: &HashSet<S
             x.color_book = Some((rgb, book));
         }
         x.props = props.iter().filter(|t| matches!(t.code, 347 | 284)).map(raw).collect();
+    }
+    if entity && !unknown && kind == "TEXT" && tags.iter().any(|t| t.code == 210) {
+        let angle = tags.iter().find(|t| t.code == 50).map_or(0.0, Tag::f64).to_radians();
+        if angle.is_finite() {
+            x.text_plane_angle = Some(angle);
+        }
+    }
+    if entity && !unknown && kind == "POLYLINE" {
+        let field = |code| tags.iter().find(|t| t.code == code).and_then(|t| t.str().trim().parse::<i64>().ok());
+        if let (Some(flags), Some(m), Some(n)) = (field(70), field(71), field(72))
+            && flags & !33 == 16
+        {
+            x.polygon_grid = Some([flags, m, n]);
+        }
     }
     if entity && !unknown && kind == "LWPOLYLINE" {
         x.vertex_ids = vertex_ids(tags);
@@ -630,7 +646,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         })
         .collect();
     let memo = retained_objects((&objects, &links), &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &dictionaries, &inserts);
-    let mut f = Foreign::default();
+    let mut f = Foreign { source_code_page: d.header.get("DWGCODEPAGE").and_then(|v| v.as_str()).map(str::to_owned), ..Foreign::default() };
     let mut kept: HashSet<String> = HashSet::new();
     for (i, (kind, _, t)) in objects.iter().enumerate() {
         if memo.get(&i) != Some(&true) || f.objects.len() >= MAX_OBJECTS {
@@ -750,6 +766,19 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     // the DWG writer must read as the file's version, and nearly every file has some (ACAD).
     let appids = tables.iter().filter(|(k, _, _)| *k == "APPID").filter_map(|(_, _, t)| val(t, 2)).map(|n| n.trim().to_string());
     f.appids = appids.take(MAX_OBJECTS).collect();
+    f.shape_files = tables
+        .iter()
+        .filter(|(k, _, _)| *k == "STYLE")
+        .filter_map(|(_, _, t)| {
+            let flags = t.iter().find(|x| x.code == 70)?.i64();
+            if flags & 1 == 0 || val(t, 2).is_some_and(|s| !s.trim().is_empty()) {
+                return None;
+            }
+            let file = val(t, 3)?;
+            (!file.trim().is_empty()).then_some((file, flags & 49))
+        })
+        .take(MAX_OBJECTS)
+        .collect();
     // The file's handles of the objects CADCraft writes itself (AutoLISP's `handent`).
     f.handles = ids
         .iter()
@@ -758,7 +787,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if !f.is_empty() || !f.handles.is_empty() || f.source_code_page.is_some() {
         d.foreign = Arc::new(f);
     }
 }
@@ -1703,6 +1732,47 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
     }
     let mut out = vec![Tag::s(0, u.dxf_type.clone()), Tag::s(5, e.handle.hex()), Tag::s(330, owner)];
     let fixed = out.len();
+    // Compare only the common header. Never reinterpret the opaque subclass as properties.
+    let mut changes = Vec::new();
+    if kind == "ACAD_PROXY_ENTITY" {
+        let mut in_app = false;
+        let header: Vec<_> = u
+            .tags
+            .iter()
+            .filter(|r| {
+                if r.code == 102 {
+                    in_app = r.value.trim().starts_with('{');
+                }
+                !in_app && r.code != 102
+            })
+            .take_while(|r| r.code < 1000 && (r.code != 100 || r.value.trim() == "AcDbEntity"))
+            .map(tag)
+            .collect();
+        let old = crate::dxf_read::common::appearance(&header);
+        let c = &e.common;
+        if old.color != c.color {
+            if let cadcraft_color::Color::True(rgb) = c.color {
+                changes.push(Tag::i(62, i64::from(cadcraft_color::nearest_aci(rgb))));
+                changes.push(Tag::i(420, i64::from(rgb.to_u32())));
+            } else {
+                changes.push(Tag::i(62, i64::from(c.color.to_aci())));
+            }
+        }
+        if old.linetype != c.linetype {
+            changes.push(Tag::s(6, c.linetype.clone()));
+        }
+        if old.lineweight != c.lineweight {
+            changes.push(Tag::i(370, i64::from(c.lineweight.to_dxf())));
+        }
+        if old.ltscale != c.ltscale {
+            changes.push(Tag::f(48, c.ltscale));
+        }
+        if old.visible != c.visible {
+            changes.push(Tag::i(60, i64::from(!c.visible)));
+        }
+    }
+    let mut common_header = true;
+    let mut insert_at = fixed;
     // Inside a `102 {NAME` group: whether it is dropped (reactors and extension dictionary are
     // written by `finish`) or kept as it is (an application's own group).
     let mut in_group: Option<bool> = None;
@@ -1736,6 +1806,15 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
             }
             continue;
         }
+        if r.code == 100 {
+            common_header = r.value.trim() == "AcDbEntity";
+            if common_header {
+                insert_at = out.len() + 1;
+            }
+        }
+        if common_header && changes.iter().any(|t| t.code == r.code || (t.code == 62 && matches!(r.code, 420 | 430))) {
+            continue;
+        }
         match r.code {
             5 | 67 => continue,
             // After a subclass marker, 330 can be proxy data even without a source owner.
@@ -1744,7 +1823,7 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
                 owner_seen = true;
                 continue;
             }
-            8 => {
+            8 if common_header || kind != "ACAD_PROXY_ENTITY" => {
                 layer = true;
                 out.push(Tag::s(8, e.common.layer.clone()));
                 continue;
@@ -1756,6 +1835,9 @@ pub(crate) fn unknown_entity(u: &Unknown, e: &Entity, owner: &str, paper: bool) 
             out.push(Tag::i(67, 1));
             paper_done = true;
         }
+    }
+    if !changes.is_empty() {
+        out.splice(insert_at..insert_at, changes);
     }
     if in_group == Some(false) {
         out.push(Tag::s(102, "}"));
@@ -2367,6 +2449,7 @@ pub(crate) struct BlockRenames<'a> {
 
 /// `finish`'s switches and rename maps, bundled to keep its signature small.
 pub(crate) struct FinishOpts<'a> {
+    pub verified_proxies: bool,
     pub modern: bool,
     pub target: Version,
     /// Whether the text may hold visual styles in the older layout that came from a file before 2013
@@ -2513,7 +2596,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     }
     // Only the old DWG class-table rebuild merges by name. Reject ambiguous
     // identities *before* resolving owners so dictionary entries go with them.
-    let legacy = (bridge && !target_modern).then(|| legacy_classes(f, target));
+    let legacy = (bridge && !target_modern).then(|| legacy_classes(f, target, opts.verified_proxies));
     let renumber = |old, entity| {
         if let Some(classes) = &legacy
             && classes.get(&class_index(old)?) != Some(&entity)
@@ -2810,16 +2893,25 @@ fn kept_dictionaries(
 
 /// Unique legacy source CLASS positions, with the kind they declare (281).
 /// A partial source table, a version conversion or a missing declaration is not proof.
-fn legacy_classes(f: &Foreign, target: Version) -> HashMap<usize, bool> {
-    if target < Version::R2000 || f.version.as_deref() != Some(target.code()) || !f.complete_class_table || f.classes.len() != f.class_order.len() {
+fn legacy_classes(f: &Foreign, target: Version, verified: bool) -> HashMap<usize, bool> {
+    if target < Version::R2000
+        || (!(verified && target == Version::R2007) && f.version.as_deref() != Some(target.code()))
+        || !f.complete_class_table
+        || f.classes.len() != f.class_order.len()
+    {
         return HashMap::new();
     }
     let mut names = HashSet::new();
     let mut duplicates = HashSet::new();
-    for name in &f.class_order {
-        let key = name.trim().to_uppercase();
-        if !names.insert(key.clone()) {
-            duplicates.insert(key);
+    // Verified 2007 copies and reopened DWGs restore the table by position. Two source
+    // classes can share a DXF name but have different C++ classes. The worker
+    // checks the identity, payload and links of each proxy after encoding.
+    if !(target == Version::R2007 && (verified || f.dwg_class_table)) {
+        for name in &f.class_order {
+            let key = name.trim().to_uppercase();
+            if !names.insert(key.clone()) {
+                duplicates.insert(key);
+            }
         }
     }
     f.classes
@@ -2920,6 +3012,7 @@ fn plan_unknown(
     let target_modern = opts.target >= Version::R2013;
     let renames = &opts.renames;
     let stored = d.foreign.data_store_entities();
+    let inline = (opts.bridge && matches!(opts.target, Version::R2007 | Version::R2010)).then(|| d.foreign.inline_sab_entities());
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -2986,7 +3079,9 @@ fn plan_unknown(
             match &e.kind {
                 EntityKind::Unknown(u) => {
                     if (modern && cadcraft_doc::foreign::sat_text_acis(u, e.handle, &stored))
-                        || (!target_modern && cadcraft_doc::foreign::acis_left_out(u, e.handle, &stored, false))
+                        || (!target_modern
+                            && cadcraft_doc::foreign::acis_left_out(u, e.handle, &stored, false)
+                            && !inline.as_ref().is_some_and(|set| set.contains(&e.handle)))
                     {
                         continue;
                     }

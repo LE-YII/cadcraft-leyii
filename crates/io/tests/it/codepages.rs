@@ -255,3 +255,24 @@ fn pre_2007_dwg_text_decodes_through_the_bridge() {
     let d = cadcraft_io::read(&dwg, "x.dwg").unwrap();
     assert_eq!(names(&d), ("Слой".into(), "Блок".into(), "Привет".into()));
 }
+
+#[test]
+fn chinese_utf8_dxf_keeps_declared_page_and_user_header_values() {
+    use cadcraft_io::{SaveOptions, Version};
+    let input = ascii_dxf("AC1032", "ANSI_936", "风管".as_bytes(), "设备".as_bytes(), "排烟风机".as_bytes());
+    let mut d = cadcraft_io::read_dxf(&input).unwrap();
+    d.header.set_f64("USERR5", 2.5);
+    d.header.set_i64("USERI1", 37);
+    d.header.set_str("PROJECTNAME", "人民医院");
+    for version in Version::ALL {
+        for binary in [false, true] {
+            let out = cadcraft_io::write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary }).unwrap();
+            let back = cadcraft_io::read_dxf(&out).unwrap();
+            assert_eq!(names(&back), names(&d));
+            assert_eq!(back.header.str("DWGCODEPAGE", ""), "ANSI_936");
+            assert_eq!(back.header.f64("USERR5", 0.0), 2.5);
+            assert_eq!(back.header.i64("USERI1", 0), 37);
+            assert_eq!(back.header.str("PROJECTNAME", ""), "人民医院");
+        }
+    }
+}

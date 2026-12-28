@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use cadcraft_engine::autosave::isavebak;
 use cadcraft_engine::cmd::file::{
-    DWG_NATIVE_RECORDS, Version, backup_path, drawing_version, dwg_notes, dxf_lost, loss_on_save, not_saved_as, save_keeps_current,
+    DWG_NATIVE_RECORDS, Version, backup_path, drawing_version, dwg_notes, dxf_lost, loss_on_save_as, not_saved_as, save_keeps_current,
 };
 
 use crate::CadApp;
@@ -101,7 +101,7 @@ impl CadApp {
             && self.services.pick_save.is_some()
             && version < Version::R2013
             && std::path::Path::new(&loss.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dwg"))
-            && loss.lost.keys().all(|k| cadcraft_doc::foreign::is_proxy(k) || k.eq_ignore_ascii_case("VISUALSTYLE"))
+            && loss.lost.keys().all(|k| cadcraft_doc::foreign::protected_dwg_loss(k))
             && not_saved_as(st.drawing(), Version::R2018).is_empty()
             && dwg_notes(st.drawing()).is_empty();
         self.save_loss = Some(Pending { loss, version, checked_copy, save_as: None });
@@ -130,7 +130,29 @@ impl CadApp {
     fn qsave_loss(&self) -> Option<Accepted> {
         let st = self.session.state().ok()?;
         let path = st.path.clone()?;
-        Some(Accepted { uid: st.uid, version: drawing_version(&self.session, &path), lost: loss_on_save(&self.session, &path), path })
+        let version = self.dwg_save_target(&path).unwrap_or_else(|| drawing_version(&self.session, &path));
+        let lost = loss_on_save_as(&self.session, &path, version);
+        Some(Accepted { uid: st.uid, version, lost, path })
+    }
+
+    fn dwg_save_target(&self, path: &str) -> Option<Version> {
+        if cadcraft_doc::Format::from_path(path) != Some(cadcraft_doc::Format::Dwg) {
+            return None;
+        }
+        Version::parse(&self.ui.save_version)
+    }
+
+    pub(crate) fn changing_dwg_version(&self, path: &str) -> Option<Version> {
+        self.dwg_save_target(path).filter(|v| *v != drawing_version(&self.session, path))
+    }
+
+    /// Only interactive DWG saves inherit preferences. Preserve the normal same-version
+    /// writer and its diagnostics, including when resuming an overwrite prompt.
+    pub(crate) fn finish_user_save(&mut self, path: &str, overwrite: bool) -> Result<Value, String> {
+        if let Some(version) = self.changing_dwg_version(path) {
+            return self.run("saveas", json!({"path":path, "version":version.year(), "overwrite":overwrite}));
+        }
+        self.run("qsave", json!({"overwrite":overwrite}))
     }
 
     /// Whether the active drawing is still saved to `path`, the file a question named. A save under
@@ -204,7 +226,7 @@ impl CadApp {
                 }
                 // A file another program changed meanwhile is asked about next.
                 if !self.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
-                    let _ = self.run("qsave", json!({}));
+                    let _ = self.finish_user_save(&path, false);
                 }
             }
         }
@@ -283,7 +305,10 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
             }
         };
         ui.label(RichText::new(keeps).color(t.text_dim));
-        if pending.save_as.is_none() || path.exists() {
+        let protected = is_dwg && pending.loss.lost.keys().any(|k| cadcraft_doc::foreign::protected_dwg_loss(k));
+        if protected {
+            ui.label(crate::tl!("This DWG version would discard proxy objects, visual styles or table style dependencies. Keep the original and save a separate copy."));
+        } else if pending.save_as.is_none() || path.exists() {
             let on_disk = if save_keeps_current(path) {
                 crate::tf!("The current file is kept as {name} until the next save.", name = backup)
             } else if isavebak() {
@@ -312,7 +337,7 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
             if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
                 choice = Some(Choice::Cancel);
             }
-            if ui.add(egui::Button::new(crate::tl!("Save Anyway")).min_size(size)).clicked() {
+            if !protected && ui.add(egui::Button::new(crate::tl!("Save Anyway")).min_size(size)).clicked() {
                 choice = Some(Choice::SaveAnyway);
             }
         });

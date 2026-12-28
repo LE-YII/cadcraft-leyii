@@ -123,3 +123,19 @@ fn bridge_caret_space_is_escaped_once_in_each_direction() -> TestResult {
     assert!(returned.contains("  1\r\n^  C\r\n"), "the return bridge must encode the separator independently of authored whitespace");
     Ok(())
 }
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn unicode_font_switch_codes_survive_dwg_2007() -> TestResult {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut d, mut expected) = drawing()?;
+    let contents = "梁说明：{\\fFangSong|b0|i0|c134|p49;面筋}\u{84}{\\fSimSun|b0|i0|c134|p2;\u{85}8@100}";
+    expected[0].1 = contents.into();
+    d.modify_entity(expected[0].0, |e| {
+        if let EntityKind::MText(t) = &mut e.kind {
+            t.contents = contents.into();
+        }
+    })?;
+    let bytes = write_with(&d, "text.dwg", &SaveOptions { version: Some(Version::R2007), binary: false })?;
+    assert_contents(&read(&bytes, "text.dwg")?, &expected, "AC1021")
+}

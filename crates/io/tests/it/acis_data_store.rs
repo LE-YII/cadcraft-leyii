@@ -242,3 +242,36 @@ fn data_store_solids_are_left_out_of_dxf_2010_and_earlier() {
     }
     assert_eq!(solids(&text(cadcraft_io::Version::R2018)), 2, "2018 keeps them");
 }
+
+#[test]
+fn legacy_dwg_inlines_sab_by_handle_but_never_an_empty_body() {
+    use cadcraft_io::{SaveOptions, Version};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut body = acadrust::entities::acis::SatDocument::new_body();
+    body.add_point(3.0, 5.0, 7.0);
+    let sab = acadrust::entities::acis::SabWriter::write(&body);
+    let hex = sab.chunks(127).map(|part| part.iter().map(|b| format!("{b:02X}")).collect::<String>()).collect::<Vec<_>>().join("\n310\n");
+    let fixture = dxf().replace(&format!("94\n{}\n310\n{SAB_HEX}", SAB_HEX.len() / 2), &format!("94\n{}\n310\n{hex}", sab.len()));
+    let d = cadcraft_io::read_dxf(fixture.as_bytes()).unwrap();
+    assert_eq!(d.foreign.inline_sab_entities().len(), 2);
+    for version in [Version::R2007, Version::R2010] {
+        let bytes = cadcraft_io::write_with(&d, "copy.dwg", &SaveOptions { version: Some(version), ..Default::default() }).unwrap();
+        let reopened = cadcraft_io::read(&bytes, "copy.dwg").unwrap();
+        let second = cadcraft_io::write_with(&reopened, "second.dwg", &SaveOptions { version: Some(version), ..Default::default() }).unwrap();
+        for bytes in [bytes, second] {
+            let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(bytes)).read_with_stats().unwrap();
+            let mut ids = Vec::new();
+            for e in back.document.entities() {
+                if let acadrust::entities::EntityType::Solid3D(s) = e {
+                    ids.push(e.common().handle.value());
+                    assert_eq!(s.acis_data.sab_data, sab);
+                }
+            }
+            ids.sort();
+            assert_eq!(ids, [0x2a, 0x2b]);
+        }
+    }
+    let broken = dxf().replacen(SAB_HEX, "00", 1);
+    let d = cadcraft_io::read_dxf(broken.as_bytes()).unwrap();
+    assert_eq!(d.foreign.inline_sab_entities().len(), 1);
+}

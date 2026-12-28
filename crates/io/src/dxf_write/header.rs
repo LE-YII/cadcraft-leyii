@@ -36,6 +36,23 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("FILLETRAD", 40),
     ("CHAMFERA", 40),
     ("CHAMFERB", 40),
+    ("CHAMFERC", 40),
+    ("CHAMFERD", 40),
+    ("USERI1", 70),
+    ("USERI2", 70),
+    ("USERI3", 70),
+    ("USERI4", 70),
+    ("USERI5", 70),
+    ("USERR1", 40),
+    ("USERR2", 40),
+    ("USERR3", 40),
+    ("USERR4", 40),
+    ("USERR5", 40),
+    ("PROXYGRAPHICS", 70),
+    ("PROJECTNAME", 1),
+    ("HYPERLINKBASE", 1),
+    ("PLINEGEN", 70),
+    ("VISRETAIN", 70),
     ("ANGBASE", 50),
     ("ANGDIR", 70),
     // Model space's current UCS (each layout's is in its LAYOUT object).
@@ -60,6 +77,96 @@ const HEADER_VARS: &[(&str, i32)] = &[
     // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
     // DWG's summary info, which was left empty.
     ("LASTSAVEDBY", 1),
+];
+
+// Additional same-version DXF settings. Do not copy stale extents, handle references,
+// current UCS names/axes or maintenance versions from the source file.
+const DXF_SETTINGS: &[(&str, i32)] = &[
+    ("3DDWFPREC", 40),
+    ("CAMERAHEIGHT", 40),
+    ("LATITUDE", 40),
+    ("LENSLENGTH", 40),
+    ("LOFTANG1", 40),
+    ("LOFTANG2", 40),
+    ("LOFTMAG1", 40),
+    ("LOFTMAG2", 40),
+    ("LONGITUDE", 40),
+    ("NORTHDIRECTION", 40),
+    ("PELEVATION", 40),
+    ("PSOLHEIGHT", 40),
+    ("PSOLWIDTH", 40),
+    ("PSVPSCALE", 40),
+    ("SHADOWPLANELOCATION", 40),
+    ("SKETCHINC", 40),
+    ("STEPSIZE", 40),
+    ("STEPSPERSEC", 40),
+    ("DIMALTTD", 70),
+    ("DIMASO", 70),
+    ("DIMSAH", 70),
+    ("DIMSHO", 70),
+    ("DISPSILH", 70),
+    ("INTERSECTIONCOLOR", 70),
+    ("LIMCHECK", 70),
+    ("LOFTPARAM", 70),
+    ("MAXACTVP", 70),
+    ("OBSCOLOR", 70),
+    ("PLIMCHECK", 70),
+    ("QTEXTMODE", 70),
+    ("SHADEDGE", 70),
+    ("SHADEDIF", 70),
+    ("SKPOLY", 70),
+    ("SPLFRAME", 70),
+    ("SPLINESEGS", 70),
+    ("SPLINETYPE", 70),
+    ("SURFTAB1", 70),
+    ("SURFTAB2", 70),
+    ("SURFTYPE", 70),
+    ("SURFU", 70),
+    ("SURFV", 70),
+    ("TILEMODE", 70),
+    ("TIMEZONE", 70),
+    ("TREEDEPTH", 70),
+    ("UNITMODE", 70),
+    ("USRTIMER", 70),
+    ("WORLDVIEW", 70),
+    ("CSHADOW", 280),
+    ("DGNFRAME", 280),
+    ("DWFFRAME", 280),
+    ("ENDCAPS", 280),
+    ("HALOGAP", 280),
+    ("HIDETEXT", 280),
+    ("INDEXCTL", 280),
+    ("INTERSECTIONDISPLAY", 280),
+    ("JOINSTYLE", 280),
+    ("LIGHTGLYPHDISPLAY", 280),
+    ("LOFTNORMALS", 280),
+    ("OBSLTYPE", 280),
+    ("SHOWHIST", 280),
+    ("SOLIDHIST", 280),
+    ("SORTENTS", 280),
+    ("TILEMODELIGHTSYNCH", 280),
+    ("CAMERADISPLAY", 290),
+    ("EXTNAMES", 290),
+    ("OLESTARTUP", 290),
+    ("REALWORLDSCALE", 290),
+    ("XEDIT", 290),
+    ("INTERFERECOLOR", 62),
+    ("PLIMMIN", -2),
+    ("PLIMMAX", -2),
+    ("PINSBASE", -3),
+    ("PUCSORGBACK", -3),
+    ("PUCSORGBOTTOM", -3),
+    ("PUCSORGFRONT", -3),
+    ("PUCSORGLEFT", -3),
+    ("PUCSORGRIGHT", -3),
+    ("PUCSORGTOP", -3),
+    ("UCSORGBACK", -3),
+    ("UCSORGBOTTOM", -3),
+    ("UCSORGFRONT", -3),
+    ("UCSORGLEFT", -3),
+    ("UCSORGRIGHT", -3),
+    ("UCSORGTOP", -3),
+    ("STYLESHEET", 1),
 ];
 
 /// Model space's current UCS from the header (UCSORG, UCSXDIR, UCSYDIR, UCSNAME): unusable
@@ -152,7 +259,9 @@ fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
 /// `bridge`: the text is for the DWG bridge, not a DXF file.
 pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
-    for (name, code) in HEADER_VARS {
+    let same_dxf = !bridge && d.header.get("ACADVER").and_then(HVal::as_str) == Some(version.code());
+    let settings = if same_dxf { DXF_SETTINGS } else { &[] };
+    for (name, code) in HEADER_VARS.iter().chain(settings) {
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
             (-2 | -3, HVal::Point(p)) => {
@@ -205,9 +314,10 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
 
 /// `$DWGCODEPAGE`: before 2007 the code page read from the file when CADCraft knows it, in which
 /// a saved file's text is written (characters outside it as `\U+XXXX` escapes); otherwise, and
-/// from 2007 (UTF-8 text), `ANSI_1252`.
+/// from 2007 (UTF-8 text), retain a known source declaration as metadata on resave.
 pub(crate) fn code_page(d: &Drawing, version: Version) -> String {
     let read = d.header.get("DWGCODEPAGE").and_then(HVal::as_str).map(str::trim).unwrap_or_default();
     let known = read.is_ascii() && read.len() <= 32 && craft_dxf::decode_code_page(b"", read).is_some();
-    if version < Version::R2007 && known { read.to_string() } else { "ANSI_1252".into() }
+    let imported = d.foreign.source_code_page.as_deref().map(str::trim) == Some(read);
+    if known && (version < Version::R2007 || imported) { read.to_string() } else { "ANSI_1252".into() }
 }

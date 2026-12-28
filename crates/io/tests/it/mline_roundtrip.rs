@@ -314,3 +314,18 @@ fn mline_survives_dwg_save_and_reopen() {
     assert_eq!((b.style.as_str(), b.def.elements.len(), b.justification, b.points()), ("Wall", 3, MLineJust::Top, m.points()));
     assert_eq!(b.geometry().lines.len(), m.geometry().lines.len());
 }
+
+#[test]
+fn a_multiline_keeps_an_explicit_stop_at_the_segment_end_when_extended() {
+    for stop in [8.0, 8.0 - 1e-11, 8.0 + 1e-9] {
+        let mut d = Drawing::new_imperial();
+        let mut m = MLine::new(&MLineStyle::default(), &[Vec2::ZERO, Vec2::new(8., 0.)], false, MLineJust::Zero, 1.);
+        m.vertices[0].cuts.push(MLineCut { element: 0, start: stop, end: 1e12 });
+        d.add(&Space::Model, Common::default(), EntityKind::MLine(m.clone())).unwrap();
+        let mut back = mlines(&cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap()).remove(0);
+        assert_eq!(back.vertices[0].cuts, m.vertices[0].cuts);
+        back.vertices[1].p.x = 12.;
+        m.vertices[1].p.x = 12.;
+        assert_eq!(back.geometry().lines, m.geometry().lines);
+    }
+}

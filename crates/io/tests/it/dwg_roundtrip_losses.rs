@@ -314,3 +314,49 @@ fn named_cell_styles_retain_their_dictionary_and_recompose_targets() {
     assert_eq!(edited.table_styles[0].margin, back.table_styles[0].margin);
     assert!(edited.foreign.objects.iter().any(|o| o.kind == "CELLSTYLEMAP" && o.tags.iter().any(|t| t.value == "Highlight")));
 }
+
+#[test]
+#[cfg(not(all(target_os = "freebsd", target_arch = "aarch64")))]
+fn ac21_preserves_polygon_grid_connectivity_and_codepage() {
+    use acadrust::entities::{EntityType, PolygonMeshEntity, PolygonMeshFlags, PolygonMeshVertex};
+    use cadcraft_io::{SaveOptions, Version};
+    cadcraft_io::dwg_worker::allow_in_process();
+    for flags in [16, 17, 48, 49] {
+        let mut doc = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032);
+        doc.header.code_page = "GB2312".into();
+        let mut mesh = PolygonMeshEntity::new();
+        mesh.flags = PolygonMeshFlags::from_bits_truncate(flags);
+        mesh.m_vertex_count = 3;
+        mesh.n_vertex_count = 4;
+        let points: Vec<_> = (0..12).map(|i| acadrust::Vector3::new((i / 4) as f64, (i % 4) as f64, i as f64)).collect();
+        mesh.vertices = points.iter().copied().map(PolygonMeshVertex::at).collect();
+        doc.add_entity(EntityType::PolygonMesh(mesh)).unwrap();
+        let source = acadrust::DwgWriter::write_to_vec(&doc).unwrap();
+        let d = cadcraft_io::read(&source, "grid.dwg").unwrap();
+        let bytes = cadcraft_io::write_with(&d, "grid.dwg", &SaveOptions { version: Some(Version::R2007), binary: false }).unwrap();
+        assert_eq!(&bytes[19..21], &31u16.to_le_bytes());
+        let saved = acadrust::DwgReader::from_stream(std::io::Cursor::new(bytes)).read().unwrap();
+        let grid = saved.entities().find_map(|e| if let EntityType::PolygonMesh(g) = e { Some(g) } else { None }).expect("native polygon mesh");
+        assert_eq!((grid.m_vertex_count, grid.n_vertex_count, grid.flags.bits()), (3, 4, flags));
+        assert_eq!(grid.vertices.iter().map(|v| v.location).collect::<Vec<_>>(), points);
+    }
+}
+
+#[test]
+fn ac21_block_preserves_empty_binary_between_list_delimiters() {
+    use cadcraft_io::{SaveOptions, Version};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new("B");
+    b.entities.push(Entity::new(Handle(0x789), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::Z })));
+    d.blocks.insert(b.name.clone(), std::sync::Arc::new(b));
+    let key = ("BLOCK".to_string(), "B".to_string());
+    let data: Vec<_> = [(1001, "APP1"), (1002, "{"), (1004, ""), (1002, "}"), (1004, "ABCD"), (1004, ""), (1070, "5")]
+        .into_iter()
+        .map(|(code, value)| RawTag { code, value: value.into() })
+        .collect();
+    std::sync::Arc::make_mut(&mut d.foreign).records.entry(key.clone()).or_default().xdata = data.clone();
+    let bytes = cadcraft_io::write_with(&d, "block.dwg", &SaveOptions { version: Some(Version::R2007), binary: false }).unwrap();
+    let back = cadcraft_io::read(&bytes, "block.dwg").unwrap();
+    assert_eq!(back.foreign.records[&key].xdata, data);
+}

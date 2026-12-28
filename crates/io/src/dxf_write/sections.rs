@@ -25,6 +25,29 @@ struct TableWritePlan<'a> {
     max_dashes: Option<usize>,
 }
 
+/// Prefer the local style when a referenced drawing uses the same shape file.
+fn write_shape_styles(w: &mut W, th: &str, shape_files: &[(String, i64)]) -> HashMap<String, String> {
+    let mut shape_handles: HashMap<String, String> = HashMap::new();
+    for (f, flags) in shape_files {
+        let h = record_head(w, "STYLE", th, "AcDbTextStyleTableRecord");
+        if flags & 16 == 0 {
+            shape_handles.insert(f.to_ascii_uppercase(), h);
+        } else {
+            shape_handles.entry(f.to_ascii_uppercase()).or_insert(h);
+        }
+        w.s(2, "");
+        w.i(70, *flags);
+        w.f(40, 0.0);
+        w.f(41, 1.0);
+        w.f(50, 0.0);
+        w.i(71, 0);
+        w.f(42, 0.2);
+        w.s(3, f.clone());
+        w.s(4, "");
+    }
+    shape_handles
+}
+
 /// The tables; the LTYPE handles by upper-case name, and how many linetypes were written with
 /// only their first `plan.max_dashes` elements.
 fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>, usize) {
@@ -85,11 +108,12 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
     write_layer_table(w, d, &mut cx.layer_states);
     // STYLE. Linetype shapes from a shape file that isn't a text style get an unnamed shape
     // style record (70 bit 1) naming the file.
-    let mut shape_files: Vec<String> = Vec::new();
+    let mut shape_files = d.foreign.shape_files.clone();
+    let mut known_shapes: std::collections::HashSet<_> = shape_files.iter().map(|(f, _)| f.to_ascii_uppercase()).collect();
     for (_, style, shape) in &ltype_style_refs {
         let Some(f) = style.as_deref().map(str::trim).filter(|f| *shape && !f.is_empty() && d.text_style(f).is_none()) else { continue };
-        if !shape_files.iter().any(|x| x.eq_ignore_ascii_case(f)) {
-            shape_files.push(f.to_string());
+        if known_shapes.insert(f.to_ascii_uppercase()) {
+            shape_files.push((f.to_string(), 1));
         }
     }
     let th = table_head(w, "STYLE", d.text_styles.len() + shape_files.len());
@@ -98,7 +122,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         cx.styles.entry(s.name.to_ascii_uppercase()).or_insert(h);
         w.s(2, &s.name);
         // 70 bit 4: vertical; 71 bits 2/4: backwards / upside down.
-        w.i(70, if s.vertical { 4 } else { 0 });
+        w.i(70, (i64::from(s.vertical) * 4) | if crate::dxf_xref::dependent(&s.name) { 48 } else { 0 });
         w.f(40, s.height);
         w.f(41, s.width_factor);
         w.f(50, s.oblique.to_degrees());
@@ -119,20 +143,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
             w.s(1000, dxf_ext::xdata_str(&s.font));
         }
     }
-    let mut shape_handles: HashMap<String, String> = HashMap::new();
-    for f in &shape_files {
-        let h = record_head(w, "STYLE", &th, "AcDbTextStyleTableRecord");
-        shape_handles.insert(f.to_ascii_uppercase(), h);
-        w.s(2, "");
-        w.i(70, 1);
-        w.f(40, 0.0);
-        w.f(41, 1.0);
-        w.f(50, 0.0);
-        w.i(71, 0);
-        w.f(42, 0.2);
-        w.s(3, f.clone());
-        w.s(4, "");
-    }
+    let shape_handles = write_shape_styles(w, &th, &shape_files);
     w.s(0, "ENDTAB");
     // Linetype text and shapes without a known style use Standard (else the first style).
     let fallback_style = cx.style("Standard").or_else(|| d.text_styles.first().and_then(|s| cx.style(&s.name))).unwrap_or_else(|| "0".into());
@@ -1861,6 +1872,7 @@ pub(super) fn tags_kept_for(
     frozen_341: bool,
     bridge: bool,
     old_visual_styles: bool,
+    verified_proxies: bool,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -2256,6 +2268,7 @@ pub(super) fn tags_kept_for(
         d,
         &w.reactors,
         crate::dxf_raw::FinishOpts {
+            verified_proxies,
             modern: version >= Version::R2013,
             target,
             old_visual_styles,
@@ -2272,7 +2285,8 @@ pub(super) fn tags_kept_for(
     crate::dxf_raw::constraint_node_order(&mut w.t, read_as >= Version::R2013);
     // Kept render settings take the class-version form of the version the text is read as (#907).
     crate::dxf_raw::render_settings_versions(&mut w.t, d.foreign.version.as_deref().and_then(Version::for_acadver), read_as);
-    crate::dxf_raw::data_store(&mut w.t, d, target >= Version::R2013);
+    // The internal DXF can supply SAB to the inline 2007/2010 DWG writer.
+    crate::dxf_raw::data_store(&mut w.t, d, target >= Version::R2013 || (bridge && target >= Version::R2007));
     add_class_instance_counts(&mut w.t, target);
     mark_xrefs(&mut w.t, d, &cx.block_renames);
     plot_settings_compatibility(&mut w.t, target);

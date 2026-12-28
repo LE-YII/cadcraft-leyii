@@ -119,7 +119,6 @@ fn plot_style_byblock_is_preserved() {
 }
 
 #[test]
-#[ignore = "Known writer loss: groups 210/220/230 are omitted; a LINE's normal becomes (0,0,1)"]
 fn nondefault_extrusion_is_preserved() {
     check(cases::extrusions());
 }

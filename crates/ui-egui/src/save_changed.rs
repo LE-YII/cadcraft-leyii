@@ -15,7 +15,7 @@
 //! engine's refusal, which says how to save anyway.
 
 use egui::{RichText, vec2};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use cadcraft_engine::cmd::file::on_disk;
 use cadcraft_engine::disk_stamp::OnDisk;
@@ -97,7 +97,7 @@ impl CadApp {
                         if !self.still_saved_to(&path) || self.hold_lossy_save() {
                             return;
                         }
-                        self.run("qsave", json!({ "overwrite": true }))
+                        self.finish_user_save(&path, true)
                     }
                     // SAVEAS names its file: Overwrite writes there and nowhere else.
                     Save::SaveAs(mut params) => {

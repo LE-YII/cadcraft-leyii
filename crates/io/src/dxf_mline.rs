@@ -174,7 +174,7 @@ fn gaps(list: &[f64]) -> Vec<(f64, f64)> {
 
 /// An element's groups 41 for one segment: `along` (its distance along the miter), then where
 /// it starts and the breaks (`on`: the drawn pieces along the element, `len` its length).
-fn params(along: f64, on: &[(f64, f64)], len: f64) -> Vec<f64> {
+fn params(along: f64, on: &[(f64, f64)], len: f64, stop: Option<f64>) -> Vec<f64> {
     let mut v = vec![along];
     let Some(&(s0, _)) = on.first() else {
         v.push(len);
@@ -185,8 +185,12 @@ fn params(along: f64, on: &[(f64, f64)], len: f64) -> Vec<f64> {
         if i > 0 {
             v.push(s - s0);
         }
-        if (e - len).abs() > 1e-9 || i + 1 < on.len() {
+        // on_pieces uses len itself for an uncut end. A stop even just short
+        // of it is still an explicit break, not a rounding error to discard.
+        if *e != len || i + 1 < on.len() {
             v.push(e - s0);
+        } else if let Some(at) = stop.filter(|_| v.len() < MAX_PARAMS) {
+            v.push(at - s0);
         }
     }
     v
@@ -232,8 +236,13 @@ pub(crate) fn entity_tags(m: &MLine, style_handle: &str) -> Vec<Tag> {
                 pts.get(j).copied().unwrap_or_default() + miters.get(j).copied().unwrap_or_default() * *d
             });
             let len = if has_seg { a.dist(b) } else { 0.0 };
-            let on = on_pieces(len, v.cuts.iter().filter(|c| c.element == e).map(|c| (c.start, c.end)));
-            let list = if has_seg { params(along, &on, len) } else { vec![along, 0.0] };
+            let cuts = v.cuts.iter().filter(|c| c.element == e);
+            let on = on_pieces(len, cuts.clone().map(|c| (c.start, c.end)));
+            // Stops at or beyond the endpoint clip no visible length today but
+            // matter if the segment is extended. Keep the first such stop as an
+            // unpaired group 41, using its original distance rather than len.
+            let stop = cuts.filter(|c| c.end == TO_END && c.start >= len && c.start < TO_END).map(|c| c.start).min_by(f64::total_cmp);
+            let list = if has_seg { params(along, &on, len, stop) } else { vec![along, 0.0] };
             t.push(Tag::i(74, list.len() as i64));
             t.extend(list.into_iter().map(|x| Tag::f(41, x)));
             t.push(Tag::i(75, 0));

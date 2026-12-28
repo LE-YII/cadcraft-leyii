@@ -271,7 +271,7 @@ mod checked_copy {
     }
 
     #[test]
-    fn ctrl_s_uses_the_open_dwg_2000_not_the_save_as_preference() {
+    fn ctrl_s_preserves_legacy_proxies_when_configured_for_2000() {
         use cadcraft_io::{SaveOptions, Version};
         cadcraft_io::dwg_worker::allow_in_process();
         let (mut app, path) = opened("native2000", &[]);
@@ -280,11 +280,11 @@ mod checked_copy {
         std::fs::write(&path, &source).unwrap();
         app.session = Session::empty();
         app.session.execute("open", &json!({"path":path})).unwrap();
-        app.ui.save_version = "2018".into();
+        app.ui.save_version = "2000".into();
         app.run("line", json!({"points":[[0,1],[2,3]]})).unwrap();
         menus::activate(&mut app, "qsave");
         assert!(!app.shows_modal() && !app.session.state().unwrap().is_dirty());
-        assert_eq!(app.ui.save_version, "2018");
+        assert_eq!(app.ui.save_version, "2000");
         let saved = std::fs::read(&path).unwrap();
         assert!(saved.starts_with(b"AC1015") && saved != source);
         let back = cadcraft_io::read(&saved, &path).unwrap();
@@ -296,6 +296,50 @@ mod checked_copy {
         assert!(app.session.state().unwrap().is_dirty());
         assert!(std::fs::read(&path).unwrap() == saved);
         drop(app);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn ctrl_s_downgrade_to_2000_keeps_the_original_when_true_colour_would_change() {
+        use cadcraft_io::{SaveOptions, Version};
+        cadcraft_io::dwg_worker::allow_in_process();
+        let (mut app, path) = opened("unsafe-downgrade", &[]);
+        let opts = SaveOptions { version: Some(Version::R2004), binary: false };
+        let source = cadcraft_io::write_with(&Drawing::new_metric(), &path, &opts).unwrap();
+        std::fs::write(&path, &source).unwrap();
+        app.session = Session::empty();
+        app.session.execute("open", &json!({"path":path})).unwrap();
+        app.ui.save_version = "2000".into();
+        app.run("color", json!({"color":"10,20,30"})).unwrap();
+        app.run("line", json!({"points":[[0,1],[2,3]]})).unwrap();
+        // The preference-change route dispatches SAVEAS inside the app's own language scope.
+        app.ui.interface_language = i18n::Preference::Chinese;
+        let expected = if app.language() == "zh" { "原文件未改动" } else { "Nothing was saved" };
+        menus::activate(&mut app, "qsave");
+        assert!(app.session.log.iter().any(|line| line.contains(expected)), "{:?}", app.session.log);
+        assert!(app.session.state().unwrap().is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), source);
+        drop(app);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn ctrl_s_writes_the_selected_version_to_an_existing_dwg() {
+        use cadcraft_io::{SaveOptions, Version};
+        cadcraft_io::dwg_worker::allow_in_process();
+        let (mut app, path) = opened("change-version", &[]);
+        let opts = SaveOptions { version: Some(Version::R2004), binary: false };
+        let bytes = cadcraft_io::write_with(&Drawing::new_metric(), &path, &opts).unwrap();
+        assert!(bytes.starts_with(b"AC1018"));
+        std::fs::write(&path, bytes).unwrap();
+        app.session = Session::empty();
+        app.session.execute("open", &json!({"path":path})).unwrap();
+        app.ui.save_version = "2013".into();
+        app.run("line", json!({"points":[[0,1],[2,3]]})).unwrap();
+        menus::activate(&mut app, "qsave");
+        let saved = std::fs::read(&path).unwrap();
+        assert!(saved.starts_with(b"AC1027"));
+        assert_eq!(cadcraft_io::read(&saved, &path).unwrap().model.len(), 1);
         cleanup(&path);
     }
 

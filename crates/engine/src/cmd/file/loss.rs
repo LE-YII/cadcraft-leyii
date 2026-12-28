@@ -92,15 +92,24 @@ const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 /// For legacy proxies the I/O hook counts omissions from the actual saved view.
 /// A host without it must not assume a legacy writer keeps any proxies.
 pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
+    dwg_losses(d, version, hooks::dwg_compat_lost())
+}
+
+fn dwg_losses(d: &Drawing, version: Version, compatibility: Option<super::DwgCompatLost>) -> std::collections::BTreeMap<String, usize> {
     let mut out: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     // The native encoder never emits the bridge's partial view. It returns
     // a verified candidate or an error, not a DWG with these omissions.
     if d.foreign.dwg_source.starts_with(version.code().as_bytes()) {
         return out;
     }
-    let compatibility = hooks::dwg_compat_lost();
     let legacy_view = version < Version::R2013 && compatibility.is_some();
-    let stored = if version >= Version::R2013 { d.foreign.data_store_entities() } else { Default::default() };
+    let stored = if version >= Version::R2013 {
+        d.foreign.data_store_entities()
+    } else if version >= Version::R2007 {
+        d.foreign.inline_sab_entities()
+    } else {
+        Default::default()
+    };
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for e in stores.flat_map(|s| s.iter()) {
         if let cadcraft_doc::EntityKind::Unknown(u) = &e.kind {
@@ -110,6 +119,14 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
             // solid as a proxy or an empty body (#2334).
             if MODELER_TYPES.iter().any(|t| u.dxf_type.eq_ignore_ascii_case(t))
                 && (stored.contains(&e.handle) || (version < Version::R2013 && cadcraft_doc::foreign::sat_version(&u.tags).is_some_and(|v| v >= 700)))
+            {
+                continue;
+            }
+            // The bridge restores the native jogged dimension and its preview.
+            // A bare unknown record without the model subclass is not enough.
+            if version >= Version::R2007
+                && u.dxf_type == "LARGE_RADIAL_DIMENSION"
+                && u.tags.iter().any(|t| t.code == 100 && t.value == "AcDbRadialDimensionLarge")
             {
                 continue;
             }
@@ -157,7 +174,11 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 /// when the format keeps everything. The interactive save asks with this; `save_reporting`
 /// reports the same list afterwards to callers that never get a dialog.
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
-    let version = drawing_version(s, path);
+    loss_on_save_as(s, path, drawing_version(s, path))
+}
+
+/// Interactive preflight with the user's target version, not necessarily the disk version.
+pub fn loss_on_save_as(s: &Session, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
     if is_dxf_file(path) {
         let mut lost = host_dxf_lost(s, version);
         // The lock-position flag is reported in notSaved and on the command line, but does not
@@ -169,7 +190,28 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
+    s.try_state().map(|st| save_plan(st, path, version, true).0).unwrap_or_default()
+}
+
+/// A converted copy keeps its source snapshot across edits and undo. Use the
+/// verified writer again only for a separate path or an already converted tab.
+pub(super) fn save_plan(st: &crate::DocState, path: &str, version: Version, allow_copy: bool) -> (std::collections::BTreeMap<String, usize>, bool) {
+    let d = st.drawing();
+    if allow_copy
+        && version == Version::R2007
+        && Format::from_path(path) == Some(Format::Dwg)
+        && d.foreign.version.as_deref().is_some_and(|v| v != version.code())
+        && (st.disk.is_some_and(|stamp| stamp.dwg_version == Some(version))
+            || !st.path.as_deref().is_some_and(|own| super::save::same_drawing_path(own, path)))
+        && let Some(preflight) = super::services::dwg_copy_lost()
+        && (!d.foreign.dwg_source.is_empty()
+            || d.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("ACAD_PROXY_OBJECT"))
+            || crate::cmd::resources::all_entities(d)
+                .any(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Unknown(u) if u.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY"))))
+    {
+        return (dwg_losses(&d.committed(), version, Some(preflight)), true);
+    }
+    (lost_writing(d, path, version), false)
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block

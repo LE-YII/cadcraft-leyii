@@ -161,8 +161,7 @@ pub struct UiState {
     /// The format Save As suggests: "dxf" or "dwg", for new drawings and opened files alike.
     pub save_format: SaveFormat,
     /// The version ("2000" … "2018") Save As and Export write DXF and DWG files in, for every
-    /// drawing, an opened one too; the Save As dialog starts from it. Save (QSAVE) of an opened
-    /// file keeps that file's version.
+    /// drawing, an opened one too; interactive DWG QSAVE also uses it. DXF QSAVE retains its encoding and version.
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
@@ -812,7 +811,7 @@ impl CadApp {
     // the same refusal, without translating the engine/automation protocol.
     fn command_error(error: &cadcraft_engine::EngineError) -> String {
         match error {
-            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "save" && msg == cadcraft_engine::cmd::file::DWG_2000_UNSUPPORTED => {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if matches!(cmd.as_str(), "save" | "saveas") && msg == cadcraft_engine::cmd::file::DWG_2000_UNSUPPORTED => {
                 crate::tl!("DWG 2000 cannot retain these colours, fills, transparency or tables. Nothing was saved. Use SAVEAS with a newer version.")
                     .to_owned()
             }
@@ -820,6 +819,13 @@ impl CadApp {
                 if matches!(cmd.as_str(), "save" | "saveas" | "export") && msg.starts_with("DWG: ") =>
             {
                 match msg.as_str() {
+                    "DWG: conversion would discard protected data; use SAVEAS with a different file name"
+                    | "DWG: the selected version would discard proxy objects, visual styles or table style dependencies; use SAVEAS with a different file name" => {
+                        crate::tl!("This DWG version would discard proxy objects, visual styles or table style dependencies. Keep the original and save a separate copy.").to_owned()
+                    }
+                    "DWG: the original version predates DWG 2000; use SAVEAS with a different file name" => {
+                        crate::tl!("This DWG predates version 2000. The original was not changed. Use Save As to create a new file.").to_owned()
+                    }
                     "DWG: native edit limit exceeded" => crate::tl!("Too many edits to verify safely in this DWG. Nothing was saved.").to_owned(),
                     "DWG: source-backed editing requires the original DWG version" => {
                         crate::tl!("Keep the original DWG version to save this drawing. Nothing was saved.").to_owned()

@@ -74,10 +74,11 @@ pub fn title(app: &mut CadApp, ui: &mut egui::Ui) {
     egui::Panel::top("cc_title_toolbar").exact_size(title_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
         // The window's title bar: its free area moves the window and follows the system's double-click setting.
+        let caption = crate::os_window::caption();
         let title = match app.session.state() {
-            Ok(st) if !app.ui.start_tab && st.read_only() => format!("CADCraft      {} [{}]", st.title, crate::tl!("Read-only")),
-            Ok(st) if !app.ui.start_tab => format!("CADCraft      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
-            _ => format!("CADCraft      {}", crate::tl!("Start")),
+            Ok(st) if !app.ui.start_tab && st.read_only() => format!("{caption}      {} [{}]", st.title, crate::tl!("Read-only")),
+            Ok(st) if !app.ui.start_tab => format!("{caption}      {}{}", st.title, if st.title.contains('.') { "" } else { ".dwg" }),
+            _ => format!("{caption}      {}", crate::tl!("Start")),
         };
         let row = Rect::from_min_size(r.min, vec2(r.width(), title_h));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {

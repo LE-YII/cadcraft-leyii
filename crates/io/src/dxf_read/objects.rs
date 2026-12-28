@@ -292,6 +292,9 @@ impl<'a> Objects<'a> {
                     t.text_height = height;
                     let mut inferred = (!rows.is_empty()).then(|| t.clone());
                     crate::dxf_table::set_row_kinds(t, &rows, suppressed);
+                    if let Some(flags) = rx.table_rows.get(h) {
+                        (t.title, t.header) = *flags;
+                    }
                     if let Some(inferred) = &mut inferred {
                         crate::dxf_table::set_row_kinds(inferred, &[], suppressed);
                         if !inferred.same_model(t) {

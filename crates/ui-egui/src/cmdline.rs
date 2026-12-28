@@ -1256,7 +1256,14 @@ fn history_text(line: &str) -> std::borrow::Cow<'_, str> {
     {
         return crate::tf!("{found} found, {total} total", found = found, total = total).into();
     }
-    if matches!(line, "Requires Yes or No." | "Select boundary edges ..." | "Select cutting edges ...") {
+    if matches!(
+        line,
+        "Requires Yes or No."
+            | "Select boundary edges ..."
+            | "Select cutting edges ..."
+            | "Skipped proxy objects whose class does not allow this edit."
+            | "The selection includes proxy objects that cannot be erased."
+    ) {
         return crate::i18n::t(line).into();
     }
     for prefix in ["TRIM ", "EXTEND ", ""] {

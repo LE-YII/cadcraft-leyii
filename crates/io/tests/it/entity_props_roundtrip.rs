@@ -25,6 +25,20 @@ fn square(size: f64) -> Vec<PolyVertex> {
 }
 
 #[test]
+fn insert_zero_normal_uses_the_default_plane_without_mirroring() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n2\nExample\n10\n4\n20\n7\n41\n2\n210\n0\n220\n0\n230\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let e = d.model.iter().next().unwrap();
+    assert_eq!(e.common.extrusion, Vec3::Z);
+    let EntityKind::Insert(ins) = &e.kind else { panic!("expected INSERT") };
+    assert_eq!(ins.insert, Vec3::new(4., 7., 0.));
+    assert_eq!(ins.scale.x, 2.);
+    let back = roundtrip(&d);
+    assert_eq!(get(&back, e.handle).kind, e.kind);
+    assert_eq!(get(&back, e.handle).common.extrusion, Vec3::Z);
+}
+
+#[test]
 fn line_extrusion_roundtrips_with_world_endpoints() {
     cadcraft_io::dwg_worker::allow_in_process();
     // A LINE's endpoints are world coordinates whatever its extrusion, which only directs its
@@ -348,4 +362,53 @@ fn polyface_and_polygon_mesh_polylines_read_as_meshes_and_faces_not_bogus_vertic
     let refs: Vec<&[(i32, &str)]> = recs.iter().map(Vec::as_slice).collect();
     let d = read_dxf(dxf(&refs).as_bytes()).expect("read hostile mesh");
     assert_eq!(d.model.iter().count(), 0);
+}
+
+#[test]
+fn mirrored_ocs_preserves_elevation_bulge_and_arc_limits() {
+    let mut d = Drawing::new_metric();
+    let mut vertices = square(4.0);
+    vertices[0].bulge = 0.25;
+    let c = Common { extrusion: Vec3::new(0.0, 0.0, -1.0), thickness: 3.0, ..Common::default() };
+    let h = d
+        .add(
+            &Space::Model,
+            c.clone(),
+            EntityKind::LwPolyline(LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 12.0, plinegen: false }),
+        )
+        .unwrap();
+    let mut e = c;
+    e.thickness = 0.0;
+    let k = d
+        .add(
+            &Space::Model,
+            e,
+            EntityKind::Ellipse(Ellipse { center: Vec3::ZERO, major: Vec3::new(4.0, 0.0, 0.0), ratio: 0.5, start: 0.25, end: 2.0 }),
+        )
+        .unwrap();
+    let back = roundtrip(&d);
+    for key in [h, k] {
+        assert_eq!(get(&back, key).common.extrusion, get(&d, key).common.extrusion);
+        assert_eq!(get(&back, key).common.thickness, get(&d, key).common.thickness);
+        assert_eq!(get(&back, key).kind, get(&d, key).kind);
+    }
+}
+
+#[test]
+fn ac21_tilted_circle_and_point_keep_world_position_and_thickness() {
+    use cadcraft_io::{SaveOptions, Version};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    let n = Vec3::new(-1.0, 0.0, 0.0);
+    let common = Common { extrusion: n, thickness: -2.0, ..Common::default() };
+    d.add(&Space::Model, common.clone(), EntityKind::Point(Point { p, angle: 0.0 })).unwrap();
+    d.add(&Space::Model, common, EntityKind::Circle(Circle { center: p, radius: 5.0 })).unwrap();
+    let dwg = cadcraft_io::write_with(&d, "tilt.dwg", &SaveOptions { version: Some(Version::R2007), binary: false }).unwrap();
+    let back = cadcraft_io::read(&dwg, "tilt.dwg").unwrap();
+    for input in d.model.iter() {
+        let output = back.model.iter().find(|e| e.kind == input.kind).expect("world coordinates retained");
+        assert_eq!(output.common.extrusion, n);
+        assert_eq!(output.common.thickness, -2.0);
+    }
 }

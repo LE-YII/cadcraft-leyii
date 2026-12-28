@@ -170,3 +170,59 @@ fn a_proxy_text_keeps_its_style_after_a_save() {
     let again = read_dxf(write_dxf(&d).as_bytes()).expect("reopen");
     assert_eq!(style(&again).as_deref(), Some("ISO"), "after a save");
 }
+
+#[test]
+fn compatible_copy_reopens_as_a_visible_editable_balloon_without_mutating_the_proxy() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read_dxf(file().as_bytes()).unwrap();
+    std::sync::Arc::make_mut(&mut d.foreign).version = Some("AC1027".into());
+    let (bytes, _, report) = cadcraft_io::picture_dwg(&d, cadcraft_io::Version::R2007).unwrap();
+    assert_eq!(report.picture_blocks, 1);
+    assert!(d.model.iter().any(|e| matches!(e.kind, EntityKind::Unknown(_))));
+    let reopened = cadcraft_io::read(&bytes, "copy.dwg").unwrap();
+    let name = reopened
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(&i.block),
+            _ => None,
+        })
+        .unwrap();
+    let children = &reopened.blocks[name].entities;
+    assert_eq!(children.len(), 3);
+    assert!(children.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "1")));
+    let b = reopened.extents(&Space::Model);
+    assert!(b.max.x >= 181.0 && b.max.y >= 121.0, "{b:?}");
+}
+
+#[test]
+fn no_empty_block_for_an_unresolved_proxy() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read_dxf(file().as_bytes()).unwrap();
+    std::sync::Arc::make_mut(&mut d.foreign).version = Some("AC1027".into());
+    d.model.modify_each(
+        |e| matches!(e.kind, EntityKind::Unknown(_)).then_some(()),
+        |e, ()| {
+            if let EntityKind::Unknown(u) = &mut e.kind {
+                u.graphics.clear();
+            }
+        },
+    );
+    let (bytes, _, report) = cadcraft_io::compatible_dwg(&d, cadcraft_io::Version::R2007).unwrap();
+    assert_eq!((report.picture_blocks, report.proxies_without_picture), (0, 1));
+    let reopened = cadcraft_io::read(&bytes, "copy.dwg").unwrap();
+    assert!(!reopened.blocks.keys().any(|name| name.starts_with("CADCRAFT_PROXY_")));
+}
+
+#[test]
+fn compatible_2007_prefers_the_original_proxy_even_with_a_drawable_picture() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read_dxf(file().as_bytes()).unwrap();
+    std::sync::Arc::make_mut(&mut d.foreign).version = Some("AC1027".into());
+    let (bytes, omitted, report) = cadcraft_io::compatible_dwg(&d, cadcraft_io::Version::R2007).unwrap();
+    assert_eq!(report.picture_blocks, 0);
+    assert_eq!(report.proxy_fallback, None);
+    assert!(!omitted.contains_key("ACAD_PROXY_ENTITY"));
+    let reopened = cadcraft_io::read(&bytes, "copy.dwg").unwrap();
+    assert!(reopened.model.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.len() == 3)));
+}

@@ -44,13 +44,14 @@
 | 约束与自由度 | `constraints/src/`；引擎联动 `engine/src/cmd/constraints.rs` |
 | AutoLISP | `engine/src/lisp/`、`engine/src/cmd/lisp.rs` |
 | 显示列表、线型、填充、文字、标注 | `render/src/pipeline.rs` 及对应模块 |
+| Windows 触摸看图 | `ui-egui/src/lib.rs` 的 `raw_input_hook` 分流画布触摸；`canvas/touch.rs` 处理单指平移和双指中心缩放；`engine/src/doc_state.rs` 的 `pan_zoom_display` 只移动显示视图，不编辑布局视口 |
 | GPU、平移缩放、后台重建 | `render/src/mesh.rs`、`render/src/viewports.rs`、`ui-egui/src/gpu.rs`、`gpu/pan.rs`、`canvas/rebuild.rs`、`canvas/list.rs` |
 | DXF 读写、未建模数据往返 | `io/src/dxf_read/`、`dxf_write/`、`dxf_raw.rs`、`doc/src/foreign.rs` |
 | 文件模态框优先级 | `ui-egui/src/modal.rs` 的 `FilePrompt`；业务状态留在 `closing`、`save_loss`、`save_changed`、`opening`、`autosave` |
 | 文件命令与文档切换 | `engine/src/cmd/file.rs` 负责注册、公共入口、浏览器文件交付和文档生命周期；脚本在 `file/script.rs` |
 | OPEN、后台读取与 RECOVER 来源状态 | `engine/src/cmd/file/open.rs` 的 `DrawingSource`；恢复入口 `engine/src/cmd/audit.rs` |
 | QSAVE、SAVEAS、document.bytes | `engine/src/cmd/file/save.rs`；保存图纸时由 `plotstyle_folder::save_snapshot` 暂存引用表，交付成功才提交；备份策略 `file/backup.rs`，版本及格式丢失提示 `file/loss.rs` |
-| 原版本 DWG 快速保存 | `engine/src/disk_stamp.rs` 记录实际版本；`engine/src/cmd/file/loss.rs`、`save.rs` 共用版本选择，`dwg2000.rs` 拦截不兼容内容；[子进程回归](../apps/cadcraft-cli/tests/legacy_dwg_save.rs) |
+| 原版本 DWG 快速保存 | `engine/src/disk_stamp.rs` 记录实际版本，`save.rs` 拒绝原路径覆盖早于 DWG 2000 的图纸；`engine/src/cmd/file/loss.rs`、`save.rs` 共用版本选择，`dwg2000.rs` 拦截不兼容内容；[子进程回归](../apps/cadcraft-cli/tests/legacy_dwg_save.rs) |
 | 旧版 DWG 丢失警告与受检副本 | `ui-egui/src/save_loss.rs` 提供 DWG 2018 新文件入口；`engine/src/cmd/file/checked_copy.rs` 核对代理与视觉样式并排他创建；真实样图验收见 [分支待办](leyii-backlog.md) |
 | IMPORT、PDFIMPORT、EXPORT | `engine/src/cmd/exchange.rs` 注册，`exchange/{import,export}.rs` 负责命令；与 OPEN 共用 `file/pdf.rs`，与保存共用 `file/save.rs` 的 `encode_output` |
 | 布局、图纸空间视口 | `engine/src/cmd/layout.rs` 注册；`layout/{tabs,prompts,saveas}.rs` 管理布局，`params.rs` 共用名称解析及默认布局；`viewport_ops.rs` 负责视口构造、命中测试与批量修改，`viewports.rs` 处理 MVIEW 选项和裁剪，`vplayer.rs` 处理图层提示 |

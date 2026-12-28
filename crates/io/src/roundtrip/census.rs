@@ -144,7 +144,7 @@ pub fn census_of(d: &Drawing) -> Census {
     for (t, n) in [
         ("LAYER", d.layers.len()),
         ("LTYPE", d.linetypes.len()),
-        ("STYLE", d.text_styles.len()),
+        ("STYLE", d.text_styles.len().saturating_add(d.foreign.shape_files.len())),
         ("DIMSTYLE", d.dim_styles.len()),
         ("VIEW", d.views.len()),
         ("UCS", d.ucss.len()),

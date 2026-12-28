@@ -526,3 +526,18 @@ fn exporting_a_dxf_before_2007_reports_the_proxies_it_leaves_out() {
     let r = s.execute("export", &json!({ "format": "dxf" })).unwrap();
     assert!(r.get("notSaved").is_none(), "2007 keeps it");
 }
+
+#[test]
+fn a_native_jogged_radius_is_not_reported_as_missing_in_2007() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    let mut d = Drawing::new_metric();
+    let kind = "LARGE_RADIAL_DIMENSION";
+    let mut e = unknown(kind);
+    if let EntityKind::Unknown(u) = &mut e {
+        u.tags.push(RawTag { code: 100, value: "AcDbRadialDimensionLarge".into() });
+    }
+    d.add(&Space::Model, Common::default(), e).unwrap();
+    d.add(&Space::Model, Common::default(), unknown(kind)).unwrap();
+    assert_eq!(not_saved_as(&d, Version::R2007).get(kind), Some(&1));
+    assert_eq!(not_saved_as(&d, Version::R2004).get(kind), Some(&2));
+}

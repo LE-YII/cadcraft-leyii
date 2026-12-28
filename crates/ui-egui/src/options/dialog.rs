@@ -1114,7 +1114,8 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Changes, start: &m
             action(ui, start, "ui.shortcuts", crate::tl!("Keyboard Shortcuts..."));
             action(ui, start, "aliasedit", crate::tl!("Command Aliases..."));
         });
-        if !cfg!(target_arch = "wasm32") {
+        #[cfg(not(target_arch = "wasm32"))]
+        if app.updates_rt.enabled {
             group(right, crate::tl!("Updates"), |ui| {
                 check(ui, changes, "checkUpdatesAtStart", app.options.check_updates_at_start, crate::tl!("Check for updates when CADCraft starts"));
                 hint(ui, crate::tl!("Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks."));

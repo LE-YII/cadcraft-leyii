@@ -10,10 +10,10 @@ use super::{
 };
 
 fn open_boundary<'a>(d: &'a Drawing, e: &Entity, h: &Hatch) -> Option<&'a cadcraft_doc::foreign::OpenHatch> {
-    if !h.associative || !h.loops.is_empty() || e.common.extrusion != Vec3::Z {
+    if !h.associative || e.common.extrusion != Vec3::Z {
         return None;
     }
-    d.foreign.entities.get(&e.handle)?.open_hatch.as_deref().filter(|path| path.elevation == h.elevation)
+    d.foreign.entities.get(&e.handle)?.open_hatch.as_deref().filter(|path| path.elevation == h.elevation && path.closed == h.loops)
 }
 
 /// The persistent reactors of boundary objects: each source object of an associative hatch in
@@ -28,8 +28,8 @@ pub(super) fn hatch_reactors(d: &Drawing) -> HashMap<Handle, Vec<String>> {
             if !h.associative {
                 continue;
             }
-            let open = open_boundary(d, e, h).filter(|p| p.sources.iter().all(|s| *s != e.handle && st.contains(*s)));
-            for s in h.loops.iter().flat_map(|l| &l.sources).chain(open.into_iter().flat_map(|p| &p.sources)) {
+            let open = open_boundary(d, e, h).filter(|p| p.paths.iter().flat_map(|x| &x.sources).all(|s| *s != e.handle && st.contains(*s)));
+            for s in h.loops.iter().flat_map(|l| &l.sources).chain(open.into_iter().flat_map(|p| &p.paths).flat_map(|x| &x.sources)) {
                 if *s != e.handle && st.contains(*s) {
                     let r = out.entry(*s).or_default();
                     let own = e.handle.hex();
@@ -57,6 +57,31 @@ fn same2(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, owner: &str, paper: bool, cx: &Ctx) {
+    if let Some(grid @ [flags, rows, cols]) = d.foreign.entities.get(&e.handle).and_then(|x| x.polygon_grid)
+        && cadcraft_doc::foreign::grid_indices(grid, m.vertices.len()).is_some_and(|indices| indices.eq(m.faces.iter().copied()))
+    {
+        w.s(0, "POLYLINE");
+        common(w, e, owner, paper, "AcDbPolygonMesh");
+        w.i(66, 1);
+        w.p(10, Vec3::ZERO);
+        w.i(70, flags);
+        w.i(71, rows);
+        w.i(72, cols);
+        for q in &m.vertices {
+            let vh = w.h();
+            w.s(0, "VERTEX");
+            w.s(5, vh);
+            w.s(330, e.handle.hex());
+            w.s(100, "AcDbEntity");
+            w.s(8, &e.common.layer);
+            w.s(100, "AcDbVertex");
+            w.s(100, "AcDbPolygonMeshVertex");
+            w.p(10, *q);
+            w.i(70, 64);
+        }
+        seqend_record(w, e);
+        return;
+    }
     let faces: Vec<&[i32; 4]> = m.faces.iter().filter(|f| m.face3d(f).is_some()).collect();
     let max = usize::try_from(i16::MAX).unwrap_or(usize::MAX);
     if m.vertices.len() > max || faces.len() > max {
@@ -129,9 +154,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.s(0, "LINE");
             common(w, e, owner, paper, "AcDbLine");
             // Along the normal written with it (210 below), as read.
-            if e.common.thickness != 0.0 {
-                w.f(39, e.common.thickness);
-            }
+            normal_thickness(w, e);
             w.p(10, l.a);
             w.p(11, l.b);
             extrusion(w, e);
@@ -140,7 +163,8 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.s(0, "POINT");
             common(w, e, owner, paper, "AcDbPoint");
             w.p(10, p.p);
-            thickness(w, e);
+            normal_thickness(w, e);
+            extrusion(w, e);
             if p.angle != 0.0 {
                 w.f(50, p.angle.to_degrees());
             }
@@ -148,9 +172,10 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Circle(c) => {
             w.s(0, "CIRCLE");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, c.center);
+            normal_thickness(w, e);
+            w.p(10, to_ocs(e, c.center));
             w.f(40, c.radius);
+            extrusion(w, e);
         }
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
@@ -163,8 +188,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.p(10, el.center);
             w.p(11, el.major);
             w.f(40, el.ratio);
-            w.f(41, el.start);
-            w.f(42, el.end);
+            extrusion(w, e);
+            let partial = (cadcraft_geom::ccw_sweep(el.start, el.end) - std::f64::consts::TAU).abs() > 1e-9;
+            if e.common.extrusion.z < 0.0 && partial {
+                w.f(41, cadcraft_geom::norm_angle(-el.end));
+                w.f(42, cadcraft_geom::norm_angle(-el.start));
+            } else {
+                w.f(41, el.start);
+                w.f(42, el.end);
+            }
         }
         EntityKind::LwPolyline(p) => {
             w.s(0, "LWPOLYLINE");
@@ -174,32 +206,29 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             if p.const_width > 0.0 {
                 w.f(43, p.const_width);
             }
-            // The elevation runs along the polyline's normal, which isn't written: one facing down
-            // Z is at the elevation's negative. That is exact for a normal of 0,0,-1 only; a tilted
-            // one pointing partly down is flipped the same way (the reader brings tilted polylines
-            // into plan with normal Z, so only other sources make one).
-            let elevation = if e.common.extrusion.z < 0.0 { -p.elevation } else { p.elevation };
-            if elevation != 0.0 {
-                w.f(38, elevation);
+            let sign = if e.common.extrusion.z < 0.0 { -1.0 } else { 1.0 };
+            if p.elevation != 0.0 {
+                w.f(38, p.elevation);
             }
-            thickness(w, e);
+            normal_thickness(w, e);
             // The vertex identifiers the file gave the polyline (DXF 2010 and later), while its
             // vertices are where they were read: geometric constraints name its segments by them.
             let kept = d.foreign.entities.get(&e.handle).map(|x| x.vertex_ids.as_slice()).filter(|_| cx.target >= Version::R2010);
             let ids = kept.and_then(|kept| cadcraft_doc::foreign::vertex_ids_for(kept, p.vertices.iter().map(|v| (v.p.x, v.p.y))));
             for (i, v) in p.vertices.iter().enumerate() {
-                w.p2(10, v.p);
+                w.p2(10, Vec2::new(sign * v.p.x, v.p.y));
                 if v.start_width != 0.0 || v.end_width != 0.0 {
                     w.f(40, v.start_width);
                     w.f(41, v.end_width);
                 }
                 if v.bulge != 0.0 {
-                    w.f(42, v.bulge);
+                    w.f(42, sign * v.bulge);
                 }
                 if let Some(id) = ids.as_ref().and_then(|ids| ids.get(i)).filter(|id| **id != 0) {
                     w.i(91, i64::from(*id));
                 }
             }
+            extrusion(w, e);
         }
         EntityKind::MLine(m) => {
             w.s(0, "MLINE");
@@ -340,8 +369,8 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             };
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
-            thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
+            normal_thickness(w, e);
+            text_tags(w, d, t, None, None, (e.handle, 0), (Some(e), cx.bridge));
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -362,7 +391,8 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
+            thickness(w, e);
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), (None, cx.bridge));
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -421,17 +451,20 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             w.i(66, 1);
         }
         w.s(2, cx.block_renames.get(&i.block.to_ascii_uppercase()).map(|s| s.as_str()).unwrap_or(&i.block));
-        w.p(10, i.insert);
-        w.f(41, i.scale.x);
+        let mirror = crate::dxf_read::mirrored_reference(e.common.extrusion);
+        let sign = if mirror { -1.0 } else { 1.0 };
+        w.p(10, if mirror { to_ocs(e, i.insert) } else { i.insert });
+        w.f(41, sign * i.scale.x);
         w.f(42, i.scale.y);
         w.f(43, i.scale.z);
-        w.f(50, i.rotation.to_degrees());
+        w.f(50, sign * i.rotation.to_degrees());
         if array {
             w.i(70, i64::from(i.cols));
             w.i(71, i64::from(i.rows));
-            w.f(44, i.col_spacing);
+            w.f(44, sign * i.col_spacing);
             w.f(45, i.row_spacing);
         }
+        extrusion(w, e);
         if !i.attribs.is_empty() {
             // The block's definitions by tag, gathered once for all the attributes (#1923).
             let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
@@ -460,7 +493,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), (None, cx.bridge));
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }
@@ -605,6 +638,13 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     _ => w.s(g.code, &g.value),
                 }
             }
+            if cx.bridge && cx.target <= Version::R2007 {
+                // Legacy DWG does not carry TABLECONTENT row styles.
+                w.s(1001, dxf_ext::APP);
+                w.s(1000, "TABLE_ROWS");
+                w.i(1070, i64::from(t.title));
+                w.i(1070, i64::from(t.header));
+            }
             return;
         }
         w.i(280, 0);
@@ -715,6 +755,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            extrusion(w, e);
             // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
             // run when the file is finished (`dxf_raw`).
             dstyle_xdata(w, &l.overrides, cx);
@@ -735,11 +776,11 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let solid = matches!(e.kind, EntityKind::Solid(_));
             w.s(0, if solid { "SOLID" } else { "TRACE" });
             common(w, e, owner, paper, "AcDbTrace");
-            w.p(10, s.corners[0]);
-            w.p(11, s.corners[1]);
-            w.p(12, s.corners[2]);
-            w.p(13, s.corners[3]);
-            thickness(w, e);
+            for (code, p) in (10..=13).zip(s.corners) {
+                w.p(code, to_ocs(e, p));
+            }
+            normal_thickness(w, e);
+            extrusion(w, e);
         }
         EntityKind::Face3d(f) => {
             w.s(0, "3DFACE");
@@ -781,18 +822,21 @@ fn write_hatch_edges(w: &mut W, edges: &[cadcraft_doc::foreign::HatchEdge], cx: 
                 w.f(51, *end_deg);
                 w.i(73, i64::from(*ccw));
             }
-            HatchEdge::Spline { degree, knots, control } => {
+            HatchEdge::Spline { degree, knots, control, weights } => {
                 w.i(72, 4);
                 w.i(94, *degree as i64);
-                w.i(73, 0);
+                w.i(73, i64::from(!weights.is_empty()));
                 w.i(74, 0);
                 w.i(95, knots.len() as i64);
                 w.i(96, control.len() as i64);
                 for &k in knots {
                     w.f(40, k);
                 }
-                for &p in control {
+                for (i, &p) in control.iter().enumerate() {
                     w.p2(10, p);
+                    if let Some(weight) = weights.get(i) {
+                        w.f(42, *weight);
+                    }
                 }
                 // The bridge decoder consumes the first 97 after a spline as a fit count
                 // even for R2004. Keep it separate from the loop's following source count.
@@ -802,6 +846,25 @@ fn write_hatch_edges(w: &mut W, edges: &[cadcraft_doc::foreign::HatchEdge], cx: 
             }
         }
     }
+}
+
+fn unchanged_boundary(path: &cadcraft_doc::foreign::HatchPath, boundary: &cadcraft_doc::HatchLoop) -> bool {
+    if let Some(original) = &path.vertices {
+        return *original == boundary.vertices;
+    }
+    let [cadcraft_doc::foreign::HatchEdge::Spline { degree, knots, control, weights }] = path.edges.as_slice() else { return false };
+    let spline =
+        cadcraft_geom::Spline { degree: *degree, knots: knots.clone(), control: control.clone(), weights: weights.clone(), ..Default::default() };
+    if !spline.is_valid() {
+        return false;
+    }
+    // Same sampling and repeated-endpoint rule as dxf_read::hatch. A moved
+    // vertex or a coarsely sampled loop must never replay stale geometry.
+    let mut points = spline.tessellate(1e-3);
+    if points.len() > 1 && points.first().zip(points.last()).is_some_and(|(a, b)| a.near(*b, 1e-9)) {
+        points.pop();
+    }
+    points.into_iter().map(cadcraft_geom::PolyVertex::new).eq(boundary.vertices.iter().copied())
 }
 
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
@@ -820,17 +883,9 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(71, i64::from(h.associative));
         let open = open_boundary(d, e, h).filter(|path| {
             let own = e.handle.hex();
-            path.sources.iter().all(|s| w.reactors.get(s).is_some_and(|r| r.contains(&own)))
+            path.paths.iter().flat_map(|x| &x.sources).all(|s| w.reactors.get(s).is_some_and(|r| r.contains(&own)))
         });
-        w.i(91, h.loops.len() as i64 + i64::from(open.is_some()));
-        if let Some(path) = open {
-            w.i(92, path.flags);
-            write_hatch_edges(w, &path.edges, cx);
-            w.i(97, path.sources.len() as i64);
-            for s in &path.sources {
-                w.s(330, s.hex());
-            }
-        }
+        w.i(91, h.loops.len() as i64 + open.map_or(0, |p| p.paths.len() as i64));
         // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
         // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
         // (#3664). A size that was read is written back with the bit (#3972).
@@ -841,11 +896,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
             let flags = i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
             if let Some(path) = paths.and_then(|paths| paths.get(&index))
-                && l.boundary_flags.unwrap_or(0) & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0
-                && path.vertices == l.vertices
-                && e.common.extrusion == Vec3::Z
+                && l.boundary_flags.unwrap_or(0) & 2 == 0
+                && unchanged_boundary(path, l)
+                && (e.common.extrusion - Vec3::Z).len() <= 2e-9
             {
-                w.i(92, flags);
+                w.i(92, flags | (l.boundary_flags.unwrap_or(0) & (128 | 256)));
                 write_hatch_edges(w, &path.edges, cx);
             } else {
                 w.i(92, flags | 2);
@@ -868,6 +923,14 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(97, sources.len() as i64);
             for s in &sources {
                 w.s(330, s);
+            }
+        }
+        for path in open.into_iter().flat_map(|p| &p.paths) {
+            w.i(92, path.flags);
+            write_hatch_edges(w, &path.edges, cx);
+            w.i(97, path.sources.len() as i64);
+            for s in &path.sources {
+                w.s(330, s.hex());
             }
         }
         w.i(75, i64::from(h.style));
@@ -1162,29 +1225,27 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1000, g.color2.name());
 }
 
-/// The groups of the arc `a` from its circle on. One facing down is written with normal 0,0,-1, the
-/// centre and the angles seen from below, as it was read (#4695): seen from above its angles run the
-/// other way, so without the normal its start and end would change places. The arc is held flat, so a
-/// tilted one is written flat too.
+/// Undo the mirrored angular convention of dxf_read::arc, including tilted OCS centres.
 fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
+    normal_thickness(w, e);
+    w.p(10, to_ocs(e, a.center));
+    w.f(40, a.radius);
+    extrusion(w, e);
+    w.s(100, "AcDbArc");
     if e.common.extrusion.z < 0.0 {
-        if e.common.thickness != 0.0 {
-            w.f(39, e.common.thickness);
-        }
-        w.p(10, Vec3::new(-a.center.x, a.center.y, -a.center.z));
-        w.f(40, a.radius);
-        w.p(210, Vec3::new(0.0, 0.0, -1.0));
-        w.s(100, "AcDbArc");
         let below = |angle: f64| cadcraft_geom::norm_angle(std::f64::consts::PI - angle).to_degrees();
         w.f(50, below(a.end));
         w.f(51, below(a.start));
     } else {
-        thickness(w, e);
-        w.p(10, a.center);
-        w.f(40, a.radius);
-        w.s(100, "AcDbArc");
         w.f(50, a.start.to_degrees());
         w.f(51, a.end.to_degrees());
+    }
+}
+
+/// The stored thickness is measured along the original normal when group 210 is retained.
+fn normal_thickness(w: &mut W, e: &Entity) {
+    if e.common.thickness != 0.0 {
+        w.f(39, e.common.thickness);
     }
 }
 
@@ -1199,8 +1260,17 @@ fn thickness(w: &mut W, e: &Entity) {
     }
 }
 
+/// The OCS basis is orthonormal: transpose it to undo the reader's world transform.
+pub(super) fn to_ocs(e: &Entity, p: Vec3) -> Vec3 {
+    if e.common.extrusion == Vec3::Z {
+        return p;
+    }
+    let basis = cadcraft_geom::Mat4::ocs(e.common.extrusion);
+    Vec3::new(p.dot(basis.apply(Vec3::new(1.0, 0.0, 0.0))), p.dot(basis.apply(Vec3::new(0.0, 1.0, 0.0))), p.dot(basis.apply(Vec3::Z)))
+}
+
 /// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
-fn extrusion(w: &mut W, e: &Entity) {
+pub(super) fn extrusion(w: &mut W, e: &Entity) {
     // Zero and non-finite vectors are not a direction: nothing is written. `Vec3::normalized` would
     // also drop a tiny one (its zero threshold is the drawing tolerance) and turn infinity into NaN.
     let v = e.common.extrusion;

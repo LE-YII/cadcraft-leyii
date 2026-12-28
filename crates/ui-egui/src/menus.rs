@@ -304,7 +304,7 @@ fn run_preference_command(app: &mut CadApp, id: &str, params: &Value) -> Option<
                 Some(name) => match crate::SaveVersion::parse(&name) {
                     Some(v) => {
                         app.ui.save_version = v.year().to_string();
-                        app.session.echo(crate::tf!("Save As and Export will write DXF and DWG files as version {version}", version = v));
+                        app.session.echo(crate::tf!("DWG Save and DXF/DWG Save As and Export will use version {version}", version = v));
                         Ok(json!({ "saveVersion": app.ui.save_version }))
                     }
                     None => Err(format!("unknown version \"{}\" (2000, 2004, 2007, 2010, 2013 or 2018)", name.chars().take(40).collect::<String>())),
@@ -467,7 +467,7 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 
 /// A user's QSAVE: a drawing with no file yet picks one, and saving over a file that would lose
 /// content asks first ([`crate::save_loss`]), then saving over a file another program changed
-/// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
+/// ([`crate::save_changed`]). JSON calls carry params and never get
 /// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.file_providers.enabled() {
@@ -480,7 +480,11 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
         return Some(Ok(Value::Null));
     }
     let path = app.session.state().ok().and_then(|s| s.path.clone())?;
-    app.hold_changed_save(&path, crate::save_changed::Save::Qsave).then_some(Ok(Value::Null))
+    if app.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
+        return Some(Ok(Value::Null));
+    }
+    app.changing_dwg_version(&path)?;
+    Some(app.finish_user_save(&path, false))
 }
 
 fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -695,10 +699,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         #[cfg(not(target_arch = "wasm32"))]
-        "ui.updates.check" => {
-            crate::updates_ui::check_now(app);
-            Ok(Value::Null)
-        }
+        "ui.updates.check" => crate::updates_ui::check_now(app).map(|()| Value::Null),
         "ui.dialog.close" => {
             app.ui.dialog = None;
             Ok(Value::Null)
@@ -883,6 +884,10 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
+        #[cfg(not(target_arch = "wasm32"))]
+        if *id == "ui.updates.check" && !app.updates_rt.enabled {
+            continue;
+        }
         if !menu.is_empty() {
             // The UCS icon is a setting of the drawing: off the menu's reach when none is open.
             let enabled = !id.starts_with("ui.toggle.ucsicon") || app.session.doc().is_ok();

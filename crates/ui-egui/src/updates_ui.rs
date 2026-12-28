@@ -14,8 +14,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What the update check and prompt are doing between frames.
 pub struct Runtime {
     updater: Updater,
-    /// Whether the host asked for a startup check (see [`CadApp::enable_update_check`]).
-    enabled: bool,
+    /// Whether the host opted into the update service (see [`CadApp::enable_update_check`]).
+    pub(crate) enabled: bool,
     /// Help ▸ Check for Updates… was chosen; the next frame's `tick` starts it with the context.
     check_requested: bool,
     /// The current result was already written to the command history.
@@ -29,16 +29,20 @@ impl Default for Runtime {
 }
 
 impl CadApp {
-    /// Turn on the startup update check (the desktop host does; tests and the web build do not).
+    /// Opt into upstream updates. CADCraft-leyii deliberately leaves this off, even for old profiles.
     pub fn enable_update_check(&mut self) {
         self.updates_rt.enabled = true;
     }
 }
 
 /// Help ▸ Check for Updates…: check now, and show the result when there is nothing newer.
-pub fn check_now(app: &mut CadApp) {
+pub fn check_now(app: &mut CadApp) -> Result<(), String> {
+    if !app.updates_rt.enabled {
+        return Err(crate::tl!("Updates are disabled in this build.").to_string());
+    }
     app.updates_rt.check_requested = true;
     app.updates_rt.result_echoed = false;
+    Ok(())
 }
 
 /// Whether the startup check runs: the host asked for it and the user did not turn it off
@@ -49,6 +53,9 @@ fn checks_at_start(app: &CadApp) -> bool {
 
 /// Start the checks and collect the answers.
 pub fn tick(app: &mut CadApp, ctx: &egui::Context) {
+    if !app.updates_rt.enabled {
+        return;
+    }
     let at_start = checks_at_start(app);
     let rt = &mut app.updates_rt;
     if std::mem::take(&mut rt.check_requested) {
@@ -80,6 +87,9 @@ fn result_window_shows(status: &Status, prompt_open: bool) -> bool {
 /// check result dialog closed in the last pass, drives the startup prompt, and keeps the result dialog open and
 /// current while the updater has something to report.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
+    if !app.updates_rt.enabled {
+        return;
+    }
     // An update the user is asking for closes the app with drawings unsaved: the close path asks Save / Don't Save /
     // Cancel about each. With the prompt dismissed (Later), a finished installation waits until nothing is unsaved.
     let clean = !app.session.docs.iter().any(|d| d.is_dirty());
@@ -184,13 +194,14 @@ mod tests {
             assets: Vec::new(),
             repo: String::new(),
         };
+        app.enable_update_check();
         app.updates_rt.updater = Updater::ready_for_tests(&crate::UPDATE_APP, VERSION, release, || Ok(()));
         app
     }
 
     /// Choose Restart to Update in the check's result; the frame that takes it asks the window to close.
     fn restart_to_update(app: &mut CadApp, ctx: &egui::Context) {
-        check_now(app);
+        check_now(app).unwrap();
         tick(app, ctx);
         assert!(matches!(app.updates_rt.updater.status(), Status::Ready));
         assert!(!frame(app, ctx), "a ready update closes nothing by itself");
@@ -214,7 +225,7 @@ mod tests {
         app.answer_close(crate::closing::Choice::Cancel);
         assert!(app.session.docs.iter().any(|d| d.is_dirty()), "the drawing is kept");
         assert!(!frame(&mut app, &ctx), "a cancelled close is not asked again");
-        check_now(&mut app);
+        check_now(&mut app).unwrap();
         tick(&mut app, &ctx);
         assert!(matches!(app.updates_rt.updater.status(), Status::Ready), "the update is still ready");
     }
@@ -238,6 +249,15 @@ mod tests {
         assert!(!frame(&mut app, &ctx), "the drawing is unsaved");
         app.session.docs.clear();
         assert!(frame(&mut app, &ctx), "nothing is unsaved any more");
+    }
+
+    #[test]
+    fn disabled_host_ignores_saved_preference_and_rejects_manual_checks() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.load_profile(r#"{"checkUpdatesAtStart":true}"#);
+        assert!(!checks_at_start(&app));
+        assert!(app.run("ui.updates.check", serde_json::Value::Null).is_err());
+        assert!(!app.updates_rt.check_requested);
     }
 
     /// The startup check runs only where the host enabled it and the user did not turn it off;

@@ -29,6 +29,21 @@ static SERVICES: FileServices = FileServices {
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     },
     image_decoder: |b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()),
+    dwg_copy_lost: cadcraft_io::dwg_copy_lost,
+    dwg_copy: |d, version| {
+        let (bytes, omitted, report) = cadcraft_io::compatible_dwg(d, version).map_err(|e| e.to_string())?;
+        if let Some(reason) = report.proxy_fallback {
+            return Err(format!("DWG: failed to preserve proxy records: {reason}"));
+        }
+        let mut notes = Vec::new();
+        if report.dictionary_links_changed {
+            notes.push("DWG: proxy dictionary links changed; plug-in dependencies may be incomplete.".to_string());
+        }
+        if report.native_merge_skipped {
+            notes.push("DWG: native plug-in records were converted to proxies; plug-in editing may differ.".to_string());
+        }
+        Ok((bytes, omitted, notes, report.dictionary_links_changed))
+    },
     write_as: |d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     },

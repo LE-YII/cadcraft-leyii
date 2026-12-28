@@ -342,6 +342,64 @@ fn source_class(groups: &[(i32, String)], number: i16) -> Option<DxfClass> {
     Some(class)
 }
 
+/// A verified AC1021 bridge may contain *used* classes with the same DXF
+/// name but different implementations. The legacy writer normally folds those
+/// by name. Build its target profile by number instead, only for that case.
+/// On a same-version resave the restored table is already in the target layout.
+pub(super) fn legacy_copy_classes(doc: &mut CadDocument, numbers: &HashMap<u64, i32>, same_version: bool) -> Result<(), String> {
+    let used: HashSet<_> = numbers.values().copied().collect();
+    let selected: Vec<_> = doc.classes.iter().filter(|c| used.contains(&i32::from(c.class_number))).collect();
+    let names: HashSet<_> = selected.iter().map(|c| c.dxf_name.to_ascii_uppercase()).collect();
+    // Copies only transport used declarations. A resave also keeps the other
+    // declarations sharing a used name, even after one proxy was erased.
+    if names.len() == selected.len()
+        && !(same_version && doc.classes.iter().filter(|c| names.contains(&c.dxf_name.to_ascii_uppercase())).count() > selected.len())
+    {
+        return Ok(());
+    }
+    if selected.len() != used.len() || doc.dwg_source_version.is_some() {
+        return Err("DWG: cannot prepare positional proxy classes".into());
+    }
+    if same_version {
+        // Keep all restored declarations, including unused dependencies. Native
+        // metadata and strict dictionary/link checks still run after this step.
+        doc.dwg_source_version = Some(doc.version);
+        return Ok(());
+    }
+    let mut target = doc.classes.clone();
+    target.retain_legacy_dwg_classes();
+    let mut ids = HashMap::new();
+    // FIELD and FIELDLIST live in the field table, outside the objects the
+    // codec scans when adding missing declarations.
+    for name in ["FIELD", "FIELDLIST"] {
+        if let Some(c) = doc.classes.get_by_name(name) {
+            let mut field = c.clone();
+            field.class_number = 0;
+            target.add_or_update(field);
+        }
+    }
+    let standard: HashSet<_> = target.iter().map(|c| c.dxf_name.to_ascii_uppercase()).collect();
+    let mut next = target.iter().count();
+    for class in selected {
+        if standard.contains(&class.dxf_name.to_ascii_uppercase()) {
+            return Err("DWG: proxy conflicts with a standard legacy class".into());
+        }
+        let mut copy = class.clone();
+        copy.class_number = class_number(next)?;
+        next += 1;
+        ids.insert(i32::from(class.class_number), i32::from(copy.class_number));
+        target.push_preserving(copy);
+    }
+    let mapped =
+        numbers.iter().map(|(&h, id)| ids.get(id).map(|&n| (h, n))).collect::<Option<HashMap<_, _>>>().ok_or("DWG: missing legacy proxy class")?;
+    doc.classes = target;
+    keep_file_class_numbers(doc, &mapped);
+    // The table is now AC1021-native. Keep its positions when the writer adds
+    // required declarations. Never apply this mode to source DWG blobs.
+    doc.dwg_source_version = Some(doc.version);
+    Ok(())
+}
+
 /// Give a DWG of 2013 or later the source DXF's classes (`classes`, from [`source_classes`]) in
 /// their places, with their metadata and duplicate names, so each proxy's DXF class number names
 /// its own class; the decoder's default classes the source lacks follow them. A proxy whose number

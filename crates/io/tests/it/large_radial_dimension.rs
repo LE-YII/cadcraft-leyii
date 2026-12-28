@@ -353,3 +353,24 @@ fn a_dimension_block_with_a_base_point_draws_in_place() {
         "{b:?}"
     );
 }
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn unrelated_edit_keeps_the_native_jogged_radius_preview() {
+    use cadcraft_doc::{Common, Line};
+    use cadcraft_geom::Vec3;
+    cadcraft_io::dwg_worker::allow_in_process();
+    for code in [92, 160] {
+        let source = file(true).replace("\n92\n", &format!("\n{code}\n"));
+        let mut d = read_dxf(source.as_bytes()).unwrap();
+        let expected = source.lines().collect::<Vec<_>>().chunks_exact(2).filter(|p| p[0] == "310").map(|p| p[1]).collect::<String>();
+        assert!(!expected.is_empty());
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+        let opts = cadcraft_io::SaveOptions { version: (code == 92).then_some(cadcraft_io::Version::R2007), binary: false };
+        let bytes = cadcraft_io::write_with(&d, "preview.dwg", &opts).unwrap();
+        let native = acadrust::DwgReader::from_stream(std::io::Cursor::new(bytes)).read().unwrap();
+        let dim = native.get_entity(acadrust::Handle::new(0x41)).unwrap();
+        let preview = dim.common().graphic_data.as_ref().unwrap();
+        assert_eq!(preview.iter().map(|b| format!("{b:02X}")).collect::<String>(), expected);
+    }
+}

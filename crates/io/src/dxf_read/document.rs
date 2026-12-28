@@ -244,7 +244,7 @@ pub(super) fn parse_entities(
         i += 1;
         match kind.as_str() {
             "POLYLINE" => {
-                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t, &|j| rx.check_record(j).is_ok()) else {
+                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t, rx.from_dwg, &|j| rx.check_record(j).is_ok()) else {
                     *skipped = skipped.saturating_add(1);
                     continue;
                 };

@@ -572,6 +572,9 @@ fn explode_in(
             continue;
         }
         let Some(e) = s.doc()?.entity(*h).map(|e| (**e).clone()) else { continue };
+        if !crate::cmd::proxy::allows(s.doc()?, &e, crate::cmd::proxy::ERASE) {
+            continue;
+        }
         let Some(mut parts) = pieces(s.doc()?, &e) else { continue };
         // The pieces of an object are new objects: its xdata goes with it. A block reference's
         // pieces are copies of the block's objects and keep theirs.
@@ -688,6 +691,9 @@ fn proxies_to_blocks(s: &mut Session, space: &cadcraft_doc::Space, hs: &[Handle]
             continue;
         }
         let Some(e) = s.doc()?.entity(*h).map(|e| (**e).clone()) else { continue };
+        if !crate::cmd::proxy::allows(s.doc()?, &e, crate::cmd::proxy::ERASE) {
+            continue;
+        }
         let EntityKind::Unknown(u) = &e.kind else { continue };
         if u.graphics.is_empty() {
             continue;

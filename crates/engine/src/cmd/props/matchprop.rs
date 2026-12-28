@@ -248,6 +248,21 @@ fn match_onto(s: &mut Session, src: Handle, targets: &[Handle], m: &MatchProps) 
         if locked || d.entity(*h).is_none() {
             continue;
         }
+        let mut allowed = *m;
+        if let Some(flags) = d.entity(*h).and_then(|e| d.foreign.proxy_edit_flags(e)) {
+            allowed.color &= flags & 4 != 0;
+            allowed.layer &= flags & crate::cmd::proxy::LAYER != 0;
+            allowed.linetype &= flags & 16 != 0;
+            allowed.ltscale &= flags & 32 != 0;
+            allowed.lineweight &= flags & 256 != 0;
+            allowed.transparency = false;
+            allowed.thickness = false;
+            allowed.plot_style = false;
+            if !(allowed.color || allowed.layer || allowed.linetype || allowed.ltscale || allowed.lineweight) {
+                continue;
+            }
+        }
+        let m = &allowed;
         let mut fit_heights = None;
         if m.table
             && let (EntityKind::Table(a), Some(EntityKind::Table(b))) = (&source.kind, d.entity(*h).map(|e| &e.kind))

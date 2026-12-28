@@ -175,3 +175,27 @@ fn an_xref_keeps_its_path_beside_a_block_of_its_name_in_another_case() {
         assert_eq!(back.blocks[block].entities.len(), 1);
     }
 }
+
+#[test]
+fn local_refedit_blocks_survive_alongside_xrefs() {
+    let mut d = host();
+    let mut b = Block::new("*U|REF1632");
+    b.anonymous = true;
+    b.entities.push(line("0"));
+    d.blocks.insert(b.name.clone(), Arc::new(b));
+    let back = roundtrip(&d);
+    assert_eq!(back.block("*U|REF1632").unwrap().entities.len(), 1);
+    assert!(back.block("SITE|Tree").is_none());
+    assert!(foreign::xref_dependent("SITE|*U|REF1632"));
+    assert!(foreign::xref_dependent("*U|REF1632|Wall"));
+}
+
+#[test]
+fn filed_dependent_styles_keep_host_xdata() {
+    let input = b"0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nSTYLE\n0\nSTYLE\n5\nAF\n2\nREF|Standard\n70\n48\n3\ntxt\n1001\nACAD\n1000\nHost style\n0\nENDTAB\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(input).unwrap();
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert!(back.text_style("REF|Standard").is_some());
+    let key = ("STYLE".to_string(), "REF|STANDARD".to_string());
+    assert_eq!(back.foreign.records[&key].xdata, d.foreign.records[&key].xdata);
+}

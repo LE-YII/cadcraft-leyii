@@ -331,13 +331,21 @@ struct Paths {
     list: Vec<String>,
     cap: usize,
     more: usize,
+    symbol_case_only: bool,
 }
 
 impl Paths {
     fn new(cap: usize) -> Self {
-        Paths { list: Vec::new(), cap: cap.max(1), more: 0 }
+        Paths { list: Vec::new(), cap: cap.max(1), more: 0, symbol_case_only: true }
     }
     fn add(&mut self, s: String) {
+        self.symbol_case_only = false;
+        self.record(s);
+    }
+    fn category(&self, fallback: Category) -> Category {
+        if self.symbol_case_only && !self.saturated() { Category::Representation } else { fallback }
+    }
+    fn record(&mut self, s: String) {
         if self.list.len() < self.cap {
             self.list.push(s);
         } else {
@@ -428,7 +436,15 @@ fn diff_values(a: &Value, b: &Value, path: &mut String, n: &Norm, p: &mut Paths,
         }
         (Value::String(x), Value::String(y)) => {
             if !n.same_str(x, y) {
-                p.add(format!("{}: {} → {}", show(path), short(a), short(b)));
+                let detail = format!("{}: {} → {}", show(path), short(a), short(b));
+                // Only symbol references, never labels or user-authored text.
+                let symbol =
+                    matches!(path.as_str(), "linetype" | "textStyle" | "blockName") || (path.starts_with("layers[") && path.ends_with("].linetype"));
+                if symbol && x.eq_ignore_ascii_case(y) {
+                    p.record(detail);
+                    return;
+                }
+                p.add(detail);
             }
         }
         (Value::Object(x), Value::Object(y)) => {
@@ -653,6 +669,57 @@ fn anonymous_renames(ca: &[Container], cb: &[Container], where_b: &HashMap<Handl
     renamed
 }
 
+/// Empty dynamic representations have no child handles to vote with. Require the
+/// same record identity and the same parent block identified by AcDbBlockRepBTag.
+/// The block fields, individual INSERTs and XDATA are still compared as usual.
+fn match_empty_representations(a: &Drawing, b: &Drawing, renamed: &mut HashMap<String, String>) {
+    fn parent(d: &Drawing, key: &(String, String)) -> Option<Handle> {
+        let data = &d.foreign.records.get(key)?.xdata;
+        let h = data.windows(3).find_map(|tags| match tags {
+            [app, version, target]
+                if app.code == 1001
+                    && app.value.eq_ignore_ascii_case("AcDbBlockRepBTag")
+                    && version.code == 1070
+                    && version.value == "1"
+                    && target.code == 1005 =>
+            {
+                Handle::parse_hex(&target.value)
+            }
+            _ => None,
+        })?;
+        (h.0 != 0 && d.foreign.handles.get(&h)?.0 == "BLOCK_RECORD").then_some(h)
+    }
+    // Empty anonymous *E and *A records have no geometry to vote on and no
+    // dynamic parent. Match their stable record handles, not their ordinal.
+    let plain_kind = |name: &str| {
+        ["*E", "*A"].into_iter().find(|prefix| name.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())))
+    };
+    let mut taken: HashSet<_> = renamed.values().cloned().collect();
+    for (handle, key) in &a.foreign.handles {
+        let plain = plain_kind(&key.1).is_some();
+        if key.0 != "BLOCK_RECORD" || (!plain && !key.1.starts_with("*U")) || renamed.contains_key(&key.1) {
+            continue;
+        }
+        let Some(target) = b.foreign.handles.get(handle) else { continue };
+        if target.0 != key.0 || !(if plain { plain_kind(&target.1) == plain_kind(&key.1) } else { target.1.starts_with("*U") }) || key == target {
+            continue;
+        }
+        if a.block(&key.1).is_some_and(|x| x.anonymous && x.entities.is_empty())
+            && b.block(&target.1).is_some_and(|x| x.anonymous && x.entities.is_empty())
+            && (plain
+                || (!a.foreign.records.contains_key(key)
+                    && !b.foreign.records.contains_key(target)
+                    && key.1.get(2..).is_some_and(|n| n.parse::<u64>().is_ok())
+                    && target.1.get(2..).is_some_and(|n| n.parse::<u64>().is_ok()))
+                || parent(a, key)
+                    .is_some_and(|source| parent(b, target) == Some(source) && a.foreign.handles.get(&source) == b.foreign.handles.get(&source)))
+            && taken.insert(target.1.clone())
+        {
+            renamed.insert(key.1.clone(), target.1.clone());
+        }
+    }
+}
+
 struct Ctx<'d> {
     a: &'d Drawing,
     b: &'d Drawing,
@@ -667,6 +734,7 @@ fn compare_entities(a: &Drawing, b: &Drawing, out: &mut Out) {
     let where_a = locate(&ca);
     let where_b = locate(&cb);
     out.renamed = anonymous_renames(&ca, &cb, &where_b);
+    match_empty_representations(a, b, &mut out.renamed);
     let index_b: HashMap<&str, usize> = cb.iter().enumerate().map(|(i, c)| (c.key.as_str(), i)).collect();
     let target = |c: &Container| match c.key.strip_prefix("BLOCK ").and_then(|n| out.renamed.get(n)) {
         Some(n) => index_b.get(format!("BLOCK {n}").as_str()).copied(),
@@ -798,13 +866,10 @@ fn hatch_representation_only(a: &cadcraft_doc::Hatch, b: &cadcraft_doc::Hatch, n
     }
     let mut changed = false;
     for (x, y) in a.loops.iter().zip(&b.loops) {
-        if x.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
-            || y.boundary_flags.is_some_and(|f| f & cadcraft_doc::HatchLoop::SAMPLED_CURVE != 0)
-        {
-            return false;
-        }
+        // A separate unchanged curved loop does not make a straight loop's
+        // encoding change geometric. The sampled loop itself must keep its flags.
         match (x.boundary_flags, y.boundary_flags) {
-            (Some(x), Some(y)) if (x ^ y) == POLYLINE => changed = true,
+            (Some(x), Some(y)) if (x ^ y) == POLYLINE && x & cadcraft_doc::HatchLoop::SAMPLED_CURVE == 0 => changed = true,
             (x, y) if x == y => {}
             _ => return false,
         }
@@ -817,6 +882,48 @@ fn hatch_representation_only(a: &cadcraft_doc::Hatch, b: &cadcraft_doc::Hatch, n
         x.boundary_flags = y.boundary_flags;
     }
     diff_ser(&normalized, b, n).is_empty()
+}
+
+/// DWG 2007 adds explicit default lighting to older viewport records. Only
+/// classify the complete quartet as representation, never changed view data.
+fn viewport_default_lighting(a: &cadcraft_doc::Viewport, b: &cadcraft_doc::Viewport, n: &Norm) -> bool {
+    let defaults = [(292, 1.), (282, 1.), (141, 0.), (142, 0.)];
+    if b.extra.len() != a.extra.len() + defaults.len() || a.extra.iter().any(|t| defaults.iter().any(|(c, _)| *c == t.code)) {
+        return false;
+    }
+    let mut normalized = b.clone();
+    for (code, value) in defaults {
+        let Some(index) = normalized.extra.iter().position(|t| t.code == code && t.value.parse::<f64>() == Ok(value)) else { return false };
+        normalized.extra.remove(index);
+    }
+    diff_ser(a, &normalized, n).is_empty()
+}
+
+/// Rewriting the visual style dictionary can renumber a viewport's group 348.
+/// Count it as a handle change only if both references resolve to the same named
+/// style and nothing else in the viewport changed. Unresolved IDs are not proof.
+fn viewport_style_renumbered(a: &cadcraft_doc::Viewport, b: &cadcraft_doc::Viewport, ctx: &Ctx) -> bool {
+    if a.extra.len() != b.extra.len() {
+        return false;
+    }
+    let mut normalized = a.clone();
+    let mut changed = false;
+    for (x, y) in normalized.extra.iter_mut().zip(&b.extra) {
+        if x == y {
+            continue;
+        }
+        if x.code != 348 || y.code != 348 {
+            return false;
+        }
+        let role = |d: &Drawing, value: &str| Handle::parse_hex(value).and_then(|h| d.foreign.handles.get(&h)).cloned();
+        let Some(key) = role(ctx.a, &x.value) else { return false };
+        if key.0 != "NOD/ACAD_VISUALSTYLE" || key.1.is_empty() || role(ctx.b, &y.value).as_ref() != Some(&key) {
+            return false;
+        }
+        x.value.clone_from(&y.value);
+        changed = true;
+    }
+    changed && normalized == *b
 }
 
 fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut Out) {
@@ -838,6 +945,8 @@ fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut 
             if !p.is_empty() {
                 let category = match (&x.kind, &y.kind) {
                     (EntityKind::Hatch(a), EntityKind::Hatch(b)) if hatch_representation_only(a, b, &norm) => Category::Representation,
+                    (EntityKind::Viewport(a), EntityKind::Viewport(b)) if viewport_default_lighting(a, b, &norm) => Category::Representation,
+                    (EntityKind::Viewport(a), EntityKind::Viewport(b)) if viewport_style_renumbered(a, b, ctx) => Category::Handle,
                     _ => Category::Geometry,
                 };
                 out.push(category, Change::Changed, place.clone(), p.text());
@@ -854,7 +963,7 @@ fn compare_entity(container: &str, x: &Entity, y: &Entity, ctx: &Ctx, out: &mut 
     let mut p = Paths::new(out.opts.max_paths);
     diff_values(&common(x), &common(y), &mut String::new(), &out.norm(), &mut p, 0);
     if !p.is_empty() {
-        out.push(Category::Properties, Change::Changed, place.clone(), p.text());
+        out.push(p.category(Category::Properties), Change::Changed, place.clone(), p.text());
     }
     compare_xdata(&place, &x.common.xdata, &y.common.xdata, out);
     compare_extra(&place, ctx.a.foreign.entities.get(&x.handle), ctx.b.foreign.entities.get(&y.handle), out);
@@ -876,6 +985,36 @@ fn xdata_apps(tags: &[RawTag]) -> Vec<(String, &[RawTag])> {
     v
 }
 
+/// Ignore chunk boundaries only within a contiguous run of well-formed binary groups.
+/// Even a zero-length run must exist on both sides; do not merge across list delimiters.
+fn binary_rechunked(mut a: &[RawTag], mut b: &[RawTag]) -> bool {
+    while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        if x.code != 1004 || y.code != 1004 {
+            if x != y {
+                return false;
+            }
+            a = &a[1..];
+            b = &b[1..];
+            continue;
+        }
+        let count = |s: &[RawTag]| s.iter().take_while(|t| t.code == 1004).count();
+        let (u, v) = (count(a), count(b));
+        let (left, right) = (&a[..u], &b[..v]);
+        if !left.iter().chain(right).all(|t| t.value.len() % 2 == 0 && t.value.bytes().all(|c| c.is_ascii_hexdigit())) {
+            return false;
+        }
+        fn hex(s: &[RawTag]) -> impl Iterator<Item = u8> + '_ {
+            s.iter().flat_map(|t| t.value.bytes()).map(|c| c.to_ascii_uppercase())
+        }
+        if !hex(left).eq(hex(right)) {
+            return false;
+        }
+        a = &a[u..];
+        b = &b[v..];
+    }
+    a.is_empty() && b.is_empty()
+}
+
 fn compare_xdata(place: &str, a: &[RawTag], b: &[RawTag], out: &mut Out) {
     if a.is_empty() && b.is_empty() {
         return;
@@ -889,7 +1028,8 @@ fn compare_xdata(place: &str, a: &[RawTag], b: &[RawTag], out: &mut Out) {
             None => out.push(Category::Xdata, Change::Lost, place, format!("application {label} ({} groups)", ta.len())),
             Some(tb) => {
                 if let Some(d) = tags_diff(ta, tb, out.opts) {
-                    out.push(Category::Xdata, Change::Changed, place, format!("application {label}: {d}"));
+                    let cat = if binary_rechunked(ta, tb) { Category::Representation } else { Category::Xdata };
+                    out.push(cat, Change::Changed, place, format!("application {label}: {d}"));
                 }
             }
         }
@@ -957,7 +1097,7 @@ fn compare_named<T: Serialize + PartialEq>(out: &mut Out, cat: Category, kind: &
             Some(y) => {
                 let p = diff_ser(*x, *y, &out.norm());
                 if !p.is_empty() {
-                    out.push(cat, Change::Changed, place, p.text());
+                    out.push(p.category(cat), Change::Changed, place, p.text());
                 }
             }
         }
@@ -1127,12 +1267,15 @@ fn compare_foreign(a: &Foreign, b: &Foreign, out: &mut Out) {
             out.push(Category::Dictionary, Change::Added, format!("NOD {k}"), format!("entry for {}", h.hex()));
         }
     }
-    // CLASS records.
-    let cb: HashMap<String, &Vec<RawTag>> = b.classes.iter().map(|c| (class_name(c).to_ascii_uppercase(), c)).collect();
-    let ca: HashSet<String> = a.classes.iter().map(|c| class_name(c).to_ascii_uppercase()).collect();
+    // A DXF name can occur more than once with different application classes. Match
+    // occurrences in source order: a last-wins map even reports changes against itself.
+    let mut remaining = BTreeMap::<String, std::collections::VecDeque<_>>::new();
+    for c in &b.classes {
+        remaining.entry(class_name(c).to_ascii_uppercase()).or_default().push_back(c);
+    }
     for c in &a.classes {
         let n = class_name(c);
-        match cb.get(&n.to_ascii_uppercase()) {
+        match remaining.get_mut(&n.to_ascii_uppercase()).and_then(|queue| queue.pop_front()) {
             None => out.push(Category::Class, Change::Lost, format!("CLASS {n}"), String::new()),
             Some(d) => {
                 if let Some(t) = tags_diff(&class_groups(c), &class_groups(d), o) {
@@ -1141,11 +1284,8 @@ fn compare_foreign(a: &Foreign, b: &Foreign, out: &mut Out) {
             }
         }
     }
-    for c in &b.classes {
-        let n = class_name(c);
-        if !ca.contains(&n.to_ascii_uppercase()) {
-            out.push(Category::Class, Change::Added, format!("CLASS {n}"), String::new());
-        }
+    for c in remaining.into_values().flatten() {
+        out.push(Category::Class, Change::Added, format!("CLASS {}", class_name(c)), String::new());
     }
     // Extras of table records, tables and blocks (renamed anonymous blocks by their new name).
     let key_of = |k: &(String, String)| -> (String, String) {

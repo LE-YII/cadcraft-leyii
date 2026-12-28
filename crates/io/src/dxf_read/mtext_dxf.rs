@@ -92,7 +92,7 @@ pub(crate) fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> Strin
 }
 
 /// Encode the contents for a DXF string: a tab as `^I`, a line feed as `^J`, a carriage return
-/// as `^M`, a caret as `^ `; other control characters (which draw nothing) are dropped.
+/// as `^M`, a caret as `^ `; C1 characters used by imported fonts are retained.
 pub(crate) fn encode_contents(s: &str) -> String {
     if !s.chars().any(|c| c == '^' || c.is_control()) {
         return s.to_string();
@@ -104,6 +104,9 @@ pub(crate) fn encode_contents(s: &str) -> String {
             '\t' => out.push_str("^I"),
             '\n' => out.push_str("^J"),
             '\r' => out.push_str("^M"),
+            // C1 codes occur in Chinese MTEXT runs with embedded font switches.
+            // Unlike CR/LF they do not terminate an ASCII DXF group.
+            '\u{80}'..='\u{9f}' => out.push(c),
             c if c.is_control() => {}
             c => out.push(c),
         }

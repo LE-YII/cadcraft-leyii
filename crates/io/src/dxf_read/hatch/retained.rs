@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Handle, Hatch, HatchLoop, Spline, T, Tag, Vec2};
 use cadcraft_doc::{
     Drawing,
-    foreign::{HatchEdge, HatchPath, OpenHatch},
+    foreign::{HatchEdge, HatchPath, OpenHatch, OpenHatchPath},
 };
 
 // Bound the extra storage independently of the tessellator's point budget.
@@ -22,12 +22,15 @@ pub(crate) struct Retained {
 impl Retained {
     pub(crate) fn capture(&mut self, handle: Handle, tags: &[Tag], hatch: &Hatch) {
         let t = T(tags);
-        let open = hatch.associative && hatch.loops.is_empty() && t.i(91) == Some(1);
-        if !open && !hatch.loops.iter().any(|l| l.boundary_flags.unwrap_or_default() & HatchLoop::SAMPLED_CURVE != 0)
-            || t.fd(210, 0.) != 0.
-            || t.fd(220, 0.) != 0.
+        let open = hatch.associative && t.i(91).is_some_and(|n| n > hatch.loops.len() as i64 && n <= 100_000);
+        if !open
+            && !hatch.loops.iter().any(|l| {
+                l.boundary_flags.unwrap_or_default() & (HatchLoop::SAMPLED_CURVE | 128 | 256) != 0
+                    || l.vertices.first().zip(l.vertices.last()).is_some_and(|(a, b)| a.p == b.p)
+            })
+            || !(-1e-9..=1e-9).contains(&t.fd(210, 0.))
+            || !(-1e-9..=1e-9).contains(&t.fd(220, 0.))
             || t.fd(230, 1.) != 1.
-            || !open && t.i(91) != Some(hatch.loops.len() as i64)
         {
             return;
         }
@@ -35,32 +38,58 @@ impl Retained {
         let Some(rest) = tags.get(start + 1..) else { return };
         let Some(end) = rest.iter().position(|t| t.code == 75) else { return };
         let Some(data) = rest.get(..end) else { return };
-        if open {
-            if data.len() <= MAX_ITEMS.saturating_sub(self.items)
-                && let Some((flag, path)) = data.split_first()
-                && flag.code == 92
-                && matches!(flag.i64(), 32 | 33 | 48 | 49)
-                && let Some((edges, sources)) = Groups(path.iter()).edges(true)
-            {
-                self.items += data.len();
-                self.open.insert(handle, OpenHatch { flags: flag.i64(), edges, sources, elevation: hatch.elevation });
+        // Open paths are absent from the editable loops. Align only when every
+        // remaining path was accepted by the display reader.
+        let flags = data.iter().filter(|t| t.code == 92).map(Tag::i64);
+        if Some(flags.clone().count() as i64) != t.i(91) || flags.clone().filter(|f| f & 32 == 0).count() != hatch.loops.len() {
+            return;
+        }
+        // A trailing run of open paths may share a single source. Keep all or
+        // none, and snapshot closed siblings so edits cannot revive stale edges.
+        if open && flags.clone().take(hatch.loops.len()).all(|f| f & 32 == 0) {
+            let cost = hatch.loops.iter().fold(data.len(), |n, l| n.saturating_add(l.vertices.len()).saturating_add(l.sources.len()));
+            if cost <= MAX_ITEMS.saturating_sub(self.items) {
+                let paths = data
+                    .split(|t| t.code == 92)
+                    .skip(1)
+                    .zip(flags.clone())
+                    .skip(hatch.loops.len())
+                    .map(|(path, flags)| {
+                        if !matches!(flags, 32 | 33 | 48 | 49) {
+                            return None;
+                        }
+                        let (edges, sources) = Groups(path.iter()).edges(true)?;
+                        Some(OpenHatchPath { flags, edges, sources })
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(paths) = paths
+                    && paths.iter().any(|p| !p.sources.is_empty())
+                {
+                    self.items += cost;
+                    self.open.insert(handle, OpenHatch { paths, closed: hatch.loops.clone(), elevation: hatch.elevation });
+                }
             }
-            return;
         }
-        if data.iter().filter(|t| t.code == 92).count() != hatch.loops.len() {
-            return;
-        }
-        for (index, (path, boundary)) in data.split(|t| t.code == 92).skip(1).zip(&hatch.loops).enumerate() {
-            let cost = path.len().saturating_add(boundary.vertices.len());
+        let paths = data.split(|t| t.code == 92).skip(1).zip(flags).filter_map(|(p, f)| (f & 32 == 0).then_some(p));
+        for (index, (path, boundary)) in paths.zip(&hatch.loops).enumerate() {
+            let cost = path.len();
             if cost > MAX_ITEMS.saturating_sub(self.items)
-                || boundary.boundary_flags.unwrap_or_default() & HatchLoop::SAMPLED_CURVE == 0
+                || boundary.boundary_flags.unwrap_or_default() & 2 != 0
                 || !boundary.vertices.iter().all(|v| v.p.is_finite() && v.bulge.is_finite())
             {
                 continue;
             }
             if let Some((edges, _)) = Groups(path.iter()).edges(false) {
+                // One closed spline can have thousands of samples for only a few
+                // control points. Avoid a second copy of every display vertex.
+                let compact = boundary.vertices.len() > 256 && matches!(edges.as_slice(), [HatchEdge::Spline { .. }]);
+                let cost = cost.saturating_add(if compact { 0 } else { boundary.vertices.len() });
+                if cost > MAX_ITEMS.saturating_sub(self.items) {
+                    continue;
+                }
                 self.items += cost;
-                self.paths.entry(handle).or_default().insert(index, HatchPath { vertices: boundary.vertices.clone(), edges });
+                let vertices = (!compact).then(|| boundary.vertices.clone());
+                self.paths.entry(handle).or_default().insert(index, HatchPath { vertices, edges });
             }
         }
     }
@@ -92,7 +121,7 @@ impl Groups<'_> {
     }
     fn edges(mut self, open: bool) -> Option<(Vec<HatchEdge>, Vec<Handle>)> {
         let mut edges = Vec::new();
-        let mut has_sampled_curve = false;
+
         for _ in 0..self.count(93)? {
             edges.push(match self.count(72)? {
                 1 => HatchEdge::Line(self.point(10)?, self.point(11)?),
@@ -110,7 +139,7 @@ impl Groups<'_> {
                     if !length.is_finite() || length <= 0. {
                         return None;
                     }
-                    has_sampled_curve = true;
+
                     HatchEdge::Ellipse {
                         center,
                         major,
@@ -122,7 +151,8 @@ impl Groups<'_> {
                 }
                 4 => {
                     let degree = self.count(94)?;
-                    if !(1..=10).contains(&degree) || self.count(73)? != 0 || self.count(74)? != 0 {
+                    let rational = self.count(73).filter(|v| *v <= 1)? != 0;
+                    if !(1..=10).contains(&degree) || self.count(74)? != 0 {
                         return None;
                     }
                     let nk = self.count(95)?;
@@ -131,8 +161,15 @@ impl Groups<'_> {
                         return None;
                     }
                     let knots = (0..nk).map(|_| self.number(40)).collect::<Option<Vec<_>>>()?;
-                    let control = (0..nc).map(|_| self.point(10)).collect::<Option<Vec<_>>>()?;
-                    let spline = Spline { degree, knots, control, ..Default::default() };
+                    let mut control = Vec::new();
+                    let mut weights = Vec::new();
+                    for _ in 0..nc {
+                        control.push(self.point(10)?);
+                        if rational {
+                            weights.push(self.number(42).filter(|w| *w > 0.)?);
+                        }
+                    }
+                    let spline = Spline { degree, knots, control, weights, ..Default::default() };
                     if !spline.is_valid() || spline.domain().0 >= spline.domain().1 {
                         return None;
                     }
@@ -140,8 +177,8 @@ impl Groups<'_> {
                     if matches!(self.0.as_slice(), [a,b,..] if a.code == 97 && matches!(b.code, 72 | 97)) && self.count(97)? != 0 {
                         return None;
                     }
-                    has_sampled_curve = true;
-                    HatchEdge::Spline { degree, knots: spline.knots, control: spline.control }
+
+                    HatchEdge::Spline { degree, knots: spline.knots, weights: spline.weights, control: spline.control }
                 }
                 _ => return None,
             });
@@ -151,9 +188,9 @@ impl Groups<'_> {
             return None;
         }
         if !open {
-            return has_sampled_curve.then_some((edges, Vec::new()));
+            return (!edges.is_empty()).then_some((edges, Vec::new()));
         }
-        if edges.is_empty() || !(1..=super::MAX_HATCH_SOURCES).contains(&sources) {
+        if edges.is_empty() || sources > super::MAX_HATCH_SOURCES {
             return None;
         }
         let handles = self.0.map(|t| Handle::parse_hex(&t.str()).filter(|h| h.0 != 0)).collect::<Option<Vec<_>>>()?;

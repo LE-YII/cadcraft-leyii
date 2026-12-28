@@ -562,7 +562,15 @@ mod native {
                 _ => None,
             })
             .collect();
-        if contents.is_empty() {
+        // The DXF adapter omits layer material references in both directions.
+        let materials: std::collections::HashMap<_, _> = doc
+            .layers
+            .iter()
+            .filter(|l| matches!(doc.objects.get(&l.material), Some(acadrust::objects::ObjectType::Material(_))))
+            .map(|l| (l.handle.value(), l.material.value()))
+            .collect();
+        let (mut layer, mut material) = (false, None);
+        if contents.is_empty() && materials.is_empty() {
             return Ok(());
         }
         let dxf = std::mem::take(&mut out.buf);
@@ -570,14 +578,30 @@ mod native {
         let (mut mtext, mut text, mut written) = (false, None, false);
         while let Some(code) = lines.next() {
             let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
+            if matches!(code.trim_ascii(), b"0" | b"1001")
+                && let Some(h) = material.take()
+            {
+                write!(out, "347\r\n{h:X}\r\n")?;
+            }
             match code.trim_ascii() {
+                b"5" if layer => {
+                    material = std::str::from_utf8(value.trim_ascii())
+                        .ok()
+                        .and_then(|s| u64::from_str_radix(s, 16).ok())
+                        .and_then(|h| materials.get(&h).copied());
+                }
+                b"347" if layer => material = None,
                 b"0" => {
+                    layer = value.trim_ascii() == b"LAYER";
                     mtext = value.trim_ascii() == b"MTEXT";
                     text = None;
                     written = false;
                 }
                 b"5" if mtext => {
-                    text = std::str::from_utf8(value.trim_ascii()).ok().and_then(|s| u64::from_str_radix(s, 16).ok()).and_then(|h| contents.get(&h));
+                    text = std::str::from_utf8(value.trim_ascii())
+                        .ok()
+                        .and_then(|s| u64::from_str_radix(s, 16).ok())
+                        .and_then(|h| contents.get(&h));
                 }
                 b"101" => mtext = false,
                 b"1" | b"3" if mtext && text.is_some() => {
@@ -1332,7 +1356,7 @@ mod native {
         orphans.len()
     }
 
-    /// The old fixed-property layout cannot be written faithfully as DWG 2007 (#3240).
+    /// Identify fixed-property styles for legacy version markers and verification (#3240).
     /// Inspect the original tags: an explicitly present zero 176/177 group is still modern.
     pub(super) fn fixed_visualstyles(dxf: &[u8], doc: &acadrust::CadDocument) -> Result<std::collections::HashSet<acadrust::Handle>, String> {
         use acadrust::objects::ObjectType;
@@ -2314,7 +2338,7 @@ mod native {
 
     // The pre-2018 DXF reader merges ACAD_MLATT lines and deletes their dictionaries.
     // The DWG encoder for those versions cannot emit the merged form. Keep the actual
-    // records on a same-version save, protecting only dictionary keys during parsing.
+    // records for any pre-2018 target, protecting only dictionary keys during parsing.
     const LINE_KEY: &str = "ACAD_MLATT";
     const TEMP_KEY: &str = "CCAD_MLATT";
 
@@ -2416,11 +2440,16 @@ mod native {
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let mut data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
         let split =
-            if version == kept && version.is_some_and(|v| v < acadrust::DxfVersion::AC1032) { protect_split_attributes(&mut data)? } else { 0 };
+            if version.is_some_and(|v| v < acadrust::DxfVersion::AC1032) { protect_split_attributes(&mut data)? } else { 0 };
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        if version.unwrap_or(doc.version) >= acadrust::DxfVersion::AC1021 {
+            restore_layer_materials(dxf,&mut doc);
+        }
         restore_split_attributes(&mut doc, split)?;
+        restore_dimension_graphics(dxf, &mut doc)?;
+        restore_table_text(dxf, &mut doc)?;
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2431,9 +2460,11 @@ mod native {
         }
         let fixed_styles = guarded(AssertUnwindSafe(|| fixed_visualstyles(dxf, &doc)))
             .map_err(|()| "the DXF visual style inspection failed on this file".to_string())??;
-        // CADCraft: only the same-version, class-preserving route is eligible. Keep
-        // the upstream omissions for unknown source versions and conversions.
+        // Same-version saves require strict preservation, including dictionary links.
         let same_legacy = kept == Some(doc.version) && matches!(doc.version.version_code(), 1015 | 1018 | 1021 | 1024);
+        // Compatibility exports may supply proxies for AC1021 only when the bridge
+        // retained an unambiguous class table. Require the full legacy verification.
+        let verify_proxies = same_legacy || (doc.version.version_code() == 1021 && kept.is_some() && !numbers.is_empty());
         let mut check = false;
         // The fix-ups run on the third-party reader's document, so a panic in one is an error, not a crash.
         let mut margin_error: Option<String> = None;
@@ -2443,14 +2474,17 @@ mod native {
             // 468b9d8 remaps legacy proxy class numbers (acadrust #318). Never
             // fall back to name matching if a legacy source table is invalid.
             let restored = match source {
-                Some(source) if same_legacy || doc.version >= acadrust::DxfVersion::AC1027 => {
+                Some(source) if verify_proxies || doc.version >= acadrust::DxfVersion::AC1027 => {
                     super::proxy_transport::restore_classes(&mut doc, source)
                 }
                 _ => None,
             };
-            if same_legacy && (!numbers.is_empty() || restored.is_some_and(|n| n != (0, 0))) {
+            if verify_proxies && (!numbers.is_empty() || restored.is_some_and(|n| n != (0, 0))) {
                 if restored != Some((0, 0)) || super::legacy_check::proxy_count(&doc) != numbers.len() {
                     return Err("DWG: could not restore every legacy proxy class".into());
+                }
+                if doc.version.version_code() == 1021 && (same_legacy || records.is_empty()) {
+                    super::proxy_transport::legacy_copy_classes(&mut doc, &numbers, same_legacy)?;
                 }
                 check = true;
             }
@@ -2468,8 +2502,9 @@ mod native {
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
             // #376: the down-level marker now precedes existing ACAD xdata as a pair.
-            let mut unwritten = if same_legacy && !fixed_styles.is_empty() {
-                check = true;
+            let mut unwritten = if kept.is_some() && !fixed_styles.is_empty() {
+                // Reuse existing proxy checks; do not force a drawing-wide read for a style-only export.
+                check |= same_legacy;
                 drop_unwritable(&mut doc, &Default::default())
             } else {
                 drop_unwritable(&mut doc, &fixed_styles)
@@ -2489,15 +2524,233 @@ mod native {
         if let Some(e) = margin_error {
             return Err(e);
         }
-        let classes = super::records::restore(&mut doc, records)?;
-        let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
+        let (classes, known_nulls) = super::records::restore(&mut doc, records)?;
+        guarded(AssertUnwindSafe(|| keep_empty_binary(&mut doc))).map_err(|()| "DWG: failed to encode binary XDATA".to_string())??;
+        let mut dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
+        // AC21 alone hardcodes 1252 in the unprotected preamble, outside the RS/CRC pages.
+        // Use the same code-page mapping as the other writers. The text streams stay UTF-16.
+        if doc.version == acadrust::DxfVersion::AC1021 && dwg.starts_with(b"AC1021") {
+            let index = acadrust::io::dxf::code_page::dwg_code_page_index(&doc.header.code_page);
+            let field = dwg.get_mut(0x13..0x15).ok_or("DWG: truncated AC21 preamble")?;
+            if field == 30u16.to_le_bytes() { field.copy_from_slice(&index.to_le_bytes()); }
+        }
+        let mut unwritten = unwritten;
         if check || !records.is_empty() {
-            guarded(AssertUnwindSafe(|| super::records::verify(&doc, &dwg, check.then_some(&fixed_styles), !records.is_empty(), &classes)))
+            let changed = guarded(AssertUnwindSafe(|| super::records::verify(&doc, &dwg, check.then_some(&fixed_styles), !records.is_empty(), &classes, verify_proxies && !same_legacy, known_nulls)))
                 .map_err(|()| "DWG: candidate readback failed".to_string())??;
+            if changed { unwritten.insert("PROXY_DICTIONARY_LINKS_CHANGED".into(), 1); }
         }
         Ok((dwg, unwritten))
+    }
+
+    // The pinned EED encoder iterates data.chunks(255), which emits nothing for
+    // an empty binary item. Keep its position in entity/block XDATA. Encode each
+    // intervening run with the normal target-version writer, not source bytes.
+    fn keep_empty_binary(doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        use acadrust::io::dwg::dwg_stream_writers::object_writer::DwgObjectWriter;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let empty = |v: &XDataValue| matches!(v, XDataValue::BinaryData(data) if data.is_empty());
+        let mut writer = None;
+        let mut blocks = Vec::new();
+        // entities() excludes the structural BLOCK and ENDBLK markers.
+        let markers = doc.block_records.iter().flat_map(|b| [b.block_entity_handle, b.block_end_handle]).filter_map(|h| doc.get_entity(h));
+        for entity in doc.entities().chain(markers) {
+            let handle = entity.common().handle;
+            let data = &entity.common().extended_data;
+            for record in data.records().iter().filter(|r| r.values.iter().any(empty)) {
+                let Some(app) = doc.app_ids.get(&record.application_name) else { continue };
+                let app = app.handle.value();
+                if data.raw_dwg_eed.iter().any(|(id, _)| *id == app) {
+                    continue;
+                }
+                if writer.is_none() {
+                    writer = Some(DwgObjectWriter::new(doc).map_err(|e| format!("DWG XDATA: {e}"))?);
+                }
+                let mut bytes = Vec::new();
+                for (i, run) in record.values.split(empty).enumerate() {
+                    if i != 0 {
+                        bytes.extend_from_slice(&[4, 0]);
+                    }
+                    if !run.is_empty() {
+                        let mut part = ExtendedDataRecord::new(&record.application_name);
+                        part.values = run.to_vec();
+                        let (_, encoded) = writer.as_ref().and_then(|w| w.encode_xdata_record(&part)).ok_or("DWG: invalid XDATA run")?;
+                        bytes.extend_from_slice(&encoded);
+                    }
+                    if bytes.len() > i16::MAX as usize {
+                        return Err("DWG: oversized XDATA record".into());
+                    }
+                }
+                blocks.push((handle, app, bytes));
+            }
+        }
+        drop(writer);
+        for (handle, app, bytes) in blocks {
+            let entity = doc.get_entity_mut(handle).ok_or("DWG: missing XDATA owner")?;
+            entity.common_mut().extended_data.raw_dwg_eed.push((app, bytes));
+        }
+        Ok(())
+    }
+
+    // Scan the ASCII table prefix only. Resolve both ends against the imported document,
+    // never attach a dangling reference or substitute a different object class.
+    fn restore_layer_materials(dxf: &[u8], doc: &mut acadrust::CadDocument) {
+        let mut refs = std::collections::HashMap::new();
+        let limit = doc.layers.iter().count();
+        let mut lines = dxf.split(|b| *b == b'\n');
+        let (mut layer, mut handle) = (false, None);
+        while let (Some(code), Some(value)) = (lines.next(), lines.next()) {
+            let val = value.trim_ascii();
+            let id = || std::str::from_utf8(val).ok().and_then(|s| u64::from_str_radix(s, 16).ok()).map(acadrust::Handle::new);
+            match code.trim_ascii() {
+                b"0" if matches!(val, b"BLOCK" | b"ENDBLK") => break,
+                b"0" => {
+                    layer = val == b"LAYER";
+                    handle = None;
+                }
+                b"5" if layer => handle = id(),
+                b"347" if layer => {
+                    if let (Some(h), Some(m)) = (handle, id())
+                        && matches!(doc.objects.get(&m), Some(acadrust::objects::ObjectType::Material(_)))
+                        && refs.len() < limit
+                    {
+                        refs.insert(h, m);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for l in doc.layers.iter_mut() {
+            if let Some(&m) = refs.get(&l.handle) {
+                l.material = m;
+            }
+        }
+    }
+
+    // An older table's linked content can replace generated cell values with
+    // Unknown during DXF import. Only repair empty scalar slots in our own
+    // row-major stream, including unresolved field caches. Keep field links and types intact.
+    fn restore_table_text(dxf: &[u8], doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        use acadrust::entities::{
+            EntityType,
+            table::{CellValue, CellValueType, TableCellContentType},
+        };
+        if !doc.entities().any(|e| matches!(e, EntityType::Table(_))) {
+            return Ok(());
+        }
+        let mut table = false;
+        let mut handle = None;
+        let mut cells = Vec::<String>::new();
+        let mut app = false;
+        craft_dxf::visit_with_limit(dxf, dxf.len(), |tag| {
+            if tag.code == 0 {
+                table = tag.str_ref() == Some("ACAD_TABLE");
+                handle = None;
+                cells.clear();
+                app = false;
+            } else if table {
+                match tag.code {
+                    5 => handle = tag.str_ref().and_then(|v| u64::from_str_radix(v.trim(), 16).ok()).map(acadrust::Handle::new),
+                    171 if cells.len() < 1_000_000 => cells.push(String::new()),
+                    171 | 301 | 344 => table = false,
+                    1 | 2 => {
+                        if let (Some(cell), Some(text)) = (cells.last_mut(), tag.str_ref()) {
+                            cell.push_str(text);
+                        }
+                    }
+                    1001 => app = tag.str_ref() == Some("CADCRAFT"),
+                    1000 if app => {
+                        table = false;
+                        if tag.str_ref() != Some("TABLE") {
+                            return;
+                        }
+                        let Some(EntityType::Table(t)) = handle.and_then(|h| doc.get_entity_mut(h)) else { return };
+                        if t.rows.iter().map(|r| r.cells.len()).sum::<usize>() != cells.len() {
+                            return;
+                        }
+                        for (cell, text) in t.rows.iter_mut().flat_map(|r| &mut r.cells).zip(&cells) {
+                            if let [c] = cell.contents.as_mut_slice()
+                                && matches!(c.content_type, TableCellContentType::Value | TableCellContentType::Field)
+                                && c.value.value_type == CellValueType::Unknown
+                                && c.value.text.is_empty()
+                                && c.field_handle.is_none()
+                                && c.block_handle.is_none()
+                                && !text.is_empty()
+                            {
+                                c.value = CellValue::text(text);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .map_err(|e| format!("DXF: cannot read table text ({e})"))
+    }
+
+    /// The extended dimension reader consumes the dimension fields but omits the
+    /// AcDbEntity preview. Restore only that subclass, never arbitrary 310 payloads.
+    fn restore_dimension_graphics(dxf: &[u8], doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        use acadrust::entities::{Dimension, EntityType};
+        let extended = |e: &EntityType| matches!(e, EntityType::Dimension(d) if matches!(d.as_ref(), Dimension::LargeRadial(_) | Dimension::Arc(_)));
+        if !doc.entities().any(extended) {
+            return Ok(());
+        }
+        let mut candidate = false;
+        let mut common = false;
+        let mut handle = None;
+        let mut size = None;
+        let mut bytes = Vec::new();
+        let mut invalid = false;
+        craft_dxf::visit_with_limit(dxf, dxf.len(), |tag| {
+            if invalid {
+                return;
+            }
+            if tag.code == 0 || (candidate && tag.code == 100) {
+                if let Some(len) = size.take().filter(|n| *n != 0) {
+                    let Some(entity) = handle.and_then(|h| doc.get_entity_mut(h)).filter(|e| extended(e)) else {
+                        invalid = true;
+                        return;
+                    };
+                    if bytes.len() != len || entity.common().graphic_data.as_ref().is_some_and(|g| g != &bytes) {
+                        invalid = true;
+                        return;
+                    }
+                    entity.common_mut().graphic_data = Some(std::mem::take(&mut bytes));
+                }
+                if tag.code == 0 {
+                    candidate = matches!(tag.str_ref(), Some("LARGE_RADIAL_DIMENSION" | "ARC_DIMENSION"));
+                    handle = None;
+                }
+                common = tag.code == 100 && tag.str_ref() == Some("AcDbEntity");
+            } else if candidate && tag.code == 5 {
+                handle = tag.str_ref().and_then(|v| u64::from_str_radix(v.trim(), 16).ok()).map(acadrust::Handle::new);
+            } else if common && matches!(tag.code, 92 | 160) {
+                let len = usize::try_from(tag.i64()).ok().filter(|n| *n <= dxf.len());
+                invalid = len.is_none() || size.is_some();
+                size = len;
+            } else if common && tag.code == 310 && let Some(len) = size {
+                let hex = tag.str_ref().unwrap_or_default().as_bytes();
+                let (pairs, rest) = hex.as_chunks::<2>();
+                if !rest.is_empty() || pairs.len() > len.saturating_sub(bytes.len()) {
+                    invalid = true;
+                    return;
+                }
+                for &[hi, lo] in pairs {
+                    let (Some(a), Some(b)) = (char::from(hi).to_digit(16), char::from(lo).to_digit(16)) else {
+                        invalid = true;
+                        return;
+                    };
+                    bytes.push(((a << 4) | b) as u8);
+                }
+            }
+        }).map_err(|e| format!("DXF: cannot read dimension previews ({e})"))?;
+        if invalid || size.is_some() {
+            return Err("DXF: cannot preserve an extended dimension preview".into());
+        }
+        Ok(())
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
@@ -4987,8 +5240,10 @@ mod bridge {
         }
         let default = dxf_to_dwg(&original).unwrap();
         assert_eq!(version(&default).as_deref(), Some("AC1021"));
-        let (_, report) = dxf_to_dwg_kept_noted(source.replace("AC1021", "AC1015").as_bytes(), "AC1021", "AC1032").unwrap();
-        assert_eq!(report.get("VISUALSTYLE"), Some(&1), "final target, not kept/source version, selects the omission");
+        let (dwg, report) = dxf_to_dwg_kept_noted(source.replace("AC1021", "AC1015").as_bytes(), "AC1021", "AC1032").unwrap();
+        assert!(!report.contains_key("VISUALSTYLE"));
+        let saved = acadrust::DwgReader::from_stream(Cursor::new(dwg)).read().unwrap();
+        assert!(saved.objects.values().any(|o| matches!(o, ObjectType::VisualStyle(s) if s.description == "Fixed")));
         let newer = source.replace("AC1021", "AC1032").into_bytes();
         let (dwg, report) = dxf_to_dwg_noted(&newer, "AC1032").unwrap();
         assert!(report.is_empty());

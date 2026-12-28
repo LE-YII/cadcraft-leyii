@@ -271,11 +271,16 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
 }
 
-/// About window with About, Contributors and Models tabs, version, licence and project links.
+/// About window with About, Contributors and Models tabs, version, licence and project repository.
 fn about(ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let tab_id = egui::Id::unique("about_tab");
-    egui::Window::new(crate::tl!("About CADCraft"))
+    // Keep inflected translations intact (e.g. Finnish “CADCraftista”).
+    let localized_about_title = match crate::tl!("About CADCraft") {
+        "About CADCraft" => format!("About {}", crate::os_window::caption()),
+        translated => translated.to_owned(),
+    };
+    egui::Window::new(localized_about_title)
         .id(egui::Id::unique("About CADCraft"))
         .open(open)
         .default_size(vec2(820.0, 420.0))
@@ -296,13 +301,14 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 2 => crate::credits::models_ui(ui),
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
-                    ui.heading(crate::os_window::drawn_name());
+                    ui.heading(crate::os_window::caption());
                     ui.label(crate::tf!("Version {version}", version = build_version()));
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
-                    ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));
-                    ui.hyperlink_to("getartcraft.com/apps/cadcraft", "https://getartcraft.com/apps/cadcraft");
-                    ui.hyperlink_to(crate::tl!("Join us on Discord"), "https://discord.gg/artcraft");
+                    ui.label(
+                        RichText::new(crate::tl!("This independent fork builds on CADCraft by the ArtCraft team and community.")).color(t.text_dim),
+                    );
+                    ui.hyperlink("https://github.com/LE-YII/cadcraft-leyii");
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.")).small().color(t.text_faint));
                 }

@@ -54,6 +54,7 @@ fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep
     // locked picture would leave its space while still locked. Retain only copies, which the
     // lock allows. A block reference whose definition holds a locked picture is a parent.
     if keep != Keep::Retain {
+        crate::cmd::proxy::require_erase(d, hs)?;
         let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
         if !locked.is_empty() {
             return Err(crate::image_lock::refusal(&locked));

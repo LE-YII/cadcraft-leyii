@@ -90,6 +90,24 @@ is justified only for explicitly concurrent independent builds.
 - Treat file/control inputs as untrusted: checked access/arithmetic, finite
   geometry, bounded allocations/loops and block recursion. Keep engine panic
   guards, drawing rollback, undo/redo and constraint/associativity updates.
+- **DWG compatibility scope (CADCraft-leyii):** For downgrades, prioritize
+  standard AutoCAD entities, text, dimensions, blocks, layouts and display.
+  Test for missing or changed standard geometry separately from opaque plug-in
+  records. Do not implement proprietary rendering (e.g. TCH walls or openings)
+  or treat missing plug-in-only previews as native CAD display regressions.
+  Ordinary SAVEAS should keep supported proxy records before considering a
+  picture. Never flatten plug-in entities automatically just because they have
+  a drawable preview. Picture blocks are for explicit graphics export only.
+  Cross-version plug-in fidelity is not required; report losses in compatibility
+  copies and never silently overwrite the original with a destructive conversion.
+- **Same-version saves:** After edits or deletions of ordinary entities, untouched
+  plug-in objects must remain readable by their originating application (e.g.
+  Tianzheng). Preserve payloads, classes, proxy graphics, XDATA, dictionaries,
+  handles and dependencies, including records without visible references.
+  Save is not PURGE. Respect proxy edit permissions; never replace the original
+  with preview geometry. Refuse unsafe overwrite. Test edit/delete/save/reopen;
+  internal checks alone do not prove compatibility in the originating plug-in.
+  Respect the user's supported DWG version preference; no full reread on every save.
 - Preserve unknown DXF data and handles. DWG conversion has documented fidelity
   and decoder-memory limits; do not claim lossless round-trips or that
   `catch_unwind` catches allocation aborts. Do not silence failures with defaults.

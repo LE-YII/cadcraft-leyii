@@ -37,8 +37,12 @@ pub(crate) fn saved_view(d: &Drawing) -> Option<Drawing> {
     }
     // The linetypes of its layers stay too: a LAYER record names one that the file must have
     // (a DWG keeps the reference by handle, and falls back to Continuous without it).
-    v.linetypes.retain(|t| !dependent(&t.name) || v.layers.iter().any(|l| l.linetype.eq_ignore_ascii_case(&t.name)));
-    v.text_styles.retain(|t| !dependent(&t.name));
+    // Distinguish records filed by the host from transient symbols appended by
+    // resolving an external drawing. Only the former own host handles/XDATA.
+    let filed: std::collections::HashSet<_> = d.foreign.handles.values().filter(|(k, _)| matches!(k.as_str(), "STYLE" | "LTYPE")).collect();
+    let host = |kind: &str, name: &str| filed.contains(&(kind.to_string(), name.to_ascii_uppercase()));
+    v.linetypes.retain(|t| !dependent(&t.name) || host("LTYPE", &t.name) || v.layers.iter().any(|l| l.linetype.eq_ignore_ascii_case(&t.name)));
+    v.text_styles.retain(|t| !dependent(&t.name) || host("STYLE", &t.name));
     v.dim_styles.retain(|t| !dependent(&t.name));
     v.mleader_styles.retain(|t| !dependent(&t.name));
     v.table_styles.retain(|t| !dependent(&t.name));

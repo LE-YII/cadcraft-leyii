@@ -429,7 +429,18 @@ pub(crate) fn decode(
         }
         K::Linetype => {
             let h = t.str().trim().to_ascii_uppercase();
-            if h.is_empty() || h == "0" { Value::String(String::new()) } else { Value::String(ltypes.get(&h)?.clone()) }
+            if h.is_empty() || h == "0" {
+                Value::String(String::new())
+            } else {
+                let name = ltypes.get(&h)?;
+                Value::String(if name.eq_ignore_ascii_case("ByLayer") {
+                    "ByLayer".into()
+                } else if name.eq_ignore_ascii_case("ByBlock") {
+                    "ByBlock".into()
+                } else {
+                    name.clone()
+                })
+            }
         }
         K::Angle => serde_json::json!(jog_degrees(t.f64())?),
     })

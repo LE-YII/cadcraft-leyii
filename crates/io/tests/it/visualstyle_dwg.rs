@@ -29,7 +29,7 @@ fn source(version: &str) -> String {
 }
 
 #[test]
-fn legacy_visualstyles_are_preserved_in_2007_but_not_downgraded_to_it() {
+fn legacy_visualstyles_survive_same_version_and_downgrade_to_2007() {
     cadcraft_io::dwg_worker::allow_in_process();
     for from in ["AC1021", "AC1024"] {
         let drawing = cadcraft_io::read_dxf(source(from).as_bytes()).unwrap();
@@ -46,10 +46,7 @@ fn legacy_visualstyles_are_preserved_in_2007_but_not_downgraded_to_it() {
                 .iter()
                 .any(|object| object.kind == "VISUALSTYLE" && object.tags.iter().any(|tag| tag.code == 2 && tag.value.starts_with("Synthetic")));
             assert_eq!(report, cadcraft_io::dwg_compat_lost(&drawing, version));
-            if version == Version::R2007 && from != version.code() {
-                assert_eq!(report.get("VISUALSTYLE"), Some(&styles()));
-                assert!(!retained);
-            } else {
+            {
                 assert!(!report.contains_key("VISUALSTYLE"));
                 assert!(retained);
                 if version == Version::R2007 {
@@ -92,11 +89,11 @@ fn orphaned_legacy_visualstyles_are_not_reported_as_compatibility_omissions() {
     let (bytes, report) = cadcraft_io::write_noted(&drawing, "styles.dwg", &options).unwrap();
     let back = cadcraft_io::read(&bytes, "styles.dwg").unwrap();
     assert!(back.model.iter().any(|entity| matches!(entity.kind, EntityKind::Line(_))));
-    // Only the still-owned style is in the saved view: it is omitted and counted
-    // (1). The orphan is not counted by either path.
-    assert_eq!(cadcraft_io::dwg_compat_lost(&drawing, Version::R2007).get("VISUALSTYLE"), Some(&1));
-    assert_eq!(report.get("VISUALSTYLE"), Some(&1));
-    // Nor by a DXF: no version keeps it, so 2010 is no way to save it.
+    // The owned style survives; an orphan is not part of the output view.
+    assert!(!cadcraft_io::dwg_compat_lost(&drawing, Version::R2007).contains_key("VISUALSTYLE"));
+    assert!(!report.contains_key("VISUALSTYLE"));
+    assert_eq!(back.foreign.objects.iter().filter(|o| o.kind == "VISUALSTYLE").count(), 1);
+    // The R2018 DXF path still cannot represent this layout.
     assert_eq!(cadcraft_io::dxf_compat_lost(&drawing, Version::R2018).get("VISUALSTYLE"), Some(&1));
 }
 

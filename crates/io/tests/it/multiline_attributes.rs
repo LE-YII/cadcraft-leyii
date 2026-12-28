@@ -400,8 +400,8 @@ fn split_legacy_attributes_keep_their_lines_and_extension_dictionaries() {
     let key = cadcraft_doc::Handle(0x31);
     let dict = d.foreign.entities[&key].xdict.unwrap();
     let default = definition(&d).text.value.clone();
-    let opts = SaveOptions { version: Some(Version::R2013), binary: false };
-    for _ in 0..2 {
+    for version in [Version::R2013, Version::R2007, Version::R2007] {
+        let opts = SaveOptions { version: Some(version), binary: false };
         let saved = cadcraft_io::write_with(&d, "split.dwg", &opts).unwrap();
         d = cadcraft_io::read(&saved, "split.dwg").unwrap();
         assert_eq!(definition(&d).text.value, default);

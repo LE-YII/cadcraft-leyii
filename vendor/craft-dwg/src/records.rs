@@ -58,7 +58,8 @@ fn text(out: &mut Vec<u8>, s: &str) -> Option<()> {
 pub(super) fn pack(doc: &CadDocument) -> Option<Vec<u8>> {
     let s = &doc.summary_info;
     let classes = classes::captured(doc)?;
-    if doc.file_dependencies.is_empty() && *s == SummaryInfo::default() && classes.is_empty() {
+    let slots = if doc.version.version_code() == 1021 { super::legacy_check::null_slots(doc)? } else { Vec::new() };
+    if doc.file_dependencies.is_empty() && *s == SummaryInfo::default() && classes.is_empty() && slots.is_empty() {
         return Some(Vec::new());
     }
     if s.custom_properties.len() >= PROPERTY_LIMIT || doc.file_dependencies.len() > MAX_FILES {
@@ -91,6 +92,11 @@ pub(super) fn pack(doc: &CadDocument) -> Option<Vec<u8>> {
         }
     }
     classes::write(&mut out, &classes)?;
+    if !slots.is_empty() {
+        if out.len().checked_add(slots.as_flattened().len())? > MAX_BYTES { return None; }
+        out[1] = b'3';
+        out.extend_from_slice(slots.as_flattened());
+    }
     (out.len() <= MAX_BYTES).then_some(out)
 }
 
@@ -112,14 +118,16 @@ impl Input<'_> {
     }
 }
 
-struct Snapshot {
+struct Snapshot<'a> {
+    slots: &'a [u8],
     summary: SummaryInfo,
     files: Vec<FileDependency>,
     classes: Vec<DxfClass>,
 }
 
-fn unpack(bytes: &[u8]) -> Option<Snapshot> {
-    let mut input = Input(bytes.strip_prefix(b"D2")?);
+fn unpack(bytes: &[u8]) -> Option<Snapshot<'_>> {
+    let extended = bytes.starts_with(b"D3");
+    let mut input = Input(bytes.strip_prefix(if extended { b"D3" } else { b"D2" })?);
     let source = u16::from_le_bytes(input.0.split_off(..2)?.try_into().ok()?);
     if !matches!(source, 1018 | 1021 | 1024 | 1027 | 1032) {
         return None;
@@ -165,12 +173,13 @@ fn unpack(bytes: &[u8]) -> Option<Snapshot> {
         });
     }
     let classes = classes::read(&mut input)?;
-    input.0.is_empty().then_some(Snapshot { summary, files, classes })
+    if extended != !input.0.is_empty() || input.0.len() % 17 != 0 || (extended && source != 1021) { return None; }
+    Some(Snapshot { slots: input.0, summary, files, classes })
 }
 
-pub(super) fn restore(doc: &mut CadDocument, records: &[u8]) -> Result<Vec<DxfClass>, String> {
+pub(super) fn restore(doc: &mut CadDocument, records: &[u8]) -> Result<(Vec<DxfClass>, bool), String> {
     if records.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     if records == PREVIEW_ONLY {
         return Err(PLUGIN_ERROR.into());
@@ -191,7 +200,11 @@ pub(super) fn restore(doc: &mut CadDocument, records: &[u8]) -> Result<Vec<DxfCl
     doc.summary_info = snapshot.summary;
     doc.file_dependencies = snapshot.files;
     classes::restore(doc, &snapshot.classes)?;
-    Ok(snapshot.classes)
+    let known_nulls = !snapshot.slots.is_empty() && doc.version.version_code() == 1021;
+    if known_nulls && super::legacy_check::null_slots(doc).ok_or(INVALID)?.as_flattened() != snapshot.slots {
+        return Err("DWG: proxy null references differ from the original drawing".into());
+    }
+    Ok((snapshot.classes, known_nulls))
 }
 
 /// One strict readback for both the native records and any legacy checks.
@@ -201,7 +214,9 @@ pub(super) fn verify(
     legacy: Option<&HashSet<Handle>>,
     check_records: bool,
     classes: &[DxfClass],
-) -> Result<(), String> {
+    compatible: bool,
+    known_nulls: bool,
+) -> Result<bool, String> {
     if bytes.len() > super::Limits::DEFAULT.max_dwg_bytes {
         return Err("DWG: candidate exceeds readback limit".into());
     }
@@ -215,7 +230,7 @@ pub(super) fn verify(
     }
     classes::verify(saved, classes, true)?;
     if let Some(styles) = legacy {
-        super::legacy_check::verify(doc, saved, styles)?;
+        return super::legacy_check::verify_copy(doc, saved, styles, compatible, known_nulls);
     }
-    Ok(())
+    Ok(false)
 }

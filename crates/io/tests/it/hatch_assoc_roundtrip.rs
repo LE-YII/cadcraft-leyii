@@ -85,10 +85,16 @@ fn open_associative_edges_survive_without_filling_the_gap_or_reviving_a_deleted_
     let first = start + tags[start..].iter().position(|(c, _)| *c == 92).unwrap();
     let end = first + tags[first..].iter().position(|(c, _)| *c == 97).unwrap();
     tags.splice(first..end, pairs("92\n33\n93\n2\n72\n1\n10\n0\n20\n0\n11\n20\n21\n0\n72\n1\n10\n0\n20\n20\n11\n20\n21\n20\n"));
+    let count = start + tags[start..].iter().position(|(c, _)| *c == 91).unwrap();
+    tags[count].1 = "2".into();
+    let last = first + tags[first..].iter().position(|(c, _)| *c == 97).unwrap() + 2;
+    tags.splice(last..last, pairs("92\n33\n93\n1\n72\n1\n10\n0\n20\n5\n11\n20\n21\n5\n97\n0\n"));
     let mut d = read_dxf(join(&tags).as_bytes()).unwrap();
     let path = d.foreign.entities[&fill].open_hatch.clone().unwrap();
-    assert_eq!(path.sources, vec![outer]);
-    assert_eq!(path.edges.len(), 2);
+    assert_eq!(path.paths.len(), 2);
+    assert!(path.paths[1].sources.is_empty());
+    assert_eq!(path.paths[0].sources, vec![outer]);
+    assert_eq!(path.paths[0].edges.len(), 2);
     cadcraft_io::dwg_worker::allow_in_process();
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
     let bytes = cadcraft_io::write_with(&d, "test.dwg", &opts).unwrap();
@@ -98,6 +104,31 @@ fn open_associative_edges_survive_without_filling_the_gap_or_reviving_a_deleted_
     d.model.remove(outer);
     let without = read_dxf(write_dxf(&d).as_bytes()).unwrap();
     assert!(without.foreign.entities.get(&fill).and_then(|e| e.open_hatch.as_ref()).is_none());
+}
+
+#[test]
+fn mixed_open_tail_is_kept_only_while_closed_siblings_are_unchanged() {
+    let mut d = Drawing::new_imperial();
+    let outer = poly(&mut d, square(0., 20.));
+    let loops = vec![HatchLoop { vertices: square(0., 20.), outer: true, boundary_flags: None, sources: vec![outer] }];
+    let fill = d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(loops, true))).unwrap();
+    let mut tags = pairs(&write_dxf(&d));
+    let start = tags.iter().position(|(c, v)| *c == 0 && v == "HATCH").unwrap();
+    let count = start + tags[start..].iter().position(|(c, _)| *c == 91).unwrap();
+    tags[count].1 = "2".into();
+    let end = count + tags[count..].iter().position(|(c, _)| *c == 75).unwrap();
+    tags.splice(end..end, pairs(&format!("92\n32\n93\n1\n72\n1\n10\n0\n20\n5\n11\n20\n21\n5\n97\n1\n330\n{}\n", outer.hex())));
+    let mut d = read_dxf(join(&tags).as_bytes()).unwrap();
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(hatches(&back)[0].loops.len(), 1);
+    assert_eq!(back.foreign.entities[&fill].open_hatch.as_ref().unwrap().paths.len(), 1);
+    d.model.modify(fill, |e| {
+        if let EntityKind::Hatch(h) = &mut e.kind {
+            h.loops[0].vertices[0].p.x += 1.;
+        }
+    });
+    let edited = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert!(edited.foreign.entities.get(&fill).and_then(|e| e.open_hatch.as_ref()).is_none());
 }
 
 /// A HATCH whose edge boundary has a spline edge with fit data (its own 97 count) followed by
@@ -241,4 +272,25 @@ fn spline_boundary_survives_resave_but_does_not_override_an_edited_loop() {
     assert_eq!(actual.boundary_flags, Some(3));
     assert_eq!(actual.vertices, edited.vertices);
     assert_ne!(actual.vertices, original.vertices);
+}
+
+#[test]
+fn dense_closed_spline_rechecks_every_sample_before_replay() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n1\n\
+               72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n\
+               10\n0\n20\n0\n10\n10000\n20\n10000\n10\n10000\n20\n0\n10\n0\n20\n0\n97\n0\n97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let mut d = read_dxf(dxf.as_bytes()).unwrap();
+    let paths = d.foreign.entities[&Handle(0x100)].hatch_paths.as_ref().unwrap();
+    assert!(paths[&0].vertices.is_none());
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(hatches(&back)[0].loops, hatches(&d)[0].loops);
+    d.modify_entity(Handle(0x100), |e| {
+        if let EntityKind::Hatch(h) = &mut e.kind {
+            h.loops[0].vertices[128].p.x += 1.;
+        }
+    })
+    .unwrap();
+    let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+    assert_eq!(hatches(&back)[0].loops[0].vertices, hatches(&d)[0].loops[0].vertices);
 }

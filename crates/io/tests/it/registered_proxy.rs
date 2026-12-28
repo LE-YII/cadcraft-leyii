@@ -332,3 +332,82 @@ fn a_proxy_stays_in_its_group() {
         assert!(named.len() == kept && named.iter().all(|h| entities.contains(h)), "{name} {version:?}: {named:?}");
     }
 }
+
+#[test]
+fn compatible_2007_copy_keeps_each_used_class_even_when_dxf_names_match() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let drawing = cadcraft_io::read_dxf(&duplicate_class_dxf()).unwrap();
+    assert!(cadcraft_io::dwg_copy_lost(&drawing, Version::R2007).is_empty());
+    let (bytes, omitted, report) = cadcraft_io::compatible_dwg(&drawing, Version::R2007).unwrap();
+    assert_eq!(report.proxy_fallback, None);
+    assert!(!report.dictionary_links_changed);
+    assert!(omitted.is_empty(), "{omitted:?}");
+    let mut back = cadcraft_io::read(&bytes, "copy.dwg").unwrap();
+    assert!(cadcraft_io::dwg_compat_lost(&back, Version::R2007).is_empty());
+    back.header.set_f64("LTSCALE", 2.0);
+    let (second, omitted) = cadcraft_io::write_noted(&back, "second.dwg", &SaveOptions { version: Some(Version::R2007), binary: false }).unwrap();
+    assert!(omitted.is_empty(), "{omitted:?}");
+    let back = cadcraft_io::read(&second, "second.dwg").unwrap();
+    assert_eq!(back.header.f64("LTSCALE", 1.0), 2.0);
+    let f = &back.foreign;
+    let implementation = |tags: &[cadcraft_doc::RawTag]| {
+        let number = cadcraft_doc::foreign::class_number(tags.iter().map(|t| (t.code, t.value.as_str())));
+        let i = cadcraft_doc::foreign::class_index(number).unwrap();
+        assert_eq!(f.class_order[i], "CUSTOM");
+        assert!(tags.iter().any(|t| t.code == 310 && t.value == "A580"));
+        f.classes[i].iter().find(|t| t.code == 2).unwrap().value.clone()
+    };
+    let mut entities = Vec::new();
+    for e in back.model.iter() {
+        if let EntityKind::Unknown(u) = &e.kind {
+            entities.push((e.handle.hex(), implementation(&u.tags)));
+        }
+    }
+    entities.sort();
+    assert_eq!(entities, [("20".into(), "First".into()), ("21".into(), "Second".into())]);
+    let obj = f.objects.iter().find(|o| o.kind == "ACAD_PROXY_OBJECT").unwrap();
+    assert_eq!(implementation(&obj.tags), "Object");
+}
+
+#[test]
+fn compatible_2007_copy_preserves_unrenderable_proxy_class_bits_and_target() {
+    let drawing = check(&source(DxfVersion::AC1032), "source.dwg");
+    let (bytes, omitted, report) = cadcraft_io::compatible_dwg(&drawing, Version::R2007).unwrap();
+    assert_eq!(report.proxy_fallback, None);
+    assert_eq!(report.proxies_without_picture, 1);
+    assert!(!omitted.contains_key("ACAD_PROXY_ENTITY"));
+    assert!(bytes.starts_with(b"AC1021"));
+    check(&bytes, "compatible.dwg");
+}
+
+#[test]
+fn legacy_resave_accepts_only_existing_null_slots() {
+    let drawing = check(&source(DxfVersion::AC1032), "source.dwg");
+    let (bytes, _, _) = cadcraft_io::compatible_dwg(&drawing, Version::R2007).unwrap();
+    let decode = |bytes: &[u8]| acadrust::DwgReader::from_stream(Cursor::new(bytes)).read_with_stats().unwrap().document;
+    let mut raw = decode(&bytes);
+    let owner = raw.entities().find(|e| matches!(e, EntityType::Extended(_))).unwrap().common().handle;
+    let Some(EntityType::Extended(e)) = raw.get_entity_mut(owner) else { panic!("missing entity") };
+    let ExtendedEntityData::Proxy(p) = &mut e.data else { panic!("missing proxy") };
+    p.object_ids.push(ProxyObjectReference { kind: ProxyReferenceKind::HardPointer, handle: acadrust::Handle::NULL });
+    let expected = p.object_ids.clone();
+    let bytes = acadrust::DwgWriter::write_to_vec(&raw).unwrap();
+    let mut back = check(&bytes, "copy.dwg");
+    let opts = SaveOptions { version: Some(Version::R2007), binary: false };
+    let second = cadcraft_io::write_with(&back, "second.dwg", &opts).unwrap();
+    check(&second, "second.dwg");
+    let saved = decode(&second);
+    let Some(EntityType::Extended(e)) = saved.get_entity(owner) else { panic!("missing entity") };
+    let ExtendedEntityData::Proxy(p) = &e.data else { panic!("missing proxy") };
+    assert_eq!(p.object_ids, expected);
+    let h = back.model.iter().find(|e| matches!(e.kind, EntityKind::Unknown(_))).unwrap().handle;
+    back.modify_entity(h, |e| {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            for tag in u.tags.iter_mut().filter(|t| t.code == 340) {
+                tag.value = "0".into();
+            }
+        }
+    })
+    .unwrap();
+    assert!(cadcraft_io::write_with(&back, "broken.dwg", &opts).is_err());
+}

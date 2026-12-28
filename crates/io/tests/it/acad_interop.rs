@@ -888,3 +888,23 @@ fn read_time_records_share_one_copy_of_a_style() {
     assert_eq!(styles.len(), 2, "a record for each centred text");
     assert!(std::sync::Arc::ptr_eq(styles[0], styles[1]));
 }
+
+#[test]
+fn unchanged_bottom_left_text_keeps_its_anchor_in_dwg() {
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n5\n101\n8\n0\n10\n100\n20\n5\n40\n300\n1\nKZ1\n72\n0\n73\n1\n11\n100\n21\n5\n0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "t.dxf").unwrap();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let bytes = write_with(&d, "t.dwg", &SaveOptions { version: Some(Version::R2007), binary: false }).unwrap();
+    let back = read(&bytes, "t.dwg").unwrap();
+    let text = back
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text.valign, VAlign::Bottom);
+    assert_eq!(text.insert, Vec3::new(100., 5., 0.));
+    assert_eq!(text.align_pt, Some(text.insert));
+}

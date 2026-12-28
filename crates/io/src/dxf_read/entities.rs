@@ -354,8 +354,7 @@ pub(super) fn entity_with_table_budget(
                     *a = m.apply(*a);
                 }
                 tx.rotation = angle;
-                // Its points are plan coordinates now, so the plane it was drawn in is spent.
-                c.extrusion = Vec3::Z;
+                // Anchors are in world coordinates. Retain the plane to invert this on save.
             }
             EntityKind::Text(tx)
         }
@@ -369,6 +368,11 @@ pub(super) fn entity_with_table_budget(
             // size, so it still counts as mirrored. A truly tilted extrusion (block plane not parallel
             // to XY) needs the full 3D block transform, which Insert cannot hold; it is left as read,
             // and so are its ATTRIBs facing up (`reference_left_tilted`).
+            // A zero vector defines no plane. Use the same default as an omitted
+            // INSERT normal before interpreting the transform and its attributes.
+            if c.extrusion == Vec3::ZERO {
+                c.extrusion = Vec3::Z;
+            }
             let n = c.extrusion;
             let mirrored = mirrored_reference(n);
             let mut p = t.p(10);
@@ -675,7 +679,7 @@ pub(super) fn acad_table(tags: &[Tag], table_cells_left: &mut usize) -> Table {
     let (title, header, text_height, style) = match ours {
         Some(o) => {
             let flags: Vec<i64> = o.iter().filter(|t| t.code == 1070).map(Tag::i64).collect();
-            let h = o.iter().find(|t| t.code == 1040).map(Tag::f64).filter(|h| h.is_finite() && *h > 0.0).unwrap_or(0.18);
+            let h = o.iter().find(|t| t.code == 1040).map(Tag::f64).filter(|h| h.is_finite() && *h >= 0.0).unwrap_or(0.18);
             let style = o.iter().find(|t| t.code == 1000).map(Tag::str).unwrap_or_else(|| "Standard".into());
             (flags.first().is_some_and(|v| *v != 0), flags.get(1).is_some_and(|v| *v != 0), h, style)
         }
@@ -796,6 +800,15 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
+                let x = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP);
+                if let [marker, title, header, ..] = x
+                    && marker.code == 1000
+                    && marker.str() == "TABLE_ROWS"
+                    && title.code == 1070
+                    && header.code == 1070
+                {
+                    rx.table_rows.insert(h, (title.i64() != 0, header.i64() != 0));
+                }
                 rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags)));
                 if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
                     let b = b.to_ascii_uppercase();
@@ -860,6 +873,7 @@ pub(super) fn polyline_entity(
     recs: &[(String, &[Tag])],
     i: &mut usize,
     t: &T,
+    from_dwg: bool,
     keep_going: &dyn Fn(usize) -> bool,
 ) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
     let flags = t.i(70).unwrap_or(0);
@@ -903,8 +917,15 @@ pub(super) fn polyline_entity(
         }
         EntityKind::PolyfaceMesh(mesh)
     } else if flags & 16 != 0 {
-        // Polygon meshes become 3D faces; the first takes the polyline's place.
+        // Keep regular DWG grids as one indexed mesh, with the original dimensions in ForeignExtra.
+        // DXF imports and irregular/smoothed grids retain the individual-face fallback.
         let verts: Vec<Vec3> = pts.iter().map(|p| p.0).collect();
+        if from_dwg
+            && let (Some(m), Some(n)) = (t.i(71), t.i(72))
+            && let Some(indices) = cadcraft_doc::foreign::grid_indices([flags, m, n], verts.len())
+        {
+            return Some((c, EntityKind::PolyfaceMesh(PolyfaceMesh { vertices: verts, faces: indices.collect() }), extra));
+        }
         let mut fs = mesh_faces(&verts, t, flags).into_iter().map(EntityKind::Face3d);
         let first = fs.next()?;
         extra.extend(fs);
@@ -940,7 +961,7 @@ pub(super) fn polyline_entity(
 
 /// Whether a block reference with extrusion `n` is mirrored: (0,0,-1), up to noise of 1e-3 in x and
 /// y. The INSERT arm maps such a reference's point, scale, rotation and column spacing.
-fn mirrored_reference(n: Vec3) -> bool {
+pub(crate) fn mirrored_reference(n: Vec3) -> bool {
     n.z < 0.0 && n.x.hypot(n.y) <= 1e-3 * n.z.abs()
 }
 
@@ -949,7 +970,7 @@ fn mirrored_reference(n: Vec3) -> bool {
 /// drawn at the OCS point read. Its ATTRIBs facing up are then left as read too: mapped on their
 /// own they would leave the block they belong to. (One facing down is mirrored by `text_from`, as
 /// before.)
-pub(super) fn reference_left_tilted(n: Vec3) -> bool {
+pub(crate) fn reference_left_tilted(n: Vec3) -> bool {
     let unit = n.normalized();
     !mirrored_reference(n) && (unit.x.abs() >= 1e-12 || unit.y.abs() >= 1e-12)
 }

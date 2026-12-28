@@ -100,6 +100,10 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(about = convert_about(), long_about = convert_long_about())]
 pub(crate) struct ConvertArgs {
+    /// Write a new, potentially lossy DWG copy. Keep supported plug-in proxies intact.
+    #[arg(long, value_name = "YEAR", conflicts_with = "in_place",
+        value_parser = |s: &str| cadcraft_io::Version::parse(s).ok_or("unsupported DWG version"))]
+    pub(crate) compatible_dwg: Option<cadcraft_io::Version>,
     #[arg(value_name = "IN", help = read_help())]
     pub(crate) input: PathBuf,
     #[arg(value_name = "OUT", help = write_help())]
@@ -421,6 +425,10 @@ pub(crate) struct RoundtripArgs {
     /// Save only in each file's own format
     #[arg(long)]
     pub(crate) same_format: bool,
+    /// Convert each DXF or DWG to just this DWG version and compare it after reopening
+    #[arg(long, value_name = "YEAR", conflicts_with_all = ["same_format", "require_native_dwg", "baseline"],
+        value_parser = |s: &str| cadcraft_io::Version::parse(s).ok_or("unsupported DWG version"))]
+    pub(crate) target_dwg: Option<cadcraft_io::Version>,
     /// Require exact native DWG open, same-version round trip and in-memory LTSCALE edit verification
     #[arg(long)]
     pub(crate) require_native_dwg: bool,

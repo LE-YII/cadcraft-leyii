@@ -17,10 +17,11 @@ use cadcraft_doc::read_control::{ReadControl, ReadStage};
 
 use crate::{IoError, Result};
 
-mod common;
+pub(crate) mod common;
 mod dimassoc;
 mod document;
 mod entities;
+pub(crate) use entities::mirrored_reference;
 /// IMAGEFRAME's group 70 in a RASTERVARIABLES object (see the module's own comment).
 mod frame;
 mod hatch;
@@ -77,6 +78,8 @@ struct Rx {
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle, title and
     /// header row suppression of the table's own).
     table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff)>,
+    /// Row roles carried across legacy DWG conversions.
+    table_rows: HashMap<Handle, (bool, bool)>,
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,

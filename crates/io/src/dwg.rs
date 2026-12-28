@@ -107,10 +107,13 @@ pub(super) fn read_using(
 }
 
 pub(super) fn read_bridge(dxf: impl AsRef<[u8]>, control: &ReadControl) -> Result<Drawing> {
-    let d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
+    let mut d = dxf_read::read_with_origin(dxf, true, control).map_err(|e| match e {
         IoError::Cancelled => IoError::Cancelled,
         e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
     })?;
+    if d.foreign.complete_class_table {
+        std::sync::Arc::make_mut(&mut d.foreign).dwg_class_table = true;
+    }
     if control.cancelled() { Err(IoError::Cancelled) } else { Ok(d) }
 }
 
@@ -167,12 +170,127 @@ pub(super) fn write(d: &Drawing, version: Option<Version>) -> Result<(Vec<u8>, c
         return dwg_delta::write(d, version).map(|bytes| (bytes, Default::default()));
     }
     // The compatibility encoder restores verified native records outside the bridge DXF.
-    let (bridge, omitted) = dxf_write::dwg_bridge(d, version);
+    bridge_write(d, version, &d.foreign.dwg_records)
+}
+
+fn bridge_write(d: &Drawing, version: Version, records: &[u8]) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
+    encode_bridge(d, version, records, dxf_write::dwg_bridge(d, version))
+}
+
+fn encode_bridge(
+    d: &Drawing,
+    version: Version,
+    records: &[u8],
+    (bridge, omitted): (String, craft_dwg::Unwritten),
+) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let (bytes, mut unwritten) =
-        craft_dwg::encode_with_records(bridge.as_bytes(), version.code(), d.foreign.version.as_deref(), &d.foreign.dwg_records).map_err(dwg_error)?;
+        craft_dwg::encode_with_records(bridge.as_bytes(), version.code(), d.foreign.version.as_deref(), records).map_err(dwg_error)?;
     for (kind, omitted) in omitted {
         let count = unwritten.entry(kind).or_default();
         *count = count.saturating_add(omitted);
     }
     Ok((bytes, unwritten))
+}
+
+/// Losses and substitutions specific to an explicit compatibility export.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compatibility {
+    pub native_merge_skipped: bool,
+    pub proxy_fallback: Option<String>,
+    pub dictionary_links_changed: bool,
+    pub unresolved_classes: std::collections::BTreeMap<String, usize>,
+    pub picture_blocks: usize,
+    pub proxies_without_picture: usize,
+}
+
+/// Encode a separate, potentially lossy copy. Never use for in-place saves.
+pub fn compatible_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwritten, Compatibility)> {
+    encode_copy(d, version, false)
+}
+
+/// Explicit graphics-only export, never the default SAVEAS route.
+pub fn picture_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwritten, Compatibility)> {
+    encode_copy(d, version, true)
+}
+
+fn encode_copy(d: &Drawing, version: Version, pictures: bool) -> Result<(Vec<u8>, craft_dwg::Unwritten, Compatibility)> {
+    use std::{collections::HashMap, sync::Arc};
+    let mut report = Compatibility::default();
+    let f = &d.foreign;
+    let merge = craft_dwg::delta::required(&f.dwg_records);
+    if f.version.as_deref().is_none_or(|v| v == version.code())
+        || (merge && (f.dwg_source.is_empty() || !f.dwg_source.starts_with(f.version.as_deref().unwrap_or_default().as_bytes())))
+        || (!merge && !f.dwg_source.is_empty())
+    {
+        return write(d, Some(version)).map(|(b, n)| (b, n, report));
+    }
+    // Keep source metadata shared. Only the encoder's native merge marker is omitted.
+    let mut copy = d.clone();
+    report.native_merge_skipped = merge;
+    let mut replacements = HashMap::new();
+    let mut budget = 1_000_000usize;
+    let mut has_proxy = false;
+    let mut names: std::collections::HashSet<_> = d.blocks.keys().filter(|_| pictures).map(|n| n.to_ascii_uppercase()).collect();
+    for e in crate::dxf_raw::all_entities(d) {
+        let EntityKind::Unknown(u) = &e.kind else { continue };
+        if !u.dxf_type.eq_ignore_ascii_case("ACAD_PROXY_ENTITY") {
+            continue;
+        }
+        has_proxy = true;
+        if u.graphics.is_empty() {
+            report.proxies_without_picture += 1;
+            let class = f.proxy_class(&u.tags).unwrap_or("<unknown>");
+            *report.unresolved_classes.entry(class.chars().take(128).collect()).or_default() += 1;
+            continue;
+        }
+        if !pictures {
+            continue;
+        }
+        budget = budget.checked_sub(u.graphics.len()).ok_or_else(|| IoError::Format("DWG: proxy picture limit exceeded".into()))?;
+        let name = format!("CADCRAFT_PROXY_{}", e.handle.hex());
+        if !names.insert(name.clone()) || replacements.insert(e.handle, name.clone()).is_some() {
+            return Err(IoError::Format("DWG: ambiguous proxy block name or handle".into()));
+        }
+        // Both base and insertion are zero: picture coordinates are already in the parent space.
+        let mut block = cadcraft_doc::Block::new(&name);
+        for g in &u.graphics {
+            let mut child = g.clone();
+            child.handle = copy.new_handle();
+            block.entities.push(child);
+        }
+        copy.blocks.insert(name, Arc::new(block));
+    }
+    report.picture_blocks = replacements.len();
+    if !replacements.is_empty() {
+        let mut replace = |store: &mut cadcraft_doc::EntityStore| {
+            store.modify_each(
+                |e| replacements.remove(&e.handle),
+                |e, block| {
+                    e.kind = EntityKind::Insert(cadcraft_doc::Insert { block, ..Default::default() });
+                },
+            );
+        };
+        replace(&mut copy.model);
+        for layout in &mut copy.layouts {
+            replace(&mut layout.entities);
+        }
+        for block in copy.blocks.values_mut() {
+            replace(&mut Arc::make_mut(block).entities);
+        }
+    }
+    if version == Version::R2007 && (has_proxy || f.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("ACAD_PROXY_OBJECT"))) {
+        let records = if merge { &[][..] } else { f.dwg_records.as_ref() };
+        match encode_bridge(&copy, version, records, dxf_write::proxy_bridge(&copy, version, true)) {
+            Ok((b, mut n)) => {
+                report.dictionary_links_changed = n.remove("PROXY_DICTIONARY_LINKS_CHANGED").is_some();
+                return Ok((b, n, report));
+            }
+            Err(e) => report.proxy_fallback = Some(e.to_string()),
+        }
+    }
+    // Ordinary snapshots still go through record restoration and validation, including
+    // incomplete/preview-only markers which must continue to reject the export.
+    let (bytes, omitted) = if merge { bridge_write(&copy, version, &[])? } else { write(&copy, Some(version))? };
+    Ok((bytes, omitted, report))
 }

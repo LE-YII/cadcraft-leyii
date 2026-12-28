@@ -52,6 +52,8 @@ pub struct CorpusOptions {
     pub compare: Options,
     /// Also save in the other format (DWG → DXF, DXF → DWG).
     pub cross_format: bool,
+    /// Convert every input to this DWG version only, including DXF inputs.
+    pub target_dwg: Option<crate::Version>,
     /// Count what each file holds, to report what opening it leaves out.
     pub census: bool,
     /// Exercise a separate in-memory edit for exact native DWG inputs only.
@@ -62,7 +64,7 @@ pub struct CorpusOptions {
 
 impl Default for CorpusOptions {
     fn default() -> Self {
-        CorpusOptions { compare: Options::default(), cross_format: true, census: true, probe_native_edit: false, keep_saved: None }
+        CorpusOptions { compare: Options::default(), cross_format: true, target_dwg: None, census: true, probe_native_edit: false, keep_saved: None }
     }
 }
 
@@ -77,6 +79,8 @@ const MAX_FILES: usize = 100_000;
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::Compatibility>,
     /// `dwg → dxf`.
     pub route: String,
     pub saved_bytes: usize,
@@ -110,7 +114,10 @@ impl RouteReport {
     }
     /// Saved and reopened with no difference at all.
     pub fn lossless(&self) -> bool {
-        self.ok() && self.not_written.is_empty() && self.comparison.is_empty()
+        self.ok()
+            && self.not_written.is_empty()
+            && self.comparison.is_empty()
+            && self.compatibility.as_ref().is_none_or(|r| r == &crate::Compatibility::default())
     }
     /// How many records the writer left out ([`Self::not_written`]).
     pub fn not_written_total(&self) -> usize {
@@ -268,11 +275,29 @@ pub const KEEP_FAILED_NOTE: &str = "couldn't keep the saved file at ";
 /// Save `d` as `to`, reopen it and compare. `keep` is the file to keep the saved bytes in (and
 /// reopen them from).
 pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: Option<&Path>) -> RouteReport {
+    round_trip_with(d, from, to, opts, keep, &crate::SaveOptions::default(), false)
+}
+
+fn round_trip_with(
+    d: &Drawing,
+    from: Format,
+    to: Format,
+    opts: &Options,
+    keep: Option<&Path>,
+    save: &crate::SaveOptions,
+    compatible: bool,
+) -> RouteReport {
     let start = Instant::now();
     let mut r = RouteReport { route: format!("{} → {}", from.ext(), to.ext()), ..RouteReport::default() };
     let name = format!("roundtrip.{}", to.ext());
-    let saved = match guard(|| crate::write_noted(d, &name, &crate::SaveOptions::default())) {
-        Ok(Ok((b, not_written))) => {
+    let saved = match guard(|| {
+        if compatible && let Some(v) = save.version {
+            return crate::compatible_dwg(d, v).map(|(b, n, report)| (b, n, Some(report)));
+        }
+        crate::write_noted(d, &name, save).map(|(b, n)| (b, n, None))
+    }) {
+        Ok(Ok((b, not_written, report))) => {
+            r.compatibility = report;
             r.not_written = not_written;
             b
         }
@@ -305,6 +330,11 @@ pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: O
                 r.dwg_reopen_reader = Some(dwg_route(&d2, bridge.is_some()));
                 r.dwg_reopen_admission = dwg_admission;
                 r.dwg_reopen_version = craft_dwg::version(&bytes);
+                if let Some(requested) = save.version
+                    && r.dwg_reopen_version.as_deref() != Some(requested.code())
+                {
+                    r.save_error = Some(format!("expected DWG {}, got {:?}", requested.code(), r.dwg_reopen_version));
+                }
             }
             d2
         }
@@ -410,13 +440,19 @@ pub fn check_bytes(bytes: &[u8], rel: &str, opts: &CorpusOptions) -> FileReport 
             Err(e) => f.open_notes.push(format!("counting the file's groups: {e}")),
         }
     }
-    let mut targets = vec![format];
-    if opts.cross_format {
+    let mut targets = vec![if opts.target_dwg.is_some() { Format::Dwg } else { format }];
+    if opts.target_dwg.is_none() && opts.cross_format {
         targets.push(format.other());
     }
     for to in targets {
         let keep = opts.keep_saved.as_deref().map(|dir| kept_path(dir, rel, to));
-        f.routes.push(round_trip(&d, format, to, &opts.compare, keep.as_deref()));
+        // The native gate explicitly requires the source version. The default writer
+        // may upgrade AC1015 to AC1018, which tests conversion rather than fidelity.
+        let mut save = crate::SaveOptions { version: opts.target_dwg, ..Default::default() };
+        if opts.target_dwg.is_none() && opts.probe_native_edit && format == Format::Dwg && to == Format::Dwg {
+            save.version = crate::Version::for_acadver(&f.version);
+        }
+        f.routes.push(round_trip_with(&d, format, to, &opts.compare, keep.as_deref(), &save, opts.target_dwg.is_some()));
     }
     f
 }
@@ -749,6 +785,20 @@ impl CorpusReport {
         }
         for r in &f.routes {
             s.push_str(&format!("\n#### {}\n\n", r.route));
+            if let Some(c) = &r.compatibility
+                && c != &crate::Compatibility::default()
+            {
+                s.push_str(&format!(
+                    "- Compatibility copy: {} decoded picture blocks; {} proxies without drawable pictures; native merge skipped: {}.\n",
+                    c.picture_blocks, c.proxies_without_picture, c.native_merge_skipped
+                ));
+                if c.dictionary_links_changed {
+                    s.push_str("- Warning: proxy dictionary links changed.\n");
+                }
+                if let Some(reason) = &c.proxy_fallback {
+                    s.push_str(&format!("- Proxy fallback: {}\n", cell(reason)));
+                }
+            }
             match (&r.save_error, &r.reopen_error) {
                 (Some(e), _) => s.push_str(&format!("- Save: {}: {}\n", status(&r.save_error), cell(e))),
                 (None, Some(e)) => {

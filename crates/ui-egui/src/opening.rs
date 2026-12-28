@@ -303,9 +303,9 @@ pub(crate) fn sync_title(app: &mut crate::CadApp, ctx: &egui::Context) {
         .session
         .try_state()
         .filter(|d| d.read_only() && !app.ui.start_tab)
-        .map(|d| format!("CADCraft — {} [{}]", d.title, crate::tl!("Read-only")));
+        .map(|d| format!("{} — {} [{}]", crate::os_window::caption(), d.title, crate::tl!("Read-only")));
     if app.opening.read_only_title != title {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone().unwrap_or_else(|| "CADCraft".into())));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone().unwrap_or_else(|| crate::os_window::caption().into())));
         app.opening.read_only_title = title;
     }
 }

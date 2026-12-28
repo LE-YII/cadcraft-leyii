@@ -500,7 +500,9 @@ fn cut_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<(us
         let d = s.doc()?;
         hs.iter().copied().filter(|h| seen.insert(*h) && d.entity(*h).is_some()).collect()
     };
-    let (hs, locked): (Vec<Handle>, Vec<Handle>) = live.into_iter().partition(|h| !super::curves::is_locked(s, *h));
+    let (mut hs, locked): (Vec<Handle>, Vec<Handle>) = live.into_iter().partition(|h| !super::curves::is_locked(s, *h));
+    // Never replace the clipboard with a selection we cannot remove.
+    super::proxy::filter(s, &mut hs, super::proxy::ERASE)?;
     let note = match locked.len() {
         0 => None,
         1 => Some("1 object was on a locked layer.".to_string()),
@@ -597,8 +599,7 @@ fn run_pasteorig(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
     let mut hs = s.selection();
     hs.retain(|h| !super::curves::is_locked(s, *h));
-    let n = super::modify::erase_kept(s, &hs)?;
-    s.set_selection(Vec::new());
+    let n = super::modify::erase(s, &hs)?;
     Ok(json!({ "erased": n }))
 }
 
