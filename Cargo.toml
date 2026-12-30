@@ -14,7 +14,7 @@ repository = "https://github.com/storytold/cadcraft"
 
 [workspace.dependencies]
 # Windows desktop and its isolated DWG worker allocate millions of small tags.
-mimalloc = { version = "0.1.52", default-features = false, features = ["v2", "win_direct_tls"] }
+mimalloc = { version = "3.7.3", default-features = false, features = ["v2", "win_direct_tls"] }
 # internal
 cadcraft-host = { path = "apps/cadcraft-host" }
 cadcraft-geom = { path = "crates/geom" }
