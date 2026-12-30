@@ -170,6 +170,10 @@ fn subclass<'a>(tags: &'a [RawTag], marker: &str) -> Option<&'a [RawTag]> {
 }
 
 pub(super) fn verify(d: &Drawing, path: &str, bytes: &[u8], opts: &SaveAs) -> Result<()> {
+    reopen_verified(d, path, bytes, opts).map(|_| ())
+}
+
+pub(super) fn reopen_verified(d: &Drawing, path: &str, bytes: &[u8], opts: &SaveAs) -> Result<Drawing> {
     if !opts.version.is_some_and(|v| bytes.starts_with(v.code().as_bytes())) {
         return Err(bad("saveas", "the DWG writer did not return the requested version"));
     }
@@ -186,5 +190,5 @@ pub(super) fn verify(d: &Drawing, path: &str, bytes: &[u8], opts: &SaveAs) -> Re
     if expected != inventory(&reopened)? {
         return Err(bad("saveas", "proxy data, references or visual style names/types changed on DWG readback; no copy was saved"));
     }
-    Ok(())
+    Ok(reopened)
 }

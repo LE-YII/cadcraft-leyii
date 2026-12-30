@@ -2,6 +2,8 @@
 //! registered by the host (desktop/CLI) via [`install_services`]. On the web, where there is
 //! no file system, saved files reach the user through the host's [`crate::cmd::file::set_deliver`].
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
 mod backup;
 mod checked_copy;
 /// COMPARE (drawing comparison).
@@ -103,6 +105,14 @@ pub fn specs() -> Vec<CommandSpec> {
             .key("Cmd+Shift+S")
             .params(
                 "{path, version?: 2000|2004|2007|2010|2013|2018, binary?: bool, portableFonts?: bool (Windows fonts for Linux ones, in this file), overwrite?: bool, checkedDwgCopy?: bool (new DWG 2013/2018 file only; verify proxy payloads and visual style names/types before writing)}",
+            )
+            .noundo(),
+        #[cfg(not(target_arch = "wasm32"))]
+        CommandSpec::new("archive", "Archive...", archive::run)
+            .menu(&["File", "Archive..."])
+            .params(
+                "{path?: new ZIP file; omit to preview, organized?: true, shx?: true, systemFonts?: false, plotStyles?: true, \
+                 dataLinks?: approved paths from availableDataLinks, files?: expected source paths, snapshot?: preview content stamps}",
             )
             .noundo(),
         CommandSpec::new("document.switch", "Switch Drawing", run_switch).params("{index}").enabled(always).noundo(),

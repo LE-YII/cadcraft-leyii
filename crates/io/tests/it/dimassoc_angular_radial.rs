@@ -338,6 +338,26 @@ fn a_self_referential_dimension_writes_its_reactor_once() {
     assert_eq!(dimension[start + 1..end].iter().filter(|(code, value)| *code == 330 && value == reactor).count(), 1);
 }
 
+/// The dimension is in world coordinates. For the tilted fixture, the arc's
+/// OCS X axis points along world +Y, not -X as it does for straight down.
+fn fixture_arc_point(normal: Vec3, angle: f64) -> Vec3 {
+    let (x, y) = if normal.x == 0.0 {
+        (Vec3::new(1., 0., 0.), Vec3::new(0., 1., 0.))
+    } else {
+        (Vec3::new(0., -1., 0.), Vec3::new(1., 0., normal.x).normalized())
+    };
+    Vec3::new(30., 20., 0.) + x * (10. * angle.cos()) + y * (10. * angle.sin())
+}
+
+/// Resolve the actual DXF centre, elevation and radial offset through the
+/// written extrusion. Negating only X works solely for a vertical normal.
+fn written_arc_point(rec: &[(i32, String)], angle: f64) -> Vec3 {
+    let real = |code| string(rec, code).map(|s| s.parse::<f64>().unwrap()).unwrap_or(0.0);
+    let normal = if string(rec, 230).is_some() { Vec3::new(real(210), real(220), real(230)) } else { Vec3::Z };
+    let point = Vec3::new(real(10) + real(40) * angle.cos(), real(20) + real(40) * angle.sin(), real(30));
+    cadcraft_geom::Mat4::ocs(normal).apply(point)
+}
+
 /// A file names an arc's ends as the arc runs in it: one facing down starts there at the end CADCraft
 /// holds, so a dimension on its start names the file's end (#4695).
 #[test]
@@ -351,7 +371,7 @@ fn a_dimension_on_an_arc_facing_down_names_the_ends_as_the_file_has_them() {
             DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::Start },
             DimAssoc { point: "p14".into(), handle: arc, snap: AssocSnap::End },
         ];
-        let (start, end) = (Vec3::new(40.0, 20.0, 0.0), Vec3::new(30.0, 30.0, 0.0));
+        let (start, end) = (fixture_arc_point(normal, 0.0), fixture_arc_point(normal, std::f64::consts::FRAC_PI_2));
         let dm = dim(DimKind::Aligned, Vec3::new(45.0, 35.0, 0.0), start, end, Vec3::ZERO, Vec3::ZERO, links.clone());
         let h = d.add(&Space::Model, Common::default(), dm).unwrap();
 
@@ -359,8 +379,7 @@ fn a_dimension_on_an_arc_facing_down_names_the_ends_as_the_file_has_them() {
         // The ends of the arc as the file draws it.
         let rec = records(&text).into_iter().find(|r| r[0].1 == "ARC").expect("the arc");
         let real = |code: i32| rec.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok()).unwrap_or(0.0);
-        let side = if real(230) < 0.0 { -1.0 } else { 1.0 };
-        let at = |angle: f64| Vec3::new(side * (real(10) + real(40) * angle.to_radians().cos()), real(20) + real(40) * angle.to_radians().sin(), 0.0);
+        let at = |angle: f64| written_arc_point(&rec, angle.to_radians());
         let refs = point_refs(&dimassoc(&text, h).expect("a DIMASSOC"));
         for (r, held_at) in refs.iter().zip([start, end]) {
             let named = if int(r, 72) == Some(13) { at(real(50)) } else { at(real(51)) };
@@ -385,19 +404,17 @@ fn a_nearest_point_link_on_an_arc_facing_down_is_written_at_the_angle_the_arc_ha
         let held = Arc { center: Vec3::new(30.0, 20.0, 0.0), radius: 10.0, start: 0.0, end: std::f64::consts::FRAC_PI_2 * 2.0 };
         let arc = d.add(&Space::Model, common, EntityKind::Arc(held)).unwrap();
         let links = vec![DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::OnCircle { angle: held_angle } }];
-        let on = Vec3::new(30.0 + 10.0 * held_angle.cos(), 20.0 + 10.0 * held_angle.sin(), 0.0);
+        let on = fixture_arc_point(normal, held_angle);
         let dm = dim(DimKind::Aligned, Vec3::new(45.0, 35.0, 0.0), on, Vec3::new(30.0, 30.0, 0.0), Vec3::ZERO, Vec3::ZERO, links);
         let h = d.add(&Space::Model, Common::default(), dm).unwrap();
 
         let text = write_dxf(&d);
         let rec = records(&text).into_iter().find(|r| r[0].1 == "ARC").expect("the arc");
-        let real = |code: i32| rec.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok()).unwrap_or(0.0);
-        let side = if real(230) < 0.0 { -1.0 } else { 1.0 };
         let refs = point_refs(&dimassoc(&text, h).expect("a DIMASSOC"));
         assert_eq!(refs.len(), 1, "{normal:?}");
         let angle = string(&refs[0], 40).and_then(|v| v.parse::<f64>().ok()).expect("group 40");
         // The point group 40 names on the arc as the file draws it.
-        let named = Vec3::new(side * (real(10) + real(40) * angle.cos()), real(20) + real(40) * angle.sin(), 0.0);
+        let named = written_arc_point(&rec, angle);
         assert!((named - on).len() < 1e-9, "{normal:?}: group 40 {angle} is at {named:?}, the dimension at {on:?}");
     }
 }

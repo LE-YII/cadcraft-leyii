@@ -26,6 +26,21 @@ fn wheel_bursts_coalesce_view_rebuilds_but_never_defer_edits() {
     assert!(!app.canvas.building());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zoom_out_starts_loading_exposed_geometry_before_settling() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let ctx = egui::Context::default();
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(500., 300.)), center: Vec2::ZERO, scale: 1., twist: 0. };
+    ensure_list(&mut app, &xf, &[(xf.world_bounds(), 1.)], &ctx);
+    let initial = app.canvas.list_gen;
+    app.canvas.zoom_until = Some(1.);
+    let out = Xf { scale: 0.125, ..xf };
+    ensure_list(&mut app, &out, &[(out.world_bounds(), 8.)], &ctx);
+    assert!(app.canvas.job.is_some());
+    assert_eq!(app.canvas.list_gen, initial, "keep drawing during refinement");
+}
+
 #[test]
 fn selected_body_drag_observes_tolerance_and_erase_preview_is_temporary() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());

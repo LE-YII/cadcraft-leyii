@@ -232,7 +232,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         .selected_text(version_label(st.version))
                         .width(260.0)
                         .show_ui(ui, |ui| {
-                            for v in SaveVersion::ALL {
+                            for v in crate::offered_versions() {
                                 ui.selectable_value(&mut st.version, v, version_label(v));
                             }
                         })

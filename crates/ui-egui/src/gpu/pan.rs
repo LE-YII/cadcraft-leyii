@@ -1,4 +1,4 @@
-//! Resolve vectors at four samples per pixel when the view settles. Reuse the
+//! Resolve vectors at four samples per pixel even while zooming. Reuse the
 //! result at 1:1 (never rescale a screenshot), with a pan margin on dense drawings.
 //! Paper, images, cursor, selection, and other overlays remain live.
 use super::{CanvasCallback, GpuTarget, Resources};
@@ -43,7 +43,14 @@ fn whole_pixels(d: [f32; 2]) -> bool {
     d.iter().all(|v| (v.round() - v).abs() <= 0.002)
 }
 
+// The active viewport and the sheet are painted in the same frame. They can
+// share the transient MSAA attachment, but must resolve into distinct textures.
+#[derive(Default)]
 pub(super) struct Cache {
+    layers: [Option<Resolved>; 2],
+}
+
+struct Resolved {
     base: View,
     ready: Option<View>,
     color: wgpu::TextureView,
@@ -96,8 +103,8 @@ pub(super) fn pipeline(device: &wgpu::Device, target: GpuTarget) -> wgpu::Render
     })
 }
 
-impl Cache {
-    fn new(device: &wgpu::Device, target: GpuTarget, base: View, pipeline: wgpu::RenderPipeline) -> Self {
+impl Resolved {
+    fn new(device: &wgpu::Device, target: GpuTarget, base: View, pipeline: wgpu::RenderPipeline, samples: Option<wgpu::TextureView>) -> Self {
         let texture = |sample_count, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -113,7 +120,7 @@ impl Cache {
                 .create_view(&Default::default())
         };
         let color = texture(1, wgpu::TextureUsages::TEXTURE_BINDING);
-        let samples = texture(4, wgpu::TextureUsages::empty());
+        let samples = samples.unwrap_or_else(|| texture(4, wgpu::TextureUsages::empty()));
         let shift = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cad_pan_shift"),
             size: 16,
@@ -173,7 +180,8 @@ impl CallbackTrait for Pan {
         {
             return fallback(encoder, resources);
         }
-        let old = resources.get::<Cache>();
+        let index = usize::from(view.layer == super::LAYER_VIEWPORT);
+        let old = resources.get::<Cache>().and_then(|c| c.layers[index].as_ref());
         let resident = resources.get::<Resources>().and_then(|r| r.layers.get(self.callback.layer)).is_some_and(|l| l.key == Some(view.key));
         let delta = old.filter(|c| resident && c.ready.is_some()).and_then(|c| view.translation(c.base));
         if self.dragging
@@ -185,7 +193,15 @@ impl CallbackTrait for Pan {
         let delta = delta.filter(|&d| whole_pixels(d));
         if old.is_none_or(|c| c.base.size != view.size) {
             let Some(shared) = resources.get::<Resources>() else { return Vec::new() };
-            resources.insert(Cache::new(device, self.target, view, shared.blit.clone()));
+            let samples = resources
+                .get::<Cache>()
+                .and_then(|c| c.layers[1 - index].as_ref())
+                .filter(|other| other.base.size == view.size)
+                .map(|other| other.samples.clone());
+            let layer = Resolved::new(device, self.target, view, shared.blit.clone(), samples);
+            let mut cache = resources.remove::<Cache>().unwrap_or_default();
+            cache.layers[index] = Some(layer);
+            resources.insert(cache);
         }
         if delta.is_none() {
             // Reuse the normal vector renderer and its culling/painter order, only
@@ -197,7 +213,7 @@ impl CallbackTrait for Pan {
             let Some(shared) = resources.get::<Resources>() else { return Vec::new() };
             let Some(layer) = shared.layers.get(cb.layer).filter(|l| l.key == Some(cb.key)) else { return Vec::new() };
             let Some(pipelines) = &shared.smooth else { return Vec::new() };
-            let Some(cache) = resources.get::<Cache>() else { return Vec::new() };
+            let Some(cache) = resources.get::<Cache>().and_then(|c| c.layers[index].as_ref()) else { return Vec::new() };
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("cad_pan_rebuild"),
@@ -218,7 +234,7 @@ impl CallbackTrait for Pan {
                 pipelines.each_ref(),
             );
         }
-        if let Some(c) = resources.get_mut::<Cache>() {
+        if let Some(c) = resources.get_mut::<Cache>().and_then(|c| c.layers[index].as_mut()) {
             if delta.is_none() {
                 c.base = view;
             }
@@ -232,7 +248,8 @@ impl CallbackTrait for Pan {
 
     fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
         let view = self.view(info.screen_size_px, info.pixels_per_point);
-        if let Some(c) = resources.get::<Cache>().filter(|c| c.ready == Some(view)) {
+        let index = usize::from(view.layer == super::LAYER_VIEWPORT);
+        if let Some(c) = resources.get::<Cache>().and_then(|c| c.layers[index].as_ref()).filter(|c| c.ready == Some(view)) {
             let [w, h] = info.screen_size_px;
             pass.set_viewport(0., 0., w as f32, h as f32, 0., 1.);
             pass.set_pipeline(&c.pipeline);

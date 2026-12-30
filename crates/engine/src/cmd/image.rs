@@ -12,6 +12,7 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 pub(crate) mod adjust;
+mod attach;
 mod paste;
 mod world;
 
@@ -43,7 +44,7 @@ const MAX_PATH: usize = 4096;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).alias(&["iat"]).params(
+        CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).menu(&["Insert", "Raster Image Reference..."]).alias(&["iat"]).params(
             "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), worldFile?: true (the .jgw, .pgw, .tfw, .bpw or .wld file \
@@ -419,12 +420,15 @@ fn put_path(e: &mut Entity, path: String) {
 }
 
 /// Give each image of `d` whose file `names` has the name there.
-fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
+pub(in crate::cmd) fn rename_files(d: &mut Drawing, names: &BTreeMap<String, String>) {
     if names.is_empty() {
         return;
     }
     let new = |e: &Entity| if let EntityKind::Image(i) = &e.kind { names.get(&i.path).filter(|n| **n != i.path).cloned() } else { None };
     d.model.modify_each(new, put_path);
+    for layout in d.layouts.iter_mut() {
+        layout.entities.modify_each(new, put_path);
+    }
     for b in d.blocks.values_mut().filter(|b| b.entities.iter().any(|e| new(e).is_some())) {
         Arc::make_mut(b).entities.modify_each(new, put_path);
     }
@@ -772,17 +776,8 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let wanted = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let name = def_name(s.doc()?, &path, &wanted);
-    let image = Image {
-        insert: frame.insert.to3(0.0),
-        u: frame.u.to3(0.0),
-        v: frame.v.to3(0.0),
-        size: Vec2::new(w, h),
-        path: path.clone(),
-        name: name.clone(),
-        ..Image::default()
-    };
-    s.doc_mut()?.rasters.insert(&path, raster);
-    let handle = s.add_entity(EntityKind::Image(image))?;
+    let image = frame.image(&path, &name, &raster);
+    let handle = add_image(s, image, raster)?;
     let mut r = json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": frame.size });
     if let Some(placed) = placed {
         r["worldFile"] = json!(placed.file);
@@ -805,6 +800,27 @@ struct Frame {
     v: Vec2,
     /// The lengths of those edges.
     size: [f64; 2],
+}
+
+impl Frame {
+    fn image(&self, path: &str, name: &str, raster: &Raster) -> Image {
+        Image {
+            insert: self.insert.to3(0.0),
+            u: self.u.to3(0.0),
+            v: self.v.to3(0.0),
+            size: Vec2::new(f64::from(raster.width()), f64::from(raster.height())),
+            path: path.into(),
+            name: name.into(),
+            ..Image::default()
+        }
+    }
+}
+
+fn add_image(s: &mut Session, image: Image, raster: Arc<Raster>) -> Result<Handle> {
+    let path = image.path.clone();
+    let handle = s.add_entity(EntityKind::Image(image))?;
+    s.doc_mut()?.rasters.insert(&path, raster);
+    Ok(handle)
 }
 
 /// What places the image: a world file (`worldFile`), or the caller's numbers.

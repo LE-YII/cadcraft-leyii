@@ -26,15 +26,24 @@ thread_local! {
 }
 
 fn hooks() {
-    set_io(IoHooks {
-        read: |b, name| {
-            if Path::new(name).ends_with("shared.dxf") {
-                CHILD_READS.set(CHILD_READS.get() + 1);
-            }
-            cadcraft_io::read(b, name).map_err(|e| e.to_string())
-        },
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        assert!(set_io(IoHooks {
+            read: |b, name| {
+                if Path::new(name).ends_with("shared.dxf") {
+                    CHILD_READS.set(CHILD_READS.get() + 1);
+                }
+                cadcraft_io::read(b, name).map_err(|e| e.to_string())
+            },
+            write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
+            plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
+        }));
+        assert!(cadcraft_engine::cmd::file::set_write_as(|d, n, o| cadcraft_io::write_with(
+            d,
+            n,
+            &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }
+        )
+        .map_err(|e| e.to_string())));
     });
 }
 
@@ -1534,4 +1543,257 @@ fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
     assert_eq!(on_notes(true, EntityKind::MLeader(note.clone())), ["gone"]);
     assert!(on_notes(false, EntityKind::MLeader(note)).is_empty());
     assert_eq!(on_notes(false, EntityKind::Insert(content)), ["gone"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_nested_references_rejects_colliding_names() {
+    hooks();
+    let dir = folder("archive-nested");
+    for sub in ["a", "b"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+        save(&Drawing::new_metric(), &dir.join(sub).join("base.dxf"));
+    }
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("a/middle.dxf", false)]), &host);
+    let middle = dir.join("a/middle.dxf");
+    save(&host_with(&[("base.dxf", false)]), &middle);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let plan = s.execute("archive", &json!({})).unwrap();
+    assert_eq!(plan["files"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["issues"], json!([]));
+    let sorted = dir.join("sorted.zip");
+    s.execute("archive", &json!({"path":sorted})).unwrap();
+    let moved = tempfile::tempdir().unwrap();
+    zip::ZipArchive::new(std::fs::File::open(sorted).unwrap()).unwrap().extract(moved.path()).unwrap();
+    let mut other = Session::new();
+    open(&mut other, &moved.path().join("host.dxf"));
+    assert_eq!(other.doc().unwrap().block("middle").unwrap().xref_path.as_deref(), Some("./Xrefs/middle.dxf"));
+    assert!(moved.path().join("Xrefs/base.dxf").is_file());
+    save(&host_with_paths(&[("one", "base.dxf"), ("two", "../b/base.dxf")]), &middle);
+    let target = dir.join("conflict.zip");
+    assert!(s.execute("archive", &json!({"path":target})).is_err());
+    assert!(!target.exists());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_support_files_follow_the_selected_options() {
+    hooks();
+    let dir = folder("archive-support");
+    let host = dir.join("sheet.dxf");
+    let mut d = Drawing::new_metric();
+    let style = d.text_styles.get_mut(0).unwrap();
+    style.font = "studio.shx".into();
+    style.big_font = "wide.shx".into();
+    d.dim_styles.get_mut(0).unwrap().text_style = style.name.clone();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "Office".into(), font: "office.ttf".into(), ..Default::default() });
+    let mut dim = d.dim_styles.first().unwrap().clone();
+    dim.name = "OfficeDim".into();
+    dim.text_style = "Office".into();
+    d.dim_styles.push(dim);
+    let page = &mut d.layouts.get_mut(0).unwrap().page;
+    page.plot_style_table = "sheet.ctb".into();
+    page.device = "local.pc3".into();
+    save(&d, &host);
+    for name in ["studio.shx", "wide.shx", "office.ttf", "sheet.ctb", "local.pc3", "unused.shx"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    let mut session = Session::new();
+    open(&mut session, &host);
+    let out = dir.join("sheet.zip");
+    let result = session.execute("archive", &json!({"path":out})).unwrap();
+    assert_eq!(result["entries"], json!(["Fonts/studio.shx", "Fonts/wide.shx", "PlotStyles/sheet.ctb", "Plotters/local.pc3", "sheet.dxf"]));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(out).unwrap()).unwrap();
+    assert!(zip.by_name("归档报告.txt").is_ok());
+    assert!(zip.by_name("Fonts/studio.shx").is_ok());
+    let result = session.execute("archive", &json!({"shx":false,"plotStyles":false,"systemFonts":true})).unwrap();
+    assert_eq!(result["entries"], json!(["Fonts/office.ttf", "sheet.dxf"]));
+    std::fs::remove_file(dir.join("sheet.ctb")).unwrap();
+    let plan = session.execute("archive", &json!({})).unwrap();
+    assert!(plan["missing"].as_array().unwrap().contains(&json!("sheet.ctb")));
+    assert_eq!(plan["issues"], json!([]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_requires_explicit_data_approval_and_refreshes_moved_tables() {
+    use std::io::Read;
+    hooks();
+    let dir = folder("archive-data");
+    let source = dir.join("part.dxf");
+    let csv = dir.join("schedule.csv");
+    std::fs::write(&csv, "Room,Count\nA,1\n").unwrap();
+    let mut s = Session::new();
+    let handle = s.execute("table", &json!({"at":[0,0],"rows":2,"cols":2})).unwrap()["handle"].clone();
+    s.execute("datalink", &json!({"handle":handle, "path":csv})).unwrap();
+    s.execute("saveas", &json!({"path":source})).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let unapproved = dir.join("plain.zip");
+    let plan = s.execute("archive", &json!({"path":unapproved})).unwrap();
+    assert_eq!(plan["entries"], json!(["part.dxf"]));
+    assert_eq!(plan["availableDataLinks"], json!([csv.canonicalize().unwrap()]));
+    assert_eq!(plan["omittedDataLinks"].as_array().unwrap().len(), 1);
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(unapproved).unwrap()).unwrap();
+    let mut report = String::new();
+    zip.by_name("归档报告.txt").unwrap().read_to_string(&mut report).unwrap();
+    assert!(report.contains("schedule.csv"));
+    assert!(zip.by_name("Data/schedule.csv").is_err());
+    let approved = &plan["availableDataLinks"];
+    let review = s.execute("archive", &json!({"dataLinks":approved})).unwrap();
+    let out = dir.join("linked.zip");
+    let args = json!({"path":out,"dataLinks":approved,"files":review["files"],"snapshot":review["snapshot"]});
+    std::fs::write(&csv, "Room,Count\nB,2\n").unwrap();
+    assert!(s.execute("archive", &args).unwrap_err().to_string().contains("References changed"));
+    assert!(!out.exists());
+    std::fs::write(&csv, "Room,Count\nA,1\n").unwrap();
+    s.execute("archive", &args).unwrap();
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("part.dxf", false)]), &host);
+    let mut parent = Session::new();
+    open(&mut parent, &host);
+    let nested = dir.join("nested.zip");
+    parent.execute("archive", &json!({"path":nested,"dataLinks":approved})).unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    std::fs::remove_file(&csv).unwrap();
+    for (archive, base) in [(out, ""), (nested, "Xrefs")] {
+        let moved = tempfile::tempdir().unwrap();
+        zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap().extract(moved.path()).unwrap();
+        let folder = moved.path().join(base);
+        let mut other = Session::new();
+        open(&mut other, &folder.join("part.dxf"));
+        assert_eq!(std::fs::read_to_string(folder.join("Data/schedule.csv")).unwrap(), "Room,Count\nA,1\n");
+        std::fs::write(folder.join("Data/schedule.csv"), "Room,Count\nC,3\n").unwrap();
+        let update = other.execute("datalinkupdate", &json!({})).unwrap();
+        assert_eq!(update["updated"], 1, "{update}");
+        let table = other.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Table(t) = &e.kind { Some(t) } else { None }).unwrap();
+        assert_eq!(table.cells[1][0].text, "C");
+    }
+    let missing = s.execute("archive", &json!({})).unwrap();
+    assert_eq!(missing["availableDataLinks"], json!([]));
+    assert_eq!(missing["omittedDataLinks"], plan["omittedDataLinks"]);
+    assert!(s.execute("archive", &json!({"path":dir.join("absent.zip"),"dataLinks":approved})).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_reserves_the_report_name_only_at_the_zip_root() {
+    hooks();
+    let dir = folder("archive-report");
+    let data = dir.join("归档报告.txt");
+    std::fs::write(&data, "A,1\n").unwrap();
+    let mut s = Session::new();
+    let handle = s.execute("table", &json!({"at":[0,0]})).unwrap()["handle"].clone();
+    s.execute("datalink", &json!({"handle":handle, "path":data})).unwrap();
+    s.execute("saveas", &json!({"path":dir.join("table.dxf")})).unwrap();
+    let selected = json!([data.canonicalize().unwrap()]);
+    let plan = s.execute("archive", &json!({"dataLinks":selected,"organized":false})).unwrap();
+    assert!(plan["issues"].to_string().contains("归档报告.txt"), "{plan}");
+    let plan = s.execute("archive", &json!({"dataLinks":selected})).unwrap();
+    assert_eq!(plan["issues"], json!([]));
+    assert_eq!(plan["entries"], json!(["Data/归档报告.txt", "table.dxf"]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_refuses_legacy_dxf_rewrites_but_keeps_original_bytes() {
+    use std::io::Read;
+    hooks();
+    let dir = folder("archive-legacy");
+    save(&Drawing::new_metric(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    let text = std::fs::read_to_string(&host).unwrap();
+    for code in ["AC1009", "AC1014", "AC1035"] {
+        let file = dir.join(format!("{code}.dxf"));
+        let bytes = text.replace("AC1032", code);
+        assert_ne!(text, bytes);
+        std::fs::write(&file, &bytes).unwrap();
+        let mut s = Session::new();
+        open(&mut s, &file);
+        let out = dir.join(format!("{code}.zip"));
+        let plan = s.execute("archive", &json!({})).unwrap();
+        assert_eq!(plan["unsupportedVersion"], true);
+        assert!(plan["issues"].to_string().contains(code), "{plan}");
+        assert!(s.execute("archive", &json!({"path":out})).is_err());
+        assert!(!out.exists());
+        s.execute("archive", &json!({"path":out,"organized":false})).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(out).unwrap()).unwrap();
+        let mut back = String::new();
+        archive.by_name(&format!("{code}.dxf")).unwrap().read_to_string(&mut back).unwrap();
+        assert_eq!(bytes, back);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_respects_automation_roots_in_the_worker() {
+    use cadcraft_engine::{
+        cmd::file::archive,
+        doc::read_control::ReadControl,
+        file_access::{AutomationRoots, confine},
+    };
+    hooks();
+    let dir = folder("archive-roots");
+    let host = dir.join("host.dxf");
+    save(&site(), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let out = folder("archive-output");
+    let roots = AutomationRoots::new(Some(&dir), Some(&out)).unwrap();
+    let dest = out.join("allowed.zip");
+    confine(roots.as_ref(), || {
+        let plan = s.execute("archive", &json!({})).unwrap();
+        assert_eq!(plan["entries"], json!(["host.dxf"]));
+        assert!(s.execute("archive", &json!({"path":dir.join("denied.zip")})).is_err());
+        s.execute("archive", &json!({"path":dest})).unwrap();
+    });
+    assert!(dest.is_file());
+    assert!(!dir.join("denied.zip").exists());
+    let write_only = AutomationRoots::new(None, Some(&out)).unwrap();
+    let task = confine(write_only.as_ref(), || archive::prepare(&s, &json!({})).unwrap());
+    assert!(std::thread::spawn(move || task.build(&ReadControl::new(), |_, _| {}).is_err()).join().unwrap());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_checks_content_and_cancellation_before_publishing() {
+    use cadcraft_engine::{cmd::file::archive, doc::read_control::ReadControl};
+    hooks();
+    let dir = folder("archive-changed");
+    let host = dir.join("host.dxf");
+    let child = dir.join("site.dxf");
+    save(&site(), &child);
+    save(&host_with(&[("site.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let plan = s.execute("archive", &json!({})).unwrap();
+    let out = dir.join("changed.zip");
+    let params = json!({"path":out,"snapshot":plan["snapshot"],"files":plan["files"]});
+    let before = std::fs::read(&child).unwrap();
+    let mut swapped = before.clone();
+    swapped[0] = swapped[0].wrapping_add(1);
+    std::fs::write(&child, swapped).unwrap();
+    assert!(s.execute("archive", &params).unwrap_err().to_string().contains("References changed"));
+    std::fs::write(&child, before).unwrap();
+    let control = ReadControl::new();
+    let task = archive::prepare(&s, &params).unwrap();
+    assert!(
+        task.build(&control, |n, _| if n == 2 {
+            control.cancel()
+        })
+        .is_err()
+    );
+    assert!(control.cancelled());
+    let control = ReadControl::new();
+    let staged = archive::prepare(&s, &params).unwrap().build(&control, |_, _| {}).unwrap();
+    assert!(!out.exists());
+    control.cancel();
+    assert!(staged.finish(&s).is_err());
+    let staged = archive::prepare(&s, &params).unwrap().build(&ReadControl::new(), |_, _| {}).unwrap();
+    s.execute("line", &json!({"points":[[0,0],[10,10]]})).unwrap();
+    assert!(staged.finish(&s).is_err());
+    assert!(!out.exists());
+    assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 2);
 }

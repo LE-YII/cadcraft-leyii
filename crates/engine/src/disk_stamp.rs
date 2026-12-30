@@ -22,6 +22,12 @@ pub struct DiskStamp {
 }
 
 impl DiskStamp {
+    /// Opaque change detector for an archive review, not a persistent file ID.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn review_token(self) -> String {
+        format!("{}:{:016x}", self.len, self.hash)
+    }
+
     pub fn of(bytes: &[u8]) -> Self {
         let mut h = DefaultHasher::new();
         h.write(bytes);

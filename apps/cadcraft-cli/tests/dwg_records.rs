@@ -119,7 +119,15 @@ fn unsafe_downgrade_and_broken_records_never_replace_the_drawing_or_backup() {
     s.execute("open", &json!({"path":path})).unwrap();
     s.execute("circle", &json!({"center":[1,2],"radius":4})).unwrap();
     let err = s.execute("saveas", &json!({"path":path,"version":2000})).unwrap_err();
+    // Overwriting this drawing is stopped by the earlier style guard. A new
+    // file must still be refused by the document-record writer itself.
+    assert!(err.to_string().contains(cadcraft_engine::cmd::file::DWG_2000_UNSUPPORTED), "{err}");
+    let copy = dir.join("older.dwg");
+    let err = s.execute("saveas", &json!({"path":copy,"version":2000})).unwrap_err();
     assert!(err.to_string().contains("2004 or later"), "{err}");
+    assert!(!copy.exists());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&backup).unwrap(), b"good backup");
     let records = s.doc().unwrap().foreign.dwg_records.clone();
     let mut extra = records.to_vec();
     extra.push(1);

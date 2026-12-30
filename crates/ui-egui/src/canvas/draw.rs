@@ -331,16 +331,17 @@ fn drawing_callback(c: &CanvasState, list: &DisplayList, xf: &Xf, callback: crat
         // Paper-weight quads use integer pixel coverage and disjoint transparent
         // joins. The multisampled pan texture would blend their edges twice.
         && callback.points_per_mm == 0.0
-        && c.zoom_until.is_none()
-        && !c.building()
+        // A pending refinement changes geometry, not coverage. Rasterize the
+        // installed vectors at the live scale until the replacement is ready.
         && xf.twist == 0.
         && !list.prims.is_empty()
     {
-        let dragging = c.pan_last.is_some() || c.touch.active();
+        let dragging = c.pan_last.is_some() && !c.touch.active();
         // Dense model-space overviews benefit from the same 1:1 pan margin as
         // sheets. The cache checks the mesh, scale and device-pixel alignment;
         // never resample vectors during a pinch or a fractional translation.
-        let padded = c.full_sheet.is_none()
+        let padded = c.vp.key.is_none()
+            && c.full_sheet.is_none()
             && list.images.is_empty()
             && list.prims.len() >= 150_000
             && list.bounds.width() * xf.scale < f64::from(xf.rect.width()) * 4.

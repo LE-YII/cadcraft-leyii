@@ -83,7 +83,7 @@ fn run_env(args: &[&str], calls: &[(&str, Value)], env: &[(&str, &str)]) -> (Out
         input.push('\n');
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadcraft-cli"))
-        .arg("mcp")
+        .args(["mcp", "--headless"])
         .args(args)
         .envs(env.iter().copied())
         .stdin(Stdio::piped())

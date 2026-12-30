@@ -48,7 +48,7 @@ impl Server {
     /// Start the real binary as an MCP server and initialize it.
     fn start(args: &[String], cwd: &Path, config: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_cadcraft-cli"))
-            .arg("mcp")
+            .args(["mcp", "--headless"])
             .args(args)
             .current_dir(cwd)
             .env("CADCRAFT_CONFIG_DIR", config)

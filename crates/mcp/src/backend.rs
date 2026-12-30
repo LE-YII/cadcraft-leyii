@@ -334,6 +334,14 @@ impl Remote {
             std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{addr} did not answer the sign-in; is that CADCraft's agent connection?"))
         })
     }
+    /// Presence must never start, reconnect or retry a session. Bound the time that an idle
+    /// heartbeat can hold up the next real tool call, and keep it off the legacy control port.
+    pub(crate) fn mcp_presence(&mut self) {
+        if self.handshake.is_some() && self.conn.is_some() {
+            let line = r#"{"id":0,"method":"ping","params":{"mcp":true}}"#;
+            let _ = self.roundtrip_within(line, 4096, Some(Instant::now() + Duration::from_secs(1)));
+        }
+    }
     /// On failure the flag says whether the request may already have reached the server.
     fn roundtrip(&mut self, line: &str) -> Result<String, (std::io::Error, bool)> {
         self.roundtrip_within(line, self.max_reply, None)

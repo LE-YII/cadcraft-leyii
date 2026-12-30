@@ -2,6 +2,8 @@
 //! (`formula`), TABLEDIT and TABLEEXPORT (`cells`).
 
 mod breaks;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use breaks::MAX_LINK_BYTES;
 mod cells;
 mod fit;
 pub(crate) mod formula;

@@ -606,3 +606,85 @@ fn a_world_file_outside_the_automation_folders_is_not_read() {
     s.execute("imageattach", &p).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn interactive_image_attach_previews_cancels_rotates_and_undoes() {
+    hooks();
+    let dir = folder("interactive");
+    let file = dir.join("map.png");
+    std::fs::write(&file, png()).unwrap();
+    let mut s = Session::new();
+    let start = |s: &mut Session| s.start_image_attach(file.to_string_lossy().into_owned()).unwrap();
+    let preview = start(&mut s);
+    s.cmdline("10,20").unwrap();
+    let ents = s.preview(cadcraft_geom::Vec2::new(13., 24.));
+    let list = cadcraft_engine::render::build_entities(&preview.upgrade().unwrap(), ents.iter(), &Default::default());
+    assert_eq!(list.images.len(), 1);
+    assert!(images(&s).is_empty() && s.doc().unwrap().rasters.is_empty());
+    s.cancel();
+    assert!(preview.upgrade().is_none() && s.doc().unwrap().rasters.is_empty());
+    let _ = start(&mut s);
+    s.cmdline("10,20").unwrap();
+    s.cmdline("13,24").unwrap();
+    let i = images(&s).pop().unwrap();
+    assert_eq!((i.insert.x, i.insert.y, i.u.x, i.v.y), (10., 20., 1.25, 1.25));
+    s.execute("undo", &json!({})).unwrap();
+    assert!(images(&s).is_empty() && s.doc().unwrap().rasters.is_empty());
+    let _ = start(&mut s);
+    for text in ["1,2", "R", "90", "40"] {
+        s.cmdline(text).unwrap();
+    }
+    let i = images(&s).pop().unwrap();
+    assert!((i.u.y - 10.).abs() < 1e-10 && (i.v.x + 10.).abs() < 1e-10);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn archive_moves_saved_dwg_with_external_image() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    hooks();
+    let dir = tempfile::tempdir().unwrap();
+    let pic = dir.path().join("现场.png");
+    std::fs::write(&pic, png()).unwrap();
+    let host = dir.path().join("医院.dwg");
+    let out = dir.path().join("工程.zip");
+    let mut s = Session::new();
+    s.execute("imageattach", &json!({"path":pic})).unwrap();
+    assert!(s.execute("archive", &json!({"path":out})).is_err());
+    s.execute("saveas", &json!({"path":host})).unwrap();
+    let original = std::fs::read(&host).unwrap();
+    assert!(cadcraft_engine::cmd::file::set_write_as(|d, n, o| cadcraft_io::write_with(
+        d,
+        n,
+        &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }
+    )
+    .map_err(|e| e.to_string())));
+    let sorted = dir.path().join("sorted.zip");
+    s.execute("archive", &json!({"path":sorted})).unwrap();
+    let extracted = tempfile::tempdir().unwrap();
+    zip::ZipArchive::new(std::fs::File::open(sorted).unwrap()).unwrap().extract(extracted.path()).unwrap();
+    std::fs::remove_file(&pic).unwrap();
+    let mut organized = Session::new();
+    open(&mut organized, &extracted.path().join("医院.dwg"));
+    assert_eq!(images(&organized)[0].path, "./Images/现场.png");
+    assert_eq!(listed(&mut organized)[0]["status"], "Loaded");
+    std::fs::write(&pic, png()).unwrap();
+    let plan = s.execute("archive", &json!({})).unwrap();
+    assert_eq!(plan["files"].as_array().unwrap().len(), 2);
+    s.execute("archive", &json!({"path":out,"files":plan["files"],"organized":false})).unwrap();
+    assert!(s.execute("archive", &json!({"path":out})).is_err());
+    let moved = tempfile::tempdir().unwrap();
+    zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap().extract(moved.path()).unwrap();
+    let copy = moved.path().join("医院.dwg");
+    assert_eq!(std::fs::read(&copy).unwrap(), original);
+    assert_eq!(std::fs::read(&host).unwrap(), original);
+    std::fs::remove_file(pic).unwrap();
+    let failed = dir.path().join("missing.zip");
+    assert!(s.execute("archive", &json!({"path":failed})).is_err());
+    assert!(!failed.exists());
+    let mut other = Session::new();
+    open(&mut other, &copy);
+    assert_eq!(listed(&mut other)[0]["status"], "Loaded");
+}

@@ -665,7 +665,23 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             (Icon::Gear, false, "ui.dialog.dsettings", "Drafting Settings"),
         ];
         let size = 20.0;
-        let rx = r.right() - 8.0 - toggles.len() as f32 * (size + 4.0);
+        let right = r.right() - 8.0;
+        #[cfg(not(target_arch = "wasm32"))]
+        let right = if app.agents.mcp_connected() {
+            let label = p.layout_no_wrap("MCP".into(), crate::theme::small(), t.text);
+            let rect = Rect::from_min_max(pos2(right - label.size().x - 18.0, r.top()), pos2(right, r.bottom()));
+            let center = pos2(rect.left() + 5.0, rect.center().y);
+            p.circle_filled(center, 4.0, t.snap);
+            p.galley(pos2(right - label.size().x, center.y - label.size().y / 2.0), label, t.text);
+            let response = ui.interact(rect, ui.scope_id().with("mcp_connected"), Sense::hover());
+            let tip = crate::tl!("MCP connected");
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
+            response.on_hover_text(tip);
+            rect.left() - 8.0
+        } else {
+            right
+        };
+        let rx = right - toggles.len() as f32 * (size + 4.0);
         // Coordinates, in the current UCS.
         let coord = app.canvas.cursor.map(|c| {
             let c = app.session.ucs_point(c);

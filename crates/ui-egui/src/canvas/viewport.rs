@@ -110,7 +110,8 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     let Some((st, (h, vp, clip))) = app.session.state().ok().and_then(|st| Some((st, split_viewport(st, stencil)?))) else {
         // Not working in a viewport drawn apart: let the geometry go.
         if c.key.is_some() {
-            *c = VpContent::default();
+            // Do not reuse a resident GPU key when re-entering a different viewport.
+            *c = VpContent { builds: c.builds, ..Default::default() };
         }
         return None;
     };
@@ -156,7 +157,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         // only moves the geometry.
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
         let opts = cadcraft_render::Options {
-            tolerance: 2f64.powi(band) * 0.5,
+            tolerance: super::list::curve_tolerance(band),
             coarser_hatches: &[],
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
@@ -196,12 +197,20 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
+pub(super) fn draw_vp_content(
+    c: &mut VpContent,
+    target: Option<crate::gpu::GpuTarget>,
+    p: &egui::Painter,
+    f: &VpFrame,
+    xf_paper: &Xf,
+    bg: Rgb,
+    weights: Weights,
+) {
     let xf = &f.xf;
-    if !gpu {
+    let Some(_target) = target else {
         draw_list(p, xf, &c.list, bg, weights);
         return;
-    }
+    };
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
     // rectangle; a clipped viewport's outline masks the GPU geometry only).
     super::images::draw(p, xf, &c.list);
@@ -229,21 +238,26 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         c.mesh_origin = origin;
     }
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
-        crate::gpu::CanvasCallback {
-            key,
-            slot: c.mesh_slot.clone(),
-            offset: [(c.mesh_origin.x - xf.center.x) as f32, (c.mesh_origin.y - xf.center.y) as f32],
-            scale: xf.scale as f32,
-            center: [center.x, center.y],
-            layer: crate::gpu::LAYER_VIEWPORT,
-            xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
-            dash: 0.0,
-            points_per_mm: weights.points_per_mm(),
-            stencil,
-        },
-    ));
+    let callback = crate::gpu::CanvasCallback {
+        key,
+        slot: c.mesh_slot.clone(),
+        offset: [(c.mesh_origin.x - xf.center.x) as f32, (c.mesh_origin.y - xf.center.y) as f32],
+        scale: xf.scale as f32,
+        center: [center.x, center.y],
+        layer: crate::gpu::LAYER_VIEWPORT,
+        xform: xf.gpu_xform(c.mesh_origin, Mat3::IDENTITY),
+        dash: 0.0,
+        points_per_mm: weights.points_per_mm(),
+        stencil,
+    };
+    // Use the same 4x coverage as the sheet for small glyphs. Keep stencil and
+    // paper-width joins on the original path. Scissoring is applied at blit time.
+    #[cfg(not(target_arch = "wasm32"))]
+    if f.outline.is_none() && callback.points_per_mm == 0.0 && xf.twist == 0.0 && !c.list.prims.is_empty() {
+        p.add(egui_wgpu::Callback::new_paint_callback(xf.rect, crate::gpu::pan::Pan { callback, target: _target, padded: false, dragging: false }));
+        return;
+    }
+    p.add(egui_wgpu::Callback::new_paint_callback(xf.rect, callback));
 }
 
 /// Mask a clipped viewport's `outline` (paper units) in the stencil buffer: a triangle fan from

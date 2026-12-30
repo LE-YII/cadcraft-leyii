@@ -14,31 +14,45 @@ pub use craft_control::agents::{AgentSettings, WhenAppClosed};
 
 use crate::file_access::AutomationRoots;
 
+/// Older launcher-managed profiles serialize `allowAgentControl: true` even when the
+/// person has never opted into standalone access. Never infer consent from that field.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    #[serde(default)]
+    pub standalone_enabled: bool,
+    #[serde(flatten)]
+    pub settings: AgentSettings,
+}
+
+/// The bridge renews its status indicator only over an authenticated desktop connection.
+pub const MCP_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The settings file in the settings folder.
 pub const FILE: &str = "agent-settings.json";
 
 /// The largest settings file read; the settings are a few short fields.
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The agent settings saved in the settings folder `dir`; the defaults when none are saved or the
-/// file can't be read (the reason is logged), so neither the app nor the CLI fails over them.
-pub fn load(dir: &Path) -> AgentSettings {
+/// Fresh standalone profiles accept authenticated local connections without a setup step.
+/// Preserve explicit opt-outs and fail closed for unreadable or pre-standalone settings.
+pub fn load(dir: &Path) -> Preferences {
     let path = dir.join(FILE);
     match crate::capped_read::read_capped(&path, MAX_BYTES) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
             log::warn!("agent settings {}: {e}; using the defaults", path.display());
-            AgentSettings::default()
+            Preferences::default()
         }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => AgentSettings::default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Preferences { standalone_enabled: true, ..Preferences::default() },
         Err(e) => {
             log::warn!("agent settings {}: {e}; using the defaults", path.display());
-            AgentSettings::default()
+            Preferences::default()
         }
     }
 }
 
 /// Saves `settings` in the settings folder `dir` (made if missing), replacing the file whole.
-pub fn save(dir: &Path, settings: &AgentSettings) -> io::Result<()> {
+pub fn save(dir: &Path, settings: &Preferences) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(settings).map_err(io::Error::other)?;
     crate::atomic_write::write_atomic_making_folders(&dir.join(FILE), &json)
 }
@@ -72,13 +86,17 @@ mod tests {
     #[test]
     fn saved_settings_read_back_and_a_damaged_file_is_the_defaults() {
         let dir = temp("round-trip");
-        let mut settings = AgentSettings::default();
-        settings.read_root = "/agents/in".into();
-        settings.when_app_closed = WhenAppClosed::Headless;
+        assert!(load(&dir).standalone_enabled, "no setup for a new profile");
+        let mut settings = Preferences::default();
+        settings.settings.read_root = "/agents/in".into();
+        settings.settings.when_app_closed = WhenAppClosed::Headless;
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&settings.settings).unwrap()).unwrap();
+        assert_eq!(load(&dir), settings, "old settings do not grant standalone control");
+        settings.standalone_enabled = true;
         save(&dir, &settings).unwrap();
         assert_eq!(load(&dir), settings);
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
-        assert_eq!(load(&dir), AgentSettings::default());
+        assert_eq!(load(&dir), Preferences::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

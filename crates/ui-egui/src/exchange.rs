@@ -17,7 +17,45 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
     let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
     let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
     let stem = stem.unwrap_or_else(|| "Drawing".into());
+    let started = app.session.commands_started;
     match id {
+        "imageattach" | "iat" => app
+            .pick_then(Pick::Raster, move |app, path| {
+                if app.session.commands_started != started && app.session.prompting() {
+                    return Err(crate::tl!("Another command started while choosing an image. Run IMAGEATTACH again.").into());
+                }
+                app.image_preview = app.session.start_image_attach(path).map_err(|e| CadApp::command_error(&e))?;
+                app.cmd.buffer.clear();
+                Ok(Value::Null)
+            })
+            .unwrap_or_else(|| no_picker(app, "IMAGEATTACH", r#"imageattach {"path":"image.png"}"#)),
+        "datalink" => app
+            .pick_then(Pick::DataLink, |app, path| {
+                let st = app.session.state().map_err(|e| e.to_string())?;
+                let tables: Vec<_> = st
+                    .doc
+                    .space(&st.edit_space())
+                    .into_iter()
+                    .flat_map(|space| space.iter())
+                    .filter_map(|e| {
+                        let cadcraft_doc::EntityKind::Table(t) = &e.kind else { return None };
+                        let title = t
+                            .cells
+                            .iter()
+                            .flatten()
+                            .find(|c| !c.text.is_empty())
+                            .map(|c| c.text.chars().take(32).collect::<String>())
+                            .unwrap_or_default();
+                        Some((e.handle, format!("#{}  {title}", e.handle.hex())))
+                    })
+                    .collect();
+                let selection: std::collections::HashSet<_> = app.session.selection().into_iter().collect();
+                let selected = tables.iter().find(|(h, _)| selection.contains(h)).or_else(|| tables.first()).map(|t| t.0);
+                app.insert_file = Some(InsertFile { uid: st.uid, path, tables, selected, error: None });
+                app.ui.dialog = Some("insertfile".into());
+                Ok(Value::Null)
+            })
+            .unwrap_or_else(|| no_picker(app, "DATALINK", r#"datalink {"handle":"1A","path":"table.csv"}"#)),
         "preview" | "pre" => {
             PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
             app.ui.dialog = Some("preview".into());
@@ -49,6 +87,68 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
                 app.run("export", params)
             })
             .unwrap_or_else(|| no_picker(app, "EXPORT", r#"export {"format": "svg"}"#)),
+    }
+}
+
+pub(super) struct InsertFile {
+    uid: u64,
+    path: String,
+    tables: Vec<(cadcraft_doc::Handle, String)>,
+    selected: Option<cadcraft_doc::Handle>,
+    error: Option<String>,
+}
+
+pub fn insert_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let Some(mut state) = app.insert_file.take() else {
+        *open = false;
+        return;
+    };
+    let title = crate::tl!("Data Link...");
+    let mut accept = false;
+    let mut cancel = false;
+    egui::Window::new(title).id(egui::Id::unique("insert_file")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+        ui.label(std::path::Path::new(&state.path).file_name().unwrap_or_default().to_string_lossy()).on_hover_text(&state.path);
+        let (tables, selected) = (&state.tables, &mut state.selected);
+        if tables.is_empty() {
+            ui.label(crate::tl!("Create a table in the current space before linking data."));
+        } else {
+            ui.label(crate::tl!("Link the file and refresh the selected table from it."));
+            let label = tables.iter().find(|t| Some(t.0) == *selected).map(|t| t.1.clone()).unwrap_or_default();
+            egui::ComboBox::from_label(crate::tl!("Table")).selected_text(label).show_ui(ui, |ui| {
+                for (h, name) in tables.iter() {
+                    ui.selectable_value(selected, Some(*h), name);
+                }
+            });
+        }
+        if let Some(error) = &state.error {
+            ui.colored_label(crate::theme::Tokens::get().warn, error);
+        }
+        ui.horizontal(|ui| {
+            accept = ui.add_enabled(state.selected.is_some(), egui::Button::new(crate::tl!("OK"))).clicked();
+            cancel = ui.button(crate::tl!("Cancel")).clicked();
+        });
+    });
+    if cancel || crate::framework::escape_pressed(ctx) {
+        *open = false;
+    }
+    if *open
+        && accept
+        && let Some(h) = state.selected
+    {
+        let params = json!({"path":state.path,"handle":h.hex()});
+        match app.make_active(Some(state.uid), &state.path).and_then(|()| {
+            let st = app.session.state().map_err(|e| e.to_string())?;
+            if st.doc.space(&st.edit_space()).and_then(|space| space.get(h)).is_none() {
+                return Err(crate::tl!("The table is no longer in the current editing space. Run DATALINK again.").into());
+            }
+            app.run("datalink", params)
+        }) {
+            Ok(_) => *open = false,
+            Err(e) => state.error = Some(e),
+        }
+    }
+    if *open {
+        app.insert_file = Some(state);
     }
 }
 
@@ -629,6 +729,69 @@ mod tests {
             ..Services::default()
         };
         (CadApp::new(Session::new(), services), asked, answer)
+    }
+
+    #[test]
+    fn image_picker_does_not_replace_a_new_command() {
+        let (mut app, _, answer) = deferred_app();
+        let raster = cadcraft_doc::Raster::new(1, 1, vec![0, 128, 255, 255]).unwrap();
+        app.session.doc_mut().unwrap().rasters.insert("a.png", std::sync::Arc::new(raster));
+        app.start("imageattach");
+        app.start("line");
+        app.cmdline("0,0");
+        answer.borrow_mut().take().unwrap()(Some("a.png".into()));
+        app.finish_pick(&egui::Context::default());
+        assert_eq!(app.session.active_command_id(), Some("line"));
+        assert!(app.image_preview.upgrade().is_none());
+        app.cmdline("10,10");
+        assert_eq!(app.session.doc().unwrap().model.len(), 1);
+    }
+
+    #[test]
+    fn datalink_lists_model_tables_in_an_active_viewport() {
+        let (mut app, _, answer) = deferred_app();
+        let s = &mut app.session;
+        let model = s.execute("table", &json!({"at":[0,0],"cells":[["model"]]})).unwrap();
+        s.execute("layout.new", &json!({"name":"Sheet","viewport":false})).unwrap();
+        s.execute("layout.set", &json!({"name":"Sheet"})).unwrap();
+        s.execute("mview", &json!({"p1":[0,0],"p2":[100,100]})).unwrap();
+        s.execute("table", &json!({"at":[0,0],"cells":[["paper"]]})).unwrap();
+        s.execute("mspace", &json!({"at":[50,50]})).unwrap();
+        app.start("datalink");
+        answer.borrow_mut().take().unwrap()(Some("table.csv".into()));
+        app.finish_pick(&egui::Context::default());
+        let state = app.insert_file.as_ref().unwrap();
+        assert_eq!(state.tables.len(), 1);
+        assert_eq!(state.selected.unwrap().hex(), model["handle"]);
+    }
+
+    #[test]
+    fn insert_pickers_bind_to_the_drawing_and_allow_cancellation() {
+        let (mut app, asked, answer) = deferred_app();
+        let ctx = egui::Context::default();
+        for (command, pick, path) in [("datalink", Pick::DataLink, "table.csv"), ("imageattach", Pick::Raster, "image.png")] {
+            app.start(command);
+            assert_eq!(asked.borrow().last(), Some(&pick));
+            if pick == Pick::Raster {
+                let raster = cadcraft_doc::Raster::new(1, 1, vec![0, 128, 255, 255]).unwrap();
+                app.session.doc_mut().unwrap().rasters.insert(path, std::sync::Arc::new(raster));
+                answer.borrow_mut().take().unwrap()(Some(path.into()));
+                app.finish_pick(&ctx);
+                assert_eq!(app.session.active_command_id(), Some("imageattach"));
+                assert!(app.ui.dialog.is_none() && app.image_preview.upgrade().is_some());
+                app.session.cancel();
+                assert!(app.image_preview.upgrade().is_none());
+                continue;
+            }
+            answer.borrow_mut().take().unwrap()(Some(path.into()));
+            app.finish_pick(&ctx);
+            assert_eq!(app.ui.dialog.as_deref(), Some("insertfile"));
+            assert_eq!(app.insert_file.as_ref().unwrap().path, path);
+            let mut open = false;
+            ctx.run_ui(Default::default(), |ui| super::insert_dialog(&mut app, ui.ctx(), &mut open)).textures_delta.clear();
+            assert!(app.insert_file.is_none());
+            app.ui.dialog = None;
+        }
     }
 
     /// IMPORT PDF asks for the PDF picker (PDF files first) while IMPORT keeps the Open picker, on

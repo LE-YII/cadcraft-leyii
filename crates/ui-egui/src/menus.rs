@@ -127,8 +127,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.saveversion.2013", "Version 2013", &["File", "Default Save Format", "Version 2013"], None),
     ("ui.saveversion.2010", "Version 2010", &["File", "Default Save Format", "Version 2010"], None),
     ("ui.saveversion.2007", "Version 2007", &["File", "Default Save Format", "Version 2007"], None),
-    ("ui.saveversion.2004", "Version 2004", &["File", "Default Save Format", "Version 2004"], None),
-    ("ui.saveversion.2000", "Version 2000", &["File", "Default Save Format", "Version 2000"], None),
+    ("ui.saveversion.2004", "Version 2004", &[], None),
+    ("ui.saveversion.2000", "Version 2000", &[], None),
     ("ui.saveversion", "Default Save Version", &[], None),
     ("ui.toggle.menubar", "In-window Menu Bar", &["Window", "In-window Menu Bar"], None),
     ("ui.hidepalettes", "Hide Palettes", &["Window", "Hide Palettes"], None),
@@ -166,6 +166,10 @@ pub fn run_ui_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Resu
 }
 
 fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "archive" && params.is_null() {
+        return Some(crate::archive::open(app));
+    }
     // UC is the familiar interactive shortcut. JSON calls keep using the existing
     // ui.toggle.ucsicon command and never open this settings window.
     if matches!(id, "uc" | "ucsman") && params.is_null() {
@@ -636,7 +640,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.start_tab = false;
             Ok(Value::Null)
         }
-        "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre"
+        "imageattach" | "iat" | "datalink" | "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre"
             if params.is_null() && app.session.state().is_ok() =>
         {
             return Some(crate::exchange::route(app, id));

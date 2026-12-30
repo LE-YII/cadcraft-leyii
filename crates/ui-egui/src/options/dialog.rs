@@ -148,18 +148,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 #[cfg(not(target_arch = "wasm32"))]
 fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     use craft_ui::patterns::preferences::SettingsDraft;
-    if !app.agents.mcp_flag() {
-        // CADCraft had no agent consent of its own before the launcher's switch, so without the
-        // flag there is nothing to set here.
-        hint(
-            ui,
-            crate::tl!(
-                "AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window."
-            ),
-        );
+    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
+    if app.agents.status().launch_flags {
+        hint(ui, crate::tl!("The --control launch option manages this connection."));
         return;
     }
-    app.agents.page_shown(ui.ctx().cumulative_frame_nr());
+    if !app.agents.mcp_flag() {
+        standalone_agents(app, ui);
+        return;
+    }
     let mut draft = SettingsDraft::default();
     if let Err(e) = draft.replace(&json!({ AGENTS_PAGE: app.agents.settings() })) {
         hint(ui, &e.to_string());
@@ -177,6 +174,58 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
         log::warn!("{e}");
         app.session.echo(e);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn standalone_agents(app: &mut CadApp, ui: &mut egui::Ui) {
+    if !app.agents.standalone_available() {
+        hint(ui, crate::tl!("This window cannot accept local AI connections."));
+        return;
+    }
+    group(ui, crate::tl!("Desktop connection"), |ui| {
+        let mut enabled = app.agents.allowed();
+        if ui.checkbox(&mut enabled, crate::tl!("Allow local AI assistants to view and edit open drawings")).changed() {
+            if let Err(e) = app.agents.set_standalone(enabled) {
+                app.session.echo(e.clone());
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            ui.ctx().request_repaint();
+        }
+        if let Some(problem) = app.agents.status().problem {
+            ui.colored_label(Tokens::get().warn, problem.to_string());
+        }
+    });
+    ui.collapsing(crate::tl!("File access"), |ui| {
+        let mut settings = app.agents.settings().clone();
+        let mut changed = false;
+        grid(ui, "agent_folders", |ui| {
+            for (label, value) in [(crate::tl!("Read folder"), &mut settings.read_root), (crate::tl!("Write folder"), &mut settings.write_root)] {
+                let label = ui.label(label);
+                let id = ui.make_persistent_id(label.id);
+                let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+                let edit = ui
+                    .add(egui::TextEdit::singleline(&mut text).char_limit(4096).desired_width((ui.available_width() - 12.).max(120.)))
+                    .labelled_by(label.id);
+                if edit.lost_focus() {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                    if text != *value {
+                        *value = text;
+                        changed = true;
+                    }
+                } else if edit.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                } else {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                }
+                ui.end_row();
+            }
+        });
+        hint(ui, crate::tl!("The write folder also allows reading. Blank fields use Documents/ArtCraft/Agents/CADCraft."));
+        if changed && let Err(e) = app.agents.set_settings(settings) {
+            app.session.echo(e.clone());
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    });
 }
 
 /// The browser build has no connection for agents.
@@ -643,7 +692,7 @@ fn save_version_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, V
     let current = crate::SaveVersion::parse(&app.ui.save_version).unwrap_or_default();
     let mut version = current;
     let version_combo = egui::ComboBox::from_id_salt("options_save_version").selected_text(version.year()).show_ui(ui, |ui| {
-        for v in crate::SaveVersion::ALL {
+        for v in crate::offered_versions() {
             ui.selectable_value(&mut version, v, v.year());
         }
     });

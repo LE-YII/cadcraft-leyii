@@ -59,6 +59,8 @@ pub mod xrefs;
 
 pub mod blocks_palette;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod archive;
 pub mod clipgrips;
 pub mod dyngrips;
 pub mod dyninput;
@@ -178,6 +180,11 @@ pub struct UiState {
 
 /// A DXF/DWG file version (2000 … 2018).
 pub use cadcraft_engine::cmd::file::Version as SaveVersion;
+
+// Keep legacy versions available to scripts and existing drawings, not in desktop pickers.
+fn offered_versions() -> impl Iterator<Item = SaveVersion> {
+    SaveVersion::ALL.into_iter().filter(|v| *v >= SaveVersion::R2007)
+}
 
 /// The default save format, like AutoCAD's Options > Open and Save > "Save as": the format Save As
 /// suggests for every drawing, an opened DWG or DXF too. Save (QSAVE) of an opened file keeps its file.
@@ -311,6 +318,8 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 pub enum Pick {
     Open,
     Pdf,
+    Raster,
+    DataLink,
     Save(String),
     PlotStyleOpen,
     PlotStyleSave(String),
@@ -388,13 +397,15 @@ pub struct CadApp {
     pub opening: opening::Opening,
     /// The Save As dialog's choices while it is open ([`saveas`]).
     pub saveas: Option<saveas::SaveAsState>,
+    #[cfg(not(target_arch = "wasm32"))]
+    archive: archive::State,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
     control_rx: Option<Receiver<ControlRequest>>,
-    /// Agents in the open window through the ArtCraft Launcher's switch ([`agents`]).
+    /// Local or launcher-managed agents in the open window ([`agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub agents: agents::Agents,
     /// Fresh surface and identity snapshot (see [`capture`]).
@@ -509,6 +520,8 @@ pub struct CadApp {
     pub wblock: wblock::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
+    insert_file: Option<exchange::InsertFile>,
+    image_preview: std::sync::Weak<cadcraft_doc::Drawing>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub updates_rt: updates_ui::Runtime,
@@ -580,6 +593,8 @@ impl CadApp {
             open_error: None,
             opening: opening::Opening::default(),
             saveas: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            archive: archive::State::default(),
             launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
             title_bar: None,
@@ -643,6 +658,8 @@ impl CadApp {
             wblock: wblock::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
+            insert_file: None,
+            image_preview: std::sync::Weak::new(),
             pending_pick: None,
             attdef: attdefdlg::State::default(),
         }
@@ -680,7 +697,7 @@ impl CadApp {
     fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
         let available = match pick {
             Pick::Shx => self.services.pick_shx.is_some(),
-            Pick::Open => self.services.pick_open.is_some(),
+            Pick::Open | Pick::Raster | Pick::DataLink => self.services.pick_open.is_some(),
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
             Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
@@ -716,7 +733,7 @@ impl CadApp {
         }
         let path = match &pick {
             Pick::Shx => self.services.pick_shx.as_ref().and_then(|f| f()),
-            Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
+            Pick::Open | Pick::Raster | Pick::DataLink => self.services.pick_open.as_ref().and_then(|f| f()),
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
             Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),

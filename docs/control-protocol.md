@@ -82,6 +82,9 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `engine.execute` | `{command, params}` | Run any command with JSON parameters. Never opens a dialog. `command` is an alias of this method, with the same parameters and result. |
 | `engine.commands` | | Every command: id, label, menu path, shortcut, aliases, params doc, enabled. |
 | `drawing.inspect` | `{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | Drawing summary (counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words). `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `linetypes: true`, `textStyles: true`, `dimStyles: true`, `blocks: true`, `layouts: true` each add that full list. |
+| `drawing.list` | | Open desktop tabs with titles, paths and active/dirty flags. |
+| `drawing.select` | `{name}` | Activate a unique open title, file name, stem or full path. Returns an opaque `target`. |
+| `drawing.request` | `{target, method, params}` | Check that the selected tab is still active and dispatch the method in the same UI turn. |
 | `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
 | `ui.elements` | `{label?, role?, focused?}` | Observed toolbar, tab, drafting and layer-palette controls from the latest UI frame. Filters match exactly. Each entry has its real egui `id`, label, role, rectangle `[x,y,width,height]`, enabled/visible/selected state and current focus. |
 | `ui.menu.list` / `ui.menu.invoke` | `{command}` | The menu tree; invoke an item like a click (interactive). |
@@ -141,8 +144,8 @@ contents or undo history. `entities` is a command, not a top-level protocol meth
 
 ## The agent server
 
-While the ArtCraft Launcher's switch lets agents use CADCraft, the app runs a second server for them
-on `127.0.0.1` (Options › AI Agents › Control Port; 0 is any free port) and publishes it in
+On fresh standalone profiles unless disabled in Options › AI Agents (or when authorized by the launcher in managed installations),
+the app runs a server on `127.0.0.1` (automatic port by default) and publishes it in
 `agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
 The token is in `agent-control.token` beside it, kept across launches. This server is the shared one
 of the Craft apps (`craft_automation::server`), so it differs from `--control`:
@@ -151,6 +154,8 @@ of the Craft apps (`craft_automation::server`), so it differs from `--control`:
   {"clientNonce": "<hex>"}}` answers with `serverNonce` and `serverProof`, the app's proof that it
   holds the token; the client checks it and sends `{"id": 0, "method": "auth", "params": {"proof":
   "<hex>"}}`. Requests after that carry no `token`.
+  The live MCP bridge sends `ping` with `{"mcp":true}` on this authenticated connection to renew
+  the status indicator. Generic probes do not count as an MCP connection.
 - A request line is at most 1 MiB; a timeout reply says in its `error` whether the request can still
   have run (`timeout: not run` is safe to send again).
 - Every request runs inside the agent folders (`docs/mcp.md`): `app.open`, `app.save`, commands that

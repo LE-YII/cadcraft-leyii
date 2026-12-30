@@ -59,6 +59,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.ui.dialog.as_deref() != Some("archive") {
+        app.archive = crate::archive::State::default();
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {
@@ -70,6 +74,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "dsettings" => dsettings(app, ctx, &mut open),
         "units" => units(app, ctx, &mut open),
         "ucsman" => ucs_settings(app, ctx, &mut open),
+        #[cfg(not(target_arch = "wasm32"))]
+        "archive" => crate::archive::dialog(app, ctx, &mut open),
         "saveas" => crate::saveas::dialog(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
         "imageadjust" => crate::imagedlg::dialog(app, ctx, &mut open),
@@ -85,6 +91,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "about" => about(ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "publish" => crate::exchange::publish_dialog(app, ctx, &mut open),
+        "insertfile" => crate::exchange::insert_dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
         "exportsvg" => crate::exchange::svg_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),

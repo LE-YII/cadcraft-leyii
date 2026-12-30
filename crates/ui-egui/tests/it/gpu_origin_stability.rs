@@ -259,6 +259,42 @@ fn settled_diagonal_has_subpixel_coverage() {
     let _ = step_and_render(&mut h, &rs, 0);
     let frame = step_and_render(&mut h, &rs, 0);
     assert!(frame.draw.partial > 20, "a diagonal should cover some pixels partly");
+    // Cross a tessellation band. Inspect the very first frame, not just the
+    // settled replacement: the worker is still refining the previous mesh.
+    h.state_mut().session.zoom_about(2.1, Vec2::new(5., 2.)).unwrap();
+    let moving = step_and_render(&mut h, &rs, 0);
+    assert!(h.state().canvas.building());
+    assert!(moving.draw.partial > 20, "zooming must not switch to single-sample edges");
+}
+
+#[test]
+fn active_layout_viewport_has_subpixel_coverage() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let id = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-30., -12., 0.), b: Vec3::new(30., 12., 0.) })).unwrap();
+    let vp = Viewport {
+        id: 2,
+        center: Vec3::new(100., 80., 0.),
+        width: 100.,
+        height: 80.,
+        view_center: Vec2::ZERO,
+        view_height: 80.,
+        ..Default::default()
+    };
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "viewport-aa", None);
+    session.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    session.execute("view.set", &json!({"center": [100., 80.], "height": 120.})).unwrap();
+    session.execute("mspace", &json!({})).unwrap();
+    session.set_selection(vec![id]);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let _ = step_and_render(&mut h, &rs, 0);
+    let frame = step_and_render(&mut h, &rs, 0);
+    assert!(frame.draw.partial > 20, "an active viewport should smooth diagonal edges");
 }
 
 #[test]

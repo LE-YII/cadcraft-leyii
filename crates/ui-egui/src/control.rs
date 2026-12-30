@@ -231,6 +231,9 @@ const METHODS: &[(&str, &str, &str)] = &[
         "{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}",
         "Drawing summary; entities and each full list only when asked.",
     ),
+    ("drawing.list", "", "List open desktop drawing tabs without activating them."),
+    ("drawing.select", "{name}", "Activate one open drawing by unique name or full path."),
+    ("drawing.request", "{target, method, params}", "Dispatch only if the selected drawing is still active."),
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
     ("ui.menu.list", "", "The menu tree."),
@@ -299,7 +302,7 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
     })
 }
 
-/// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
+/// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`, `mcpConnected`).
 #[cfg(not(target_arch = "wasm32"))]
 fn agents_json(app: &CadApp) -> Value {
     app.agents.inspect()
@@ -331,11 +334,58 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
     out
 }
 
+// A tab index can be reused after closing a drawing. Scope the document uid to
+// this desktop process and include the path so Save As also requires reselection.
+fn drawing_target(doc: &cadcraft_engine::DocState, epoch: u64) -> Value {
+    json!({"process": std::process::id(), "uid": doc.uid, "path": doc.path, "epoch": epoch})
+}
+
+fn select_drawing(app: &mut CadApp, name: &str) -> Result<Value, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Specify a drawing name or full path from list_drawings".into());
+    }
+    let matches = |candidate: &str| candidate == name || (cfg!(windows) && candidate.eq_ignore_ascii_case(name));
+    let mut found = app.session.docs.iter().enumerate().filter(|(_, doc)| {
+        matches(&doc.title)
+            || doc.path.as_deref().is_some_and(|path| {
+                let file = std::path::Path::new(path);
+                matches(path)
+                    || file.file_name().and_then(|n| n.to_str()).is_some_and(matches)
+                    || file.file_stem().and_then(|n| n.to_str()).is_some_and(matches)
+            })
+    });
+    let Some((index, _)) = found.next() else { return Err(format!("No open drawing matches `{name}`. Check list_drawings.")) };
+    if found.next().is_some() {
+        return Err(format!("Ambiguous drawing `{name}`. Use the full path from list_drawings."));
+    }
+    if app.session.active_command_id().is_some() || app.ui.dialog.is_some() || app.close_prompt().is_some() {
+        return Err("Finish the active command or dialog before selecting a drawing".into());
+    }
+    if app.session.active != index {
+        app.run("document.switch", json!({"index": index}))?;
+    }
+    let doc = app.session.state().map_err(|e| e.to_string())?;
+    Ok(json!({"target": drawing_target(doc, app.session.doc_epoch), "title": doc.title, "path": doc.path, "active": true}))
+}
+
 fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
-    let p = &req.params;
+    // Check and execute on the same UI turn, not two separate network requests.
+    let (method, p) = if req.method == "drawing.request" {
+        let Ok(doc) = app.session.state() else { return err("No active drawing. Use select_drawing again.") };
+        if req.params["target"] != drawing_target(doc, app.session.doc_epoch) {
+            return err("The active drawing changed. Nothing was run. Check list_drawings and use select_drawing again.");
+        }
+        let Some(method) = req.params["method"].as_str() else { return err("missing method") };
+        (method, &req.params["params"])
+    } else {
+        (req.method.as_str(), &req.params)
+    };
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let f = |k: &str| p.get(k).and_then(Value::as_f64);
-    match req.method.as_str() {
+    match method {
+        "drawing.list" => ok(app.session.summary()["documents"].take()),
+        "drawing.select" => wrap(select_drawing(app, s("name").unwrap_or_default())),
         method @ ("engine.execute" | "command" | "app.open" | "app.save") => {
             wrap(common::command_request(method, p).and_then(|(id, params)| app.run(id, params)))
         }
@@ -444,7 +494,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let (Some(x), Some(y)) = (f("x"), f("y")) else { return err("missing x/y") };
             let pos = egui::pos2(x as f32, y as f32);
             app.synthetic.push(egui::Event::PointerMoved(pos));
-            if req.method == "ui.click" {
+            if method == "ui.click" {
                 let button = match s("button") {
                     Some("right") => egui::PointerButton::Secondary,
                     Some("middle") => egui::PointerButton::Middle,

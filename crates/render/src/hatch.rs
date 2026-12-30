@@ -31,6 +31,9 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     // that show apart in any direction are never merged); 0 = full detail.
     let stretch = max_scale(&ctx.xf);
     let px = if stretch > 1e-12 { b.opts.min_dash / 2.0 / stretch } else { 0.0 };
+    // Match the on-screen circle's chord error, including stretched block inserts.
+    // Keep the plot tolerance and the density test independent of screen smoothing.
+    let tol = if b.opts.on_screen && stretch > 1e-12 { b.opts.tolerance * 0.25 / stretch } else { tol };
     let dense = b.opts.fill && reads_solid(ctx.d, h, px);
     let solid = h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some() || dense;
     let (loops, region, coarser) = drawn_region(h, tol, b.opts.coarser_hatches, b.opts.fill && (solid || h.background.is_some()));
@@ -1027,6 +1030,17 @@ mod tests {
             pattern_lines: vec![],
             pixel_size: None,
         }
+    }
+
+    #[test]
+    fn screen_disc_fill_tracks_the_circle_between_vertices() {
+        let mut d = Drawing::new_metric();
+        let h = discs([(0., 0., 136.)], 0);
+        d.add(&cadcraft_doc::Space::Model, Default::default(), cadcraft_doc::EntityKind::Hatch(h)).unwrap();
+        let opts = crate::Options { tolerance: 0.5, on_screen: true, ..Default::default() };
+        let list = crate::build(&d, &cadcraft_doc::Space::Model, &opts);
+        let area: f64 = list.tris.chunks_exact(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
+        assert!((area / (std::f64::consts::PI * 136.0_f64.powi(2)) - 1.).abs() < 0.002);
     }
 
     /// `n` separate discs of radius 3 in rows.

@@ -357,3 +357,54 @@ fn saveas_2007_and_followup_qsave_keep_proxy_objects_and_original() {
     assert_eq!(back.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count(), 3);
     assert_eq!(fs::read(path).unwrap(), original);
 }
+
+/// A mixed, synthetic sheet, separate from the opaque record matrix. Use the
+/// actual host and worker for both the downgrade and the next same-version edit.
+#[test]
+fn saveas_2007_keeps_standard_sheet_after_edit_and_reopen() {
+    install();
+    let dir = TempDir::new("sheet-2007");
+    let original = dir.path_str("design.dwg");
+    let copy = dir.path_str("delivery.dwg");
+    let mut s = Session::new();
+    let lines = s.execute("line", &json!({"points":[[0,0],[40,0],[40,20]]})).unwrap();
+    s.execute("block", &json!({"name":"设备","base":[0,0],"handles":lines["handles"]})).unwrap();
+    s.execute("circle", &json!({"center":[20,10],"radius":3})).unwrap();
+    s.execute("style", &json!({"name":"工程字","font":"simplex.shx","bigFont":"hztxt.shx"})).unwrap();
+    s.execute("text", &json!({"at":[5,8],"text":"设备间","height":3.5})).unwrap();
+    s.execute("dimstyle", &json!({"name":"详图","DIMTXT":3.5,"DIMASZ":2.0})).unwrap();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[40,0],"at":[20,5],"text":"宽 <>"})).unwrap();
+    s.execute("layout.new", &json!({"name":"Sheet","viewport":false})).unwrap();
+    s.execute("layout.set", &json!({"name":"Sheet"})).unwrap();
+    s.execute("mview", &json!({"p1":[10,10],"p2":[110,90]})).unwrap();
+    s.execute("saveas", &json!({"path":original,"version":2018})).unwrap();
+    drop(s);
+    let source = fs::read(&original).unwrap();
+    let mut edit = open(&original, true);
+    edit.execute("saveas", &json!({"path":copy,"version":2007})).unwrap();
+    drop(edit);
+    for pass in 0..2 {
+        assert!(fs::read(&copy).unwrap().starts_with(b"AC1021"));
+        let mut reopened = open(&copy, true);
+        let d = reopened.doc().unwrap();
+        assert_eq!(d.block("设备").unwrap().entities.len(), 2);
+        assert!(d.model.iter().any(|e| matches!(&e.kind,EntityKind::Insert(i) if i.block=="设备")));
+        assert!(d.model.iter().any(|e| matches!(&e.kind,EntityKind::Circle(c) if c.radius==3. && c.center.x==20. && c.center.y==10.)));
+        assert!(d.model.iter().any(|e| matches!(&e.kind,EntityKind::Text(t) if t.value=="设备间" && t.style=="工程字")));
+        let style = d.text_style("工程字").unwrap();
+        assert_eq!((style.font.as_str(), style.big_font.as_str()), ("simplex.shx", "hztxt.shx"));
+        assert!(
+            d.model.iter().any(|e| matches!(&e.kind,EntityKind::Dimension(dm) if dm.style=="详图" && dm.text=="宽 <>" && dm.p14.x-dm.p13.x==40.))
+        );
+        let sheet = d.layouts.iter().find(|l| l.name == "Sheet").unwrap();
+        assert!(sheet.entities.iter().any(|e| matches!(&e.kind,EntityKind::Viewport(v) if v.width==100. && v.height==80.)));
+        if pass == 0 {
+            reopened.execute("layout.set", &json!({"name":"Model"})).unwrap();
+            line(&mut reopened, 26);
+            reopened.execute("qsave", &json!({})).unwrap();
+        } else {
+            assert!(d.model.iter().any(|e| matches!(&e.kind,EntityKind::Line(l) if l.a.y==26. && l.b.y==26.)));
+        }
+    }
+    assert_eq!(fs::read(&original).unwrap(), source);
+}

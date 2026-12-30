@@ -4,43 +4,44 @@ CADCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) ov
 
 ## Start it
 
-The ArtCraft Launcher adds CADCraft to your AI apps: turn on **ArtCraft Launcher › Settings › AI
-agents**. It writes the MCP client entries itself (one `ArtCraft` entry in Claude Desktop, Claude
-Code, Cursor and LM Studio); CADCraft writes no client configuration of its own.
+Open a drawing and ask your local agent to work on it by name. A fresh standalone profile
+accepts authenticated local connections automatically, without a dialog. The **● MCP** indicator
+at the right end of the status bar lights up on the first desktop tool connection, not when the
+app starts listening. The bridge renews it every two seconds; it clears after five seconds without
+a heartbeat. To stop access immediately, turn it off under **Options › AI Agents**. A saved opt-out,
+a legacy settings file without standalone permission, or an unreadable file does not grant access.
+With the suite's `AI-MCP` flag, the ArtCraft Launcher switch still manages consent.
+
+A command-capable agent can start **the CLI beside the running CADCraft executable** with `mcp`
+and speak JSON-RPC over stdio. No port, token or client registration is needed for that workflow.
+A client that only runs registered MCP servers needs the same CLI and argument registered in that
+client. CADCraft does not edit client settings.
 
 ```sh
-# What the launcher's entry runs: the open CADCraft window while the launcher lets agents use it,
-# otherwise a headless drawing session.
-cadcraft-cli mcp
-
-# Never the window: an in-process drawing session.
-cadcraft-cli mcp --headless
+cadcraft-cli mcp             # the desktop; standalone default: fail if unavailable
+cadcraft-cli mcp --headless  # deliberately separate drawing session, never a desktop tab
 ```
 
-The Linux AppImage bundles the CLI: `CADCraft.AppImage cli <args>` runs `cadcraft-cli <args>`, so
-`/path/to/CADCraft.AppImage cli mcp` works wherever `cadcraft-cli mcp` appears here.
+The Linux AppImage bundles the CLI: `CADCraft.AppImage cli <args>` runs `cadcraft-cli <args>`.
 
 ### Agents in the open window
 
-While the launcher's switch names CADCraft (the suite's `AI-MCP` flag is on), the open app serves its
-control channel on `127.0.0.1` for agents and publishes where in `agent-connection.json` in its
-settings folder (`CADCRAFT_CONFIG_DIR`, a portable copy's `CADCraftData`, else `%APPDATA%\CADCraft`,
-`~/Library/Application Support/CADCraft` or `~/.config/cadcraft`), with its token in
-`agent-control.token` beside it (owner-only). When the switch turns off the server stops and the file
-goes, without a restart.
+1. Call `list_drawings` to see the open tabs in the connected window, their paths and the active tab.
+2. Use `select_drawing {"name":"1230示例图.dwg"}` to select an open tab, not `open` to read a second
+   copy from disk. A unique stem also works. For duplicate names, use the exact path from the list.
+3. Verify with `inspect_drawing`, then edit with `execute` or `command_line`. Selection binds this
+   MCP session to that tab. Failed selections block further edits until a successful selection.
+   If the tab changes, closes or is saved under another path, reselect before continuing.
 
-Plain `cadcraft-cli mcp` reads that file before every tool call, so the MCP client's configuration
-holds no port and no token, and CADCraft may open, quit or change port while the client stays
-connected:
+The desktop publishes `agent-connection.json` and an owner-only `agent-control.token` in its
+settings folder (`CADCRAFT_CONFIG_DIR`, portable `CADCraftData`, otherwise the platform settings
+folder). Discovery uses the same settings folder and rechecks it on each call; the client needs no
+port or token. `--config-dir` can explicitly point to that folder. Connections use an authenticated
+challenge on loopback. Disabling access stops the listener and removes the connection record.
 
-- **CADCraft open:** the call goes to its window. The client signs in with a challenge handshake:
-  CADCraft first proves it holds the token, and the token itself never crosses the wire, so a
-  program that took the port of a CADCraft that quit gets nothing.
-- **CADCraft closed, agents allowed:** Options › AI Agents › When CADCraft is closed decides, or
-  `--when-closed launch|headless|error`: open CADCraft and wait for it (up to 45 s), work without a
-  window, or an error saying to open it. A session that went headless stays headless, so the drawing
-  doesn't move under the agent.
-- **Agents not allowed** (switch off, or no `AI-MCP` flag): a headless session, as `mcp` always was.
+Missing authorization is an error, not a new `Drawing1`. For an authorized but closed app,
+`--when-closed error|launch|headless` overrides the standalone default (`error`) or the managed
+profile's choice. An explicitly requested fallback to headless stays headless for the session.
 
 Agent requests in the window are held to the folders of **Options › AI Agents**: files are opened
 only from the read folder (or the write folder) and saved only in the write folder, with the same
@@ -55,7 +56,7 @@ files outside them are refused (`confined`).
 
 Only you change these settings, in the Options dialog: the `options` command has no such keys, and
 the tab refuses changes while an agent's request or input is being handled, so an agent can't widen
-its own folders. The tab also shows whether agents can connect and on which port. With several CADCraft windows on
+its own folders. The standalone tab keeps the optional folder settings under File access. With several CADCraft windows on
 the same settings folder, the first one takes the agents; another takes over when it closes.
 `cadcraft --control PORT` keeps its own server for the whole run; the tab then says the launch
 options manage the connection. A Nightly build takes no agents this way.
@@ -72,7 +73,7 @@ to no folders (#1585).
 ## Confining file access
 
 ```sh
-cadcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
+cadcraft-cli mcp --headless --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
 The two flags, each of which may be repeated to give more folders (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
@@ -160,6 +161,8 @@ sandbox as well if other programs can change these folders.
 | `render {width?, height?, fit?, window?, background?, plot_style?}` | A PNG image of the drawing, or of just the area `window` `[[x0,y0],[x1,y1]]` (one sheet or room of a large drawing; 1600 px wide with the window's shape unless sized). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, e.g. `monochrome.ctb` (every colour black) or `grayscale.ctb`; `"none"` (or `""`) draws every object with its own properties, also in a layout that shows its own plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown value is refused. The result is an image content block (`content[0].type` is `"image"`), not text. |
 | `find_text {contains?, query?, layer?, tag?, block?, layout?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (`contains`, or `query` as an alias; any case; both together only with the same value, else an error), layer, attribute tag or block (wildcards `*` `?` `#`, comma-separated lists; both keep attributes only), a layout (insertion points inside the model area its viewports that are on show, through their twist and clip; layer visibility, such as a layer frozen in a viewport, is not checked), and a window around the insertion points. An attribute's `layer` is the layer it is on (its own, else its definition's unless that is `0`, else the insert's), and the `layer` filter compares that same value, so the rows returned for a layer all report it. Read-only (the `texts` command). |
 | `new_drawing {metric?}`, `open {path}`, `save {path?}`, `cancel` | Files and Escape. `save` to a `.svg`, `.png` or `.pdf` path exports: the drawing keeps its name and unsaved changes. |
+| `list_drawings` | Desktop tabs, titles, paths, dirty and active state. |
+| `select_drawing {name}` | Select and bind to one open desktop tab; refuse ambiguous names. |
 | `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 

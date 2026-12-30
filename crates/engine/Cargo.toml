@@ -34,6 +34,8 @@ libc = "0.2"
 
 # The computer's time zone for vl-file-systime; the web build has no file times, so no clock there.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2"] }
+tempfile = "3"
 chrono = { workspace = true, features = ["clock"] }
 
 [dev-dependencies]

@@ -16,6 +16,8 @@ pub const FILES: &[&str] = &[
     "-xref",
     "aliasedit",
     "appload",
+    #[cfg(not(target_arch = "wasm32"))]
+    "archive",
     "attach",
     "attin",
     "attout",

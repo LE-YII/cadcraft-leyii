@@ -147,15 +147,7 @@ fn subcommand_help_requests() {
                 Empty,
             ),
             case("commands --help", &["commands", "--help"], 0, Line("Print the command catalog as JSON"), Empty),
-            case(
-                "mcp --help",
-                &["mcp", "--help"],
-                0,
-                Line(
-                    "Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless drawing session",
-                ),
-                Empty,
-            ),
+            case("mcp --help", &["mcp", "--help"], 0, Line("Run MCP on stdio for the open CADCraft desktop (automatic local connection)"), Empty),
             case(
                 "perf --help",
                 &["perf", "--help"],
@@ -803,7 +795,7 @@ fn bad_values() {
 #[test]
 fn mcp_headless_with_a_closed_stdin() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cadcraft-cli"))
-        .arg("mcp")
+        .args(["mcp", "--headless"])
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run cadcraft-cli");

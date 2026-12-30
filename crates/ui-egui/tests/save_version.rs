@@ -7,12 +7,26 @@ use cadcraft_engine::doc::Drawing;
 use cadcraft_ui_egui::{CadApp, Services};
 use serde_json::{Value, json};
 
+fn hooks() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        assert!(set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None }));
+        assert!(set_write_as(with_options));
+    });
+}
+
 fn picked() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("cadcraft-ui-save-version-{}.dxf", std::process::id()))
 }
 
 /// A writer that records the version and binary flag it was asked for instead of a drawing.
-fn with_options(_: &Drawing, _: &str, o: &SaveAs) -> Result<Vec<u8>, String> {
+fn with_options(_: &Drawing, path: &str, o: &SaveAs) -> Result<Vec<u8>, String> {
+    // The engine checks a requested DWG version against its output signature.
+    if path.to_ascii_lowercase().ends_with(".dwg")
+        && let Some(version) = o.version
+    {
+        return Ok(version.code().as_bytes().to_vec());
+    }
     Ok(format!("{}|{}", o.version.map(|v| v.year()).unwrap_or("-"), o.binary).into_bytes())
 }
 
@@ -20,8 +34,7 @@ fn with_options(_: &Drawing, _: &str, o: &SaveAs) -> Result<Vec<u8>, String> {
 /// its Save… and by an untitled QSAVE (in the default format), and kept in the preferences.
 #[test]
 fn default_save_version_applies_to_new_drawings_and_persists() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
-    set_write_as(with_options);
+    hooks();
     let services = Services { pick_save: Some(Box::new(|_: &str| Some(picked().to_string_lossy().to_string()))), ..Services::default() };
     let mut app = CadApp::new(Session::new(), services);
     assert_eq!(app.run("ui.saveversion", json!({})).ok(), Some(json!({ "saveVersion": "2018" })), "2018 by default");
@@ -38,7 +51,7 @@ fn default_save_version_applies_to_new_drawings_and_persists() {
     // (#3213) …
     app.run("ui.saveversion", json!({ "version": 2000 })).unwrap();
     let said = app.session.log.last().cloned().unwrap_or_default();
-    assert!(said.starts_with("Save As and Export will write DXF and DWG files as version"), "{said}");
+    assert_eq!(said, "DWG Save and DXF/DWG Save As and Export will use version 2000");
     app.run("ui.saveas", Value::Null).unwrap();
     assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(true));
     assert_eq!(std::fs::read(picked()).unwrap(), b"2000|false");
@@ -83,8 +96,7 @@ fn default_save_version_applies_to_new_drawings_and_persists() {
 /// AutoCAD's Options > Open and Save > "Save as" does; Save keeps the opened file.
 #[test]
 fn default_save_format_applies_to_opened_drawings() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
-    set_write_as(with_options);
+    hooks();
     let dir = std::env::temp_dir().join(format!("cadcraft-ui-save-format-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let suggested = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -119,8 +131,7 @@ fn default_save_format_applies_to_opened_drawings() {
 fn a_deferred_qsave_keeps_the_format_the_picker_requested() {
     use std::{cell::RefCell, rc::Rc};
     type Done = Box<dyn FnOnce(Option<String>) + Send>;
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
-    set_write_as(with_options);
+    hooks();
     let answer: Rc<RefCell<Option<Done>>> = Rc::default();
     let slot = answer.clone();
     let services = Services {
@@ -153,8 +164,7 @@ fn a_deferred_qsave_keeps_the_format_the_picker_requested() {
 /// version nor one a SAVEAS just wrote replaces it (#3213).
 #[test]
 fn save_as_in_the_block_editor_starts_from_the_default_version() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"plain".to_vec()), plot: None });
-    set_write_as(with_options);
+    hooks();
     let mut app = CadApp::new(Session::new(), Services::default());
     let mut drawing = cadcraft_doc::Drawing::new_metric();
     drawing.header.set_str("ACADVER", "AC1015");

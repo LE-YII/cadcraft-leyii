@@ -57,6 +57,13 @@ pub(super) fn prims_of(list: &DisplayList, handles: &[Handle]) -> Vec<usize> {
     list.prims.iter().enumerate().filter(|(_, pr)| set.contains(&pr.handle)).map(|(i, _)| i).collect()
 }
 
+/// Leave one band of curve detail in the installed mesh: at 2x zoom the
+/// previous geometry still has at most half a pixel of nominal chord error.
+/// Dash and hatch density keep their own band, independent of curve quality.
+pub(super) fn curve_tolerance(band: i32) -> f64 {
+    2f64.powi(band) * 0.25
+}
+
 /// Build options for previews at `scale` pixels per drawing unit (opaque).
 pub(super) fn preview_options(scale: f64) -> cadcraft_render::Options {
     cadcraft_render::Options { tolerance: 0.5 / scale, min_dash: 2.0 / scale, ..Default::default() }
@@ -227,7 +234,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     if view_only && app.canvas.job.is_some() {
         return;
     }
-    if view_only && app.canvas.zoom_until.is_some() {
+    // Coalesce only while the installed list covers the screen. Zooming out
+    // past its margin needs newly visible entities even during a wheel burst.
+    if view_only && inside && app.canvas.zoom_until.is_some() {
         app.canvas.refine_pending = true;
         return;
     }
@@ -250,7 +259,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             })
         });
     let mut opts = cadcraft_render::Options {
-        tolerance: 2f64.powi(band(px)) * 0.5,
+        tolerance: curve_tolerance(key.band),
         coarser_hatches: &[],
         // Two pixels at the band's finest zoom: the list serves every zoom in the band, so its
         // level of detail must hold at the finest one.

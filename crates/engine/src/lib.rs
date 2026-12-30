@@ -634,5 +634,9 @@ impl Session {
 mod tests;
 
 #[cfg(test)]
+#[path = "../tests/support/proxy.rs"]
+mod proxy_fixture;
+
+#[cfg(test)]
 #[path = "../tests/support/temp_dir.rs"]
 mod temp_dir;

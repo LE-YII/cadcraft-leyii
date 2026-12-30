@@ -404,6 +404,10 @@
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	显示的图层: {shown} / {total}。当前图层: {layer}
 	Layout	布局
 	Layout Mode	布局模式
+	invalid parameters for `mspace`: no viewport at that point	该位置没有视口，请在视口内双击。
+	Show, move, resize and add the model area of every layout	在模型中查看和调整各布局的显示范围，或框选区域新建布局
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	布局模式：单击范围框选中，单击夹点后再指定新位置。双击范围框打开布局，或在空白处指定两个对角点新建布局。
+	locked	已锁定
 	Layout Areas	布局区域
 	Set Layout Area	设置布局区域
 	Layout list	布局列表
@@ -624,7 +628,7 @@
 	Quit CADCraft	退出 CADCraft
 	Radius	半径
 	Raster Image	光栅图像
-	Raster Image Reference...	光栅图像参照...
+	Raster Image Reference...	插入光栅图片...
 	Raster Images	光栅图像
 	Ray	射线
 	Read-only	只读
@@ -1700,7 +1704,6 @@ menu	View	视图
 	A dimension style with this name already exists.	此标注样式名已存在。
 	A segment is too small for the tile capture precision.	线段过小，无法按当前精度捕获单元。
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	自定义快捷键优先于系统快捷键，更改立即生效并自动保存。
-	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	本机启用 ArtCraft Launcher › 设置 › AI 智能体后，AI 应用可连接已打开的 CADCraft 窗口。启用前以无窗口模式运行。
 	AI apps work with the desktop app; the web version has no connection for them.	AI 应用可连接桌面版，网页版暂不支持。
 	Above	上方
 	Above text	文字上方
@@ -3386,3 +3389,56 @@ menu	View	视图
 	This DWG version would discard proxy objects, visual styles or table style dependencies. Keep the original and save a separate copy.	此 DWG 版本会丢失代理对象、视觉样式或表格样式依赖数据。请保留原图，另存为副本。
 	Skipped proxy objects whose class does not allow this edit.	已跳过不允许此操作的代理对象。
 	The selection includes proxy objects that cannot be erased.	所选对象中包含不允许删除的代理对象。
+	Table data (CSV, TSV, TXT)	表格数据（CSV、TSV、TXT）
+	Create a table in the current space before linking data.	当前空间没有表格，请先创建表格再链接数据。
+	Link the file and refresh the selected table from it.	将使用文件中的数据更新所选表格。
+	Proxy objects of opened drawings	打开图纸时的代理对象
+	Become ordinary objects	转换为普通对象
+	Become blocks	转换为图块
+	Stay as they were read	保留原始对象
+	Specify image width	移动鼠标指定图片宽度或输入宽度
+	Archive...	归档...
+	ZIP archive	ZIP 压缩包
+	Archive drawing	归档图纸
+	Resolve missing, unsupported or conflicting references before archiving:	以下引用缺失、格式不支持或存在同名冲突，请先处理再归档：
+	Create ZIP...	创建归档包...
+	Archive already exists. Choose a new file name.	归档包已存在，请使用其他文件名。
+	Archive created: {path}	归档成功：{path}
+	Archive failed: {error}	归档失败：{error}
+	Save the drawing before archiving.	请先保存图纸，再进行归档。
+	Drawing changed on disk; reopen it before archiving.	磁盘上的图纸已更改，请重新打开后再归档。
+	References changed; review the archive again.	引用已变更，请重新核对归档内容。
+	Plot styles and PC3	打印样式和 PC3 配置
+	System fonts	系统字体
+	Include only fonts you are licensed to share.	请确认您有权分发所选字体。
+	Missing support files (listed in report only):	以下辅助文件未找到，仅记录到归档报告：
+	Another command started while choosing an image. Run IMAGEATTACH again.	选择图片期间启动了其他命令，请重新执行 IMAGEATTACH。
+	The table is no longer in the current editing space. Run DATALINK again.	当前编辑空间已找不到该表格，请重新执行 DATALINK。
+	Drawing changed; review the archive again.	图纸已更改，请重新核对归档内容。
+	Archive cancelled.	已取消归档。
+	Creating ZIP...	正在创建 ZIP 归档包...
+	Checking archive files...	正在核对归档文件...
+	Archive worker stopped.	归档任务意外停止。
+	Data links not included (unselected, missing or unsupported):	未收集的数据链接（未勾选、缺失或不支持）：
+	Support files	附加文件
+	Drawing folder	图纸所在目录
+	Include table data	打包表格数据
+	Main drawing	主图纸
+	Referenced file	引用文件
+	Archive contents	文件清单
+	Files included: {count}	已包含 {count} 个文件
+	Excluded data links: {count}	未打包的数据链接：{count}
+	Files are grouped by type. Only the copies use relative paths. Your drawings stay unchanged.	文件按类型分目录存放，图纸副本改用相对路径，原图不变。
+	The modified copy could not be verified. No ZIP was created.	图纸副本未通过校验，未创建归档包。
+	This drawing version does not support updating reference paths.	当前图纸版本不支持改写引用路径。
+	Pack original files without updating paths	保留原文件打包，不修改引用路径
+	All files go in one folder. You may need to relink them after extraction.	文件将放在同一目录，解压后可能需要手动重新关联。
+	The --control launch option manages this connection.	此连接由启动参数 --control 管理。
+	This window cannot accept local AI connections.	当前窗口无法接收本机 AI 连接。
+	Desktop connection	桌面连接
+	Allow local AI assistants to view and edit open drawings	允许本机 AI 助手查看和编辑已打开的图纸
+	MCP connected	MCP 已连接
+	File access	文件访问权限
+	Read folder	可读取目录
+	Write folder	可写入目录
+	The write folder also allows reading. Blank fields use Documents/ArtCraft/Agents/CADCraft.	可写入目录也允许读取。留空时使用“文档/ArtCraft/Agents/CADCraft”。

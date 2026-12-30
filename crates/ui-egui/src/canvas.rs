@@ -614,10 +614,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
     } else {
         if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx()) {
-            let gpu = app.canvas.gpu.is_some();
+            let target = app.canvas.gpu;
             let clipped = painter.with_clip_rect(f.on_screen.intersect(rect));
-            draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, weights);
-            masked = gpu && f.outline.is_some();
+            draw_vp_content(&mut app.canvas.vp, target, &clipped, &f, &xf_paper, bg, weights);
+            masked = target.is_some() && f.outline.is_some();
         }
         if app.canvas.gpu.is_some() {
             draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, weights);
@@ -1007,16 +1007,15 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             app.session.pending_window = None;
             app.canvas.press = None;
             // A viewport seen from below refuses the click and says why; the active one stays.
-            if app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]})).is_err()
-                && active_viewport.is_some()
-                && app.session.viewport_at(pp).is_none()
-            {
+            if active_viewport.is_some() && app.session.viewport_at(pp).is_none() {
                 let _ = app.run("pspace", serde_json::json!({}));
+            } else {
+                let _ = app.run("mspace", serde_json::json!({"at": [pp.x, pp.y]}));
             }
             app.session.pending_window = None;
             app.canvas.press = None;
-            app.canvas.list = None;
-            return None;
+            // Consume the click, not the paint pass. The list key tracks the split viewport.
+            return Some(false);
         }
     }
     if !app.options.double_click_edit {
@@ -1447,6 +1446,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     };
 
+    // MSPACE/PSPACE keep the paper transform but change the editing transform and clip.
+    // Draw the new state on the double-click frame itself, before any more picks.
+    let (view, xf, active_vp, active_clip) = if dbl_primary
+        && let Ok(st) = app.session.state()
+        && st.space.layout().is_some()
+    {
+        let view = st.view();
+        let xf = Xf { rect, center: view.center, scale: f64::from(rect.height()) / view.height.max(1e-12), twist: view.twist };
+        app.canvas.xf = Some(xf);
+        let active = st.active_viewport();
+        let clip = active.as_ref().and_then(|(h, vp)| cadcraft_render::viewport_clip(&st.doc, *h, vp));
+        (view, xf, active.map(|(_, vp)| vp), clip)
+    } else {
+        (view, xf, active_vp, active_clip)
+    };
+    let scale = xf.scale;
     // Selection cycling's list closes when the prompt, the drawing or the view changes.
     let key: CycleKey = (
         app.session.running.as_ref().map(|r| r.id.clone()),
@@ -1939,7 +1954,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                 opts.view = Some(xf.world_bounds());
                 cadcraft_render::build_entities(&st.doc, ents.iter(), &opts)
             } else {
-                rebuilt_preview(&st.doc, ents.iter(), scale)
+                // IMAGEATTACH owns the decoded pixels until the final click. Never put
+                // tentative images in the active drawing or its persistent display list.
+                let preview = app.image_preview.upgrade().filter(|_| app.session.active_command_id() == Some("imageattach"));
+                rebuilt_preview(preview.as_deref().unwrap_or(&st.doc), ents.iter(), scale)
             };
             draw_list(painter, &xf, &list, bg, Weights::Off);
         }

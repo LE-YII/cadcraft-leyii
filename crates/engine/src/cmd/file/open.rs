@@ -435,14 +435,14 @@ mod saved_views {
 #[cfg(test)]
 mod proxy_objects_import_on_open_tests {
     use super::*;
-    use cadcraft_doc::{Common, Entity, EntityKind, Handle, Line, Space, Unknown};
+    use cadcraft_doc::{Common, Entity, EntityKind, Handle, Line, Space};
     use cadcraft_geom::Vec3;
 
     /// A drawing with one proxy whose picture is a line.
     fn with_proxy() -> Drawing {
         let mut d = Drawing::new_metric();
         let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
-        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let unknown = crate::proxy_fixture::erasable(&mut d, drawn);
         d.add(&Space::Model, Common::default(), EntityKind::Unknown(unknown)).unwrap();
         d
     }
@@ -472,13 +472,25 @@ mod proxy_objects_import_on_open_tests {
     }
 
     #[test]
+    fn unresolved_proxy_is_preserved_even_when_conversion_is_requested() {
+        for mode in [1, 2] {
+            let mut s = Session::new();
+            crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(mode)).unwrap();
+            let mut d = with_proxy();
+            std::sync::Arc::make_mut(&mut d.foreign).complete_class_table = false;
+            let i = install(&mut s, d, "unresolved.dxf");
+            assert_eq!(proxies(&s, i), 1);
+        }
+    }
+
+    #[test]
     fn exploding_the_block_a_proxy_became_keeps_the_proxys_linetype_and_lineweight() {
         use cadcraft_doc::Lineweight;
         let mut d = Drawing::new_metric();
         let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
         drawn.common.linetype = "ByBlock".into();
         drawn.common.lineweight = Lineweight::ByBlock;
-        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let unknown = crate::proxy_fixture::erasable(&mut d, drawn);
         let common = Common { linetype: "DASHED".into(), lineweight: Lineweight::Mm100(50), ..Common::default() };
         d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
         let mut s = Session::new();
@@ -508,7 +520,7 @@ mod proxy_objects_import_on_open_tests {
         drawn.common.linetype = "ByBlock".into();
         drawn.common.lineweight = Lineweight::ByBlock;
         drawn.common.color = cadcraft_doc::color::Color::ByBlock;
-        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let unknown = crate::proxy_fixture::erasable(&mut d, drawn);
         // The proxy itself is ByLayer in everything, on layer A.
         let common = Common { layer: "A".into(), ..Common::default() };
         d.add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
@@ -538,7 +550,7 @@ mod proxy_objects_import_on_open_tests {
         drawn.common.layer = layer.into();
         drawn.common.linetype = "ByBlock".into();
         drawn.common.lineweight = Lineweight::ByBlock;
-        let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+        let unknown = crate::proxy_fixture::erasable(&mut d, drawn);
         d.add(&Space::Model, Common { layer: "A".into(), ..Common::default() }, EntityKind::Unknown(unknown)).unwrap();
         let mut s = Session::new();
         crate::sysvars::set(&mut s, "PROXYOBJECTSIMPORT", &json!(2)).unwrap();

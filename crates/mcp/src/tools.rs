@@ -42,6 +42,8 @@ pub fn tool_definitions(has_ui: bool) -> Value {
         craft_control::agents::folders_tool(),
     ];
     if has_ui {
+        tools.push(json!({"name":"list_drawings", "description":"List the open tabs of the connected desktop, including titles, paths and which is active. Never opens a file.", "inputSchema":{"type":"object","properties":{}}}));
+        tools.push(json!({"name":"select_drawing", "description":"Select and pin an already open desktop drawing by unique file name, stem or full path. Use before editing a named drawing. Ambiguous names fail; use the exact path from list_drawings. Reselect after changing tabs.", "inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}));
         tools.push(json!({"name": "screenshot", "description": "Screenshot the CADCraft window (PNG).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}));
         tools.push(json!({"name": "ui_inspect", "description": "UI state: panels, canvas rect, view, cursor and snap, performance.", "inputSchema": {"type": "object", "properties": {}}}));
         tools.push(json!({"name": "ui_click", "description": "Click in the drawing area at world coordinates (or screen with space:\"screen\"). Right button = Enter.", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "space": {"type": "string"}, "button": {"type": "string"}}, "required": ["x", "y"]}}));
@@ -132,6 +134,8 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Result<Value,
                 (v, _) => v,
             }
         }),
+        "list_drawings" => b.call("drawing.list", json!({})),
+        "select_drawing" => b.call("drawing.select", a),
         "inspect_drawing" => b.call("drawing.inspect", a),
         "query_entities" => b.call("engine.execute", json!({"command": "entities", "params": a})),
         "find_text" => b.call("engine.execute", json!({"command": "texts", "params": a})),

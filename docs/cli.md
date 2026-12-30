@@ -134,7 +134,7 @@ the font's OS/2 cap height, then the height of its "H", then an estimate from th
   before the port.
 - **No variable for `mcp --connect`.** Photocraft's `mcp --bridge` falls back to its
   `*_CONTROL_PORT` variable. Here an exported `CADCRAFT_CONTROL_PORT` would silently switch `mcp`
-  from a headless session to the running app, so `--connect` stays a flag only.
+  from the authorized desktop to a separate control channel, so `--connect` stays a flag only.
 - **The desktop app on Windows** is built without a console, so a usage error in its launch flags
   isn't visible there; the app exits with code 2.
 - **The `string-error` ast-grep rule** covers the CLI code only. The engine's file hooks

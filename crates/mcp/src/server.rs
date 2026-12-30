@@ -20,15 +20,55 @@ y up. Fastest path: command_line with AutoCAD syntax, e.g. `line 0,0 10,0 10,5 c
 `rectang 0,0 4,3`, `offset 1` then pick, `zoom e`. Or execute with JSON (list_commands shows ids and params). \
 Verify with inspect_drawing / query_entities and look with render.";
 
-pub struct Server {
+/// Per MCP client, not per TCP connection: a reconnect must not drop a selected tab.
+struct DesktopTarget {
     backend: Box<dyn Backend>,
+    // None until selection is requested. A failed selection blocks subsequent edits too.
+    selected: Option<Value>,
+}
+
+impl Backend for DesktopTarget {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        match method {
+            "drawing.select" => {
+                self.selected = Some(Value::Null);
+                let reply = self.backend.call(method, params)?;
+                let target = &reply["target"];
+                if !target.is_object() {
+                    return Err("The desktop did not confirm the selected drawing".into());
+                }
+                self.selected = Some(target.clone());
+                Ok(reply)
+            }
+            "drawing.list" | "engine.commands" => self.backend.call(method, params),
+            _ => match &self.selected {
+                None => self.backend.call(method, params),
+                Some(Value::Null) => Err("No drawing selected. Check list_drawings and retry select_drawing.".into()),
+                Some(target) => self.backend.call("drawing.request", json!({"target":target, "method":method, "params":params})),
+            },
+        }
+    }
+
+    fn has_ui(&self) -> bool {
+        self.backend.has_ui()
+    }
+    fn describe(&self) -> String {
+        self.backend.describe()
+    }
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        self.backend.agent_folders()
+    }
+}
+
+pub struct Server {
+    backend: DesktopTarget,
     session: craft_mcp::Session,
 }
 
 impl Server {
     pub fn new(backend: Box<dyn Backend>) -> Self {
         Self {
-            backend,
+            backend: DesktopTarget { backend, selected: None },
             session: craft_mcp::Session::new("cadcraft", env!("CARGO_PKG_VERSION"), craft_mcp::Policy::Compatible)
                 .with_capabilities(json!({"tools": {"listChanged": false}, "resources": {"listChanged": false}}))
                 .unwrap_or_else(|_| craft_mcp::Session::new("cadcraft", env!("CARGO_PKG_VERSION"), craft_mcp::Policy::Compatible))
@@ -36,7 +76,7 @@ impl Server {
         }
     }
     pub fn backend(&mut self) -> &mut dyn Backend {
-        self.backend.as_mut()
+        &mut self.backend
     }
     pub fn is_initialized(&self) -> bool {
         self.session.is_initialized()
@@ -102,7 +142,7 @@ impl Server {
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).ok_or((INVALID_PARAMS, "missing tool `name`".to_string()))?;
                 let args = params.get("arguments").unwrap_or(&Value::Null);
-                call_tool(self.backend.as_mut(), name, args).map_err(|m| (INVALID_PARAMS, m))
+                call_tool(&mut self.backend, name, args).map_err(|m| (INVALID_PARAMS, m))
             }
             "resources/list" => Ok(json!({"resources": [
                 {"uri": "cadcraft://drawing", "name": "Active drawing", "mimeType": "application/json"},

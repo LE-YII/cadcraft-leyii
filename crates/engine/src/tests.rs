@@ -2273,14 +2273,14 @@ fn a_proxy_is_drawn_but_no_selection_takes_it_in() {
 
 /// A drawing with a line at y = 0 and a proxy whose picture is a line at y = 5 on layer `L5`.
 fn proxy_drawing() -> (Session, cadcraft_doc::Handle, cadcraft_doc::Handle) {
-    use cadcraft_doc::{Common, Entity, Handle, Line, Space, Unknown};
+    use cadcraft_doc::{Common, Entity, Handle, Line, Space};
     use cadcraft_geom::Vec3;
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
     let line = s.doc().unwrap().model.last().unwrap().handle;
     let mut drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
     drawn.common.color = cadcraft_doc::color::Color::ByBlock;
-    let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let unknown = crate::proxy_fixture::erasable(s.doc_mut().unwrap(), drawn);
     let common = Common { layer: "0".into(), color: cadcraft_doc::color::Color::Index(4), ..Common::default() };
     let proxy = s.doc_mut().unwrap().add(&Space::Model, common, EntityKind::Unknown(unknown)).unwrap();
     (s, line, proxy)

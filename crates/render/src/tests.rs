@@ -5025,3 +5025,43 @@ fn block_boxes_keep_every_block_one_pick_tests() {
     }
     assert_eq!(kept.bytes() / one, 1);
 }
+
+#[test]
+fn concave_solid_and_trace_preserve_notch_area() {
+    let mut ring = [(0., 0.), (1., 1.), (4., 0.), (0., 4.)].map(|(x, y)| Vec3::new(x, y, 0.));
+    for _ in 0..2 {
+        for _ in 0..4 {
+            let [a, b, c, d] = ring;
+            let solid = cadcraft_doc::Solid { corners: [a, b, d, c] };
+            for kind in [EntityKind::Solid(solid.clone()), EntityKind::Trace(solid)] {
+                let mut drawing = Drawing::new_imperial();
+                drawing.add(&Space::Model, Common::default(), kind).unwrap();
+                let list = build(&drawing, &Space::Model, &Options::default());
+                let area: f64 = list.tris.chunks_exact(3).map(|t| (t[1] - t[0]).cross(t[2] - t[0]).abs() * 0.5).sum();
+                assert_eq!(area, 6.0);
+            }
+            ring.rotate_left(1);
+        }
+        ring.reverse();
+    }
+}
+
+#[test]
+fn solid_beside_round_marker_keeps_the_middle_vertex() {
+    // Three points on a radius-0.5 circle and the arrow tip, in SOLID storage order.
+    let tip = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [(0.353553, 0.353553), (0.461940, 0.191342), (tip, 0.0), (0.5, 0.0)].map(|(x, y)| Vec3::new(x, y, 0.0));
+    let mut drawing = Drawing::new_imperial();
+    drawing.add(&Space::Model, Common::default(), EntityKind::Solid(cadcraft_doc::Solid { corners })).unwrap();
+    let list = build(&drawing, &Space::Model, &Options::default());
+    let covered = |p: Vec2| {
+        list.tris.chunks_exact(3).any(|t| {
+            let sides = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (t[j] - t[i]).cross(p - t[i]));
+            sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+        })
+    };
+    // Probe both sides of the notch, not just the total area of the triangles.
+    assert!(!covered(Vec2::new(0.445, 0.19)));
+    assert!(covered(Vec2::new(0.48, 0.19)));
+    assert!(covered(Vec2::new(0.55, 0.05)));
+}

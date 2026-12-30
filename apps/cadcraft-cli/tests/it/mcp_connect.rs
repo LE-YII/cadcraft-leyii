@@ -14,8 +14,7 @@ fn mcp(args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_cadcraft-cli"))
         .arg("mcp")
         .args(args)
-        // No settings folder: plain `mcp` can't find a window and serves headless, whatever the
-        // ArtCraft Launcher's switch says on this computer.
+        // No settings folder: discovery cannot accidentally reach the developer's window.
         .env("CADCRAFT_CONFIG_DIR", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -49,8 +48,15 @@ fn connect_without_address_fails_before_serving() {
 }
 
 #[test]
-fn no_connect_still_serves_headless() {
+fn no_settings_folder_never_falls_back_to_an_empty_drawing() {
     let out = mcp(&[], &format!("{INIT}\n{CIRCLE}\n"));
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--config-dir"));
+}
+
+#[test]
+fn explicit_headless_still_works() {
+    let out = mcp(&["--headless"], &format!("{INIT}\n{CIRCLE}\n"));
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let r = replies(&out);
     let instructions = r.iter().find(|v| v["id"] == 1).and_then(|v| v["result"]["instructions"].as_str()).unwrap_or_default();

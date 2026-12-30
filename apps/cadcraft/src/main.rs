@@ -254,7 +254,10 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::Raster => vec![(i18n::t("Raster Image"), vec!["png", "jpg", "jpeg", "bmp", "tif", "tiff"])],
+        Pick::DataLink => vec![(i18n::t("Table data (CSV, TSV, TXT)"), vec!["csv", "tsv", "txt"])],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
+        Pick::Save(name) if name.ends_with(".zip") => vec![(i18n::t("ZIP archive"), vec!["zip"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
@@ -427,8 +430,8 @@ fn log_version() -> String {
     format!("{} ({})", reported_version(), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev"))
 }
 
-/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
-/// CADCraft, the agent link serves the control channel for `cadcraft-cli mcp` and publishes
+/// Standalone windows accept local agents by default; managed ones follow the Launcher.
+/// The agent link serves the control channel for `cadcraft-cli mcp` and publishes
 /// `agent-connection.json` in the settings folder (`cadcraft_ui_egui::agents`). `--control` manages
 /// its own server for the whole run instead. A Nightly build is not the app the launcher's switch
 /// names, so it takes no agents this way.
@@ -668,6 +671,17 @@ fn main() -> eframe::Result {
     let forced_x11 = false;
     // Read before the window opens: Use system title bar decides the window's frame.
     let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
+    // Overlap font I/O with GPU initialization. The face caches are shared with the
+    // first frame; a failed spawn simply leaves loading to that frame as before.
+    #[cfg(windows)]
+    {
+        let preference = restored.as_ref().map(|ui| ui.interface_language).unwrap_or_default();
+        let locale = vars.locale.clone();
+        let _ = std::thread::Builder::new().name("ui-fonts".into()).spawn(move || {
+            let locales = locale.map(|s| vec![s]).unwrap_or_else(|| sys_locale::get_locales().collect());
+            cadcraft_ui_egui::theme::warm_desktop_ui(preference.resolve(&locales));
+        });
+    }
     // Where the desktop leaves the window frame to the app (GNOME on Wayland), the framework's title
     // bar carries the window buttons, unless Options ▸ Display ▸ Use system title bar is on.
     let title_bar = cadcraft_ui_egui::title_bar::decide(forced_x11, restored.as_ref().is_some_and(|ui| ui.system_title_bar));
@@ -736,6 +750,18 @@ fn main() -> eframe::Result {
                     app.language(),
                     "CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.",
                 ));
+            }
+            // An owned native dialog follows the CAD window on task switching. Keep the
+            // Windows modal loop on its owner thread, and deliver the result next frame.
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window().cloned() {
+                let ctx = cc.egui_ctx.clone();
+                app.services.start_pick = Some(Box::new(move |pick, done| {
+                    let dialog = file_dialog(&pick).set_parent(&*window);
+                    let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
+                    done(picked.map(|p| p.to_string_lossy().into_owned()));
+                    ctx.request_repaint();
+                }));
             }
             // File dialogs are sheets on macOS: a modal loop inside the event handler crashes the
             // app when the dialog is resized (#1527).

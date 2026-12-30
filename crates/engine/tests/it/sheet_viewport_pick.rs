@@ -7,6 +7,9 @@ use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Layout, Line, Space, Vie
 use cadcraft_engine::{select, snap};
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 
+#[path = "../support/proxy.rs"]
+mod proxy_fixture;
+
 struct Sheet {
     d: Drawing,
     space: Space,
@@ -160,12 +163,12 @@ fn naming_a_layouts_sheet_viewport_by_handle_from_model_space_does_not_select_it
 /// is `Unknown`, the sheet viewport a `Viewport`), so neither changes the other.
 #[test]
 fn erase_on_a_layout_takes_a_drawn_proxy_and_leaves_the_sheet_viewport() {
-    use cadcraft_doc::{Entity, Unknown};
+    use cadcraft_doc::Entity;
     use cadcraft_engine::Input;
     let s0 = sheet();
     let mut d = s0.d;
     let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(10.0, 40.0, 0.0), b: Vec3::new(30.0, 40.0, 0.0) }));
-    let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let unknown = proxy_fixture::erasable(&mut d, drawn);
     let proxy = d.add(&s0.space, Common::default(), EntityKind::Unknown(unknown)).unwrap();
     let mut s = cadcraft_engine::Session::new();
     s.open_drawing(d, "t.dxf", None);

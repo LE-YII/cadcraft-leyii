@@ -1,5 +1,5 @@
-//! Agents in the open window. While the ArtCraft Launcher's switch (Settings › AI agents) lets agents
-//! use CADCraft, the app serves its control channel on loopback for them, with a token kept in its
+//! The desktop agent link follows the launcher when managed, otherwise the local profile.
+//! The app serves its control channel on loopback for them, with a token kept in its
 //! settings folder, and publishes where in `agent-connection.json` beside it; `cadcraft-cli mcp`
 //! reads that file on every tool call. When the switch turns off, the server stops and the file
 //! goes, without a restart. The link, the switch and the Agents page are the framework's
@@ -28,11 +28,13 @@ pub struct Agents {
     link: Option<AgentLink>,
     switch: Option<AgentSwitch>,
     requests: Option<Receiver<craft_automation::ControlRequest>>,
+    /// Last authenticated MCP heartbeat, not a port probe or a generic control request.
+    mcp_seen: Option<Instant>,
     /// `--control` runs a server of its own: the page names the launch options.
     launch_flags: Option<u16>,
     /// Where the agent settings are saved; `None`: nowhere (no settings folder).
     settings_dir: Option<PathBuf>,
-    settings: AgentSettings,
+    preferences: agent_settings::Preferences,
     /// The default agent folder for an empty folder setting, `Documents/ArtCraft/Agents/CADCraft`.
     default_folder: Option<PathBuf>,
     /// What agent requests may read and write, from the settings' folders.
@@ -55,6 +57,7 @@ pub struct Agents {
 
 /// How often a window that waits for another one looks whether that one has closed.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+const MCP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether another running CADCraft window has published the agent connection in `dir`: one this
 /// window must not replace, or closing it would leave that window unreachable.
@@ -70,9 +73,10 @@ impl Default for Agents {
             link: None,
             switch: None,
             requests: None,
+            mcp_seen: None,
             launch_flags: None,
             settings_dir: None,
-            settings: AgentSettings::default(),
+            preferences: agent_settings::Preferences::default(),
             default_folder: None,
             roots: AutomationRoots::none(),
             other_window: false,
@@ -89,12 +93,12 @@ impl Agents {
     /// The link the app runs while `switch` lets agents in, with the agent settings saved in
     /// `settings_dir`.
     pub fn new(link: AgentLink, switch: AgentSwitch, settings_dir: Option<PathBuf>) -> Self {
-        let settings = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
+        let preferences = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
         Agents {
             link: Some(link),
             switch: Some(switch),
             settings_dir,
-            settings,
+            preferences,
             default_folder: craft_control::agents::default_folder("CADCraft"),
             ..Agents::default()
         }
@@ -102,8 +106,8 @@ impl Agents {
 
     /// `cadcraft --control <port>` serves the control channel for the whole run: no agent link.
     pub fn managed_by_launch(port: u16, switch: AgentSwitch, settings_dir: Option<PathBuf>) -> Self {
-        let settings = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
-        Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, settings, ..Agents::default() }
+        let preferences = settings_dir.as_deref().map(agent_settings::load).unwrap_or_default();
+        Agents { switch: Some(switch), launch_flags: Some(port), settings_dir, preferences, ..Agents::default() }
     }
 
     /// [`LOOK_EVERY`] replaced by `every` (tests).
@@ -138,15 +142,23 @@ impl Agents {
         self.switch.as_ref().is_some_and(AgentSwitch::mcp_flag)
     }
 
-    /// Whether the launcher's switch lets agents use CADCraft now.
+    /// Allow one missed heartbeat; an idle listener alone never lights up the status bar.
+    pub fn mcp_connected(&self) -> bool {
+        self.mcp_seen.is_some_and(|at| at.elapsed() < MCP_TIMEOUT) && self.allowed()
+    }
+
+    /// A managed installation still follows its launcher.
     pub fn allowed(&self) -> bool {
-        // CADCraft had no consent of its own before the switch.
-        self.switch.as_ref().is_some_and(|switch| switch.allows(false))
+        self.preferences.settings.allow_agent_control && self.switch.as_ref().is_some_and(|switch| switch.allows(self.preferences.standalone_enabled))
+    }
+
+    pub(crate) fn standalone_available(&self) -> bool {
+        self.link.is_some() && self.settings_dir.is_some() && !self.mcp_flag()
     }
 
     /// The agent settings of Options › AI Agents.
     pub fn settings(&self) -> &AgentSettings {
-        &self.settings
+        &self.preferences.settings
     }
 
     /// Options › AI Agents changed: save the settings for `cadcraft-cli mcp` too. The next
@@ -155,6 +167,22 @@ impl Agents {
     /// queued, `CadApp::agent_input_roots`) it refuses, so an agent can't widen its own folders by
     /// clicking and typing in the tab either.
     pub fn set_settings(&mut self, settings: AgentSettings) -> Result<(), String> {
+        self.save_preferences(agent_settings::Preferences { settings, standalone_enabled: self.preferences.standalone_enabled })
+    }
+
+    pub fn set_standalone(&mut self, enabled: bool) -> Result<(), String> {
+        if !self.standalone_available() {
+            return Err("This window does not manage standalone access".into());
+        }
+        let mut next = self.preferences.clone();
+        next.standalone_enabled = enabled;
+        if enabled {
+            next.settings.allow_agent_control = true;
+        }
+        self.save_preferences(next)
+    }
+
+    fn save_preferences(&mut self, next: agent_settings::Preferences) -> Result<(), String> {
         if self.page_tainted {
             return Err(
                 "An AI agent used the AI Agents settings while they were open, so changes made there aren't saved; close Options, open it again and make the change yourself".to_string(),
@@ -167,10 +195,13 @@ impl Agents {
             );
         }
         let saved = match &self.settings_dir {
-            Some(dir) => agent_settings::save(dir, &settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
+            Some(dir) => agent_settings::save(dir, &next).map_err(|e| format!("couldn't save the agent settings: {e}")),
             None => Err("couldn't save the agent settings: CADCraft has no settings folder".to_string()),
         };
-        self.settings = settings;
+        // Never enable access if persistence failed. Revocation still stops this window.
+        if saved.is_ok() || (self.preferences.standalone_enabled && !next.standalone_enabled) {
+            self.preferences = next;
+        }
         saved
     }
 
@@ -197,6 +228,7 @@ impl Agents {
         let mut v = serde_json::to_value(self.status()).unwrap_or_default();
         v["mcpFlag"] = json!(self.mcp_flag());
         v["allowed"] = json!(self.allowed());
+        v["mcpConnected"] = json!(self.mcp_connected());
         v
     }
 
@@ -205,7 +237,20 @@ impl Agents {
     /// that changed, then hands over the requests its server received as the app's own control
     /// requests. A request whose client already gave up is dropped.
     pub(crate) fn sync(&mut self, ctx: &egui::Context) -> Vec<ControlRequest> {
+        // A different window using the same portable profile may have revoked access
+        // or narrowed the folders. Never re-publish with a stale grant on takeover.
+        if self.standalone_available()
+            && self.preferences.standalone_enabled
+            && self.looked.is_none_or(|at| at.elapsed() >= self.look_every)
+            && let Some(dir) = &self.settings_dir
+        {
+            self.preferences = agent_settings::load(dir);
+        }
         let allowed = self.allowed();
+        if !allowed {
+            self.other_window = false;
+            self.looked = None;
+        }
         let Some(link) = self.link.as_mut() else { return Vec::new() };
         // Before this window starts serving agents: another window that already does keeps the
         // connection, and this one looks again now and then to take over once it has closed.
@@ -220,9 +265,9 @@ impl Agents {
                 return Vec::new();
             }
         }
-        let update = link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
+        let update = link.sync(allowed.then_some(&self.preferences.settings), &WindowHost::of(ctx));
         if update.changed {
-            let folders = self.settings.folders_with(self.default_folder.as_deref());
+            let folders = self.preferences.settings.folders_with(self.default_folder.as_deref());
             let (roots, problem) = agent_settings::roots(folders.read.as_deref(), folders.write.as_deref());
             self.roots = roots;
             if let Some(problem) = problem {
@@ -250,13 +295,25 @@ impl Agents {
             ctx.request_repaint_after(self.look_every.saturating_sub(since));
         }
         if update.stopped {
+            self.mcp_seen = None;
             self.requests = None;
         }
         if let Some(requests) = update.requests {
             self.requests = Some(requests);
         }
         let Some(requests) = &self.requests else { return Vec::new() };
-        requests.try_iter().filter(|req| req.dispatch.start()).map(|req| ControlRequest::with_reply(req.method, req.params, req.reply)).collect()
+        let mut pending = Vec::new();
+        for req in requests.try_iter().filter(|req| req.dispatch.start()) {
+            if req.method == "ping" && req.params.get("mcp") == Some(&Value::Bool(true)) {
+                if req.reply.send(json!({"ok":true,"result":"pong"})).is_ok() {
+                    self.mcp_seen = Some(Instant::now());
+                    ctx.request_repaint_after(MCP_TIMEOUT);
+                }
+            } else {
+                pending.push(ControlRequest::with_reply(req.method, req.params, req.reply));
+            }
+        }
+        pending
     }
 }
 
@@ -302,6 +359,7 @@ mod tests {
         assert_eq!(req.method, "ping");
         req.reply.send(json!({"ok": true, "result": "pong"})).unwrap();
         assert_eq!(client.join().unwrap(), Ok(json!("pong")));
+        assert!(!agents.mcp_connected(), "ordinary probes are not MCP sessions");
 
         agents.switch = Some(AgentSwitch::fixed(true, false));
         agents.sync(&ctx);
@@ -419,10 +477,10 @@ mod tests {
         cadcraft_engine::file_access::confine(Some(&roots), || agents.page_shown(2));
         agents.page_shown(3);
         assert!(agents.set_settings(wider.clone()).is_err(), "a later unconfined pass of the same showing");
-        assert_ne!(agent_settings::load(&dir), wider);
+        assert_ne!(agent_settings::load(&dir).settings, wider);
         agents.page_shown(6);
         agents.set_settings(wider.clone()).unwrap();
-        assert_eq!(agent_settings::load(&dir), wider, "shown afresh by the person");
+        assert_eq!(agent_settings::load(&dir).settings, wider, "shown afresh by the person");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -437,21 +495,37 @@ mod tests {
         let roots = AutomationRoots::none();
         assert!(cadcraft_engine::file_access::confine(Some(&roots), || agents.set_settings(wider.clone())).is_err());
         assert_ne!(agents.settings(), &wider);
-        assert_ne!(agent_settings::load(&dir), wider, "nothing saved");
+        assert_ne!(agent_settings::load(&dir).settings, wider, "nothing saved");
         agents.set_settings(wider.clone()).unwrap();
-        assert_eq!(agent_settings::load(&dir), wider, "the person can");
+        assert_eq!(agent_settings::load(&dir).settings, wider, "the person can");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Without the suite's `AI-MCP` flag CADCraft takes no agents this way: it had no consent of
-    /// its own before the launcher's switch.
+    /// No setup on first use. A person's opt-out survives a restart and cannot be undone by an agent.
     #[test]
-    fn without_the_flag_nothing_listens() {
+    fn standalone_connects_automatically_and_respects_opt_out() {
         let dir = temp("no-flag");
         let mut agents = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, true), Some(dir.clone()));
-        agents.sync(&egui::Context::default());
+        let ctx = egui::Context::default();
+        agents.default_folder = Some(dir.join("files"));
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_some());
+        assert!(!agents.mcp_connected());
+        agents.mcp_seen = Some(Instant::now());
+        assert!(agents.mcp_connected());
+        agents.mcp_seen = Instant::now().checked_sub(MCP_TIMEOUT);
+        assert!(!agents.mcp_connected());
+        agents.set_standalone(false).unwrap();
+        agents.sync(&ctx);
+        assert!(!agent_settings::load(&dir).standalone_enabled);
         assert_eq!(agents.status().port, None);
         assert!(read_connection(&dir).unwrap().is_none());
+        drop(agents);
+        let mut reopened = Agents::new(AgentLink::new(Some(dir.clone()), "CADCraft test"), AgentSwitch::fixed(false, true), Some(dir.clone()));
+        reopened.sync(&ctx);
+        assert_eq!(reopened.status().port, None);
+        let roots = AutomationRoots::none();
+        assert!(cadcraft_engine::file_access::confine(Some(&roots), || reopened.set_standalone(true)).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -480,7 +554,7 @@ mod tests {
         agents.sync(&ctx);
         let roots = agents.roots();
         confine(Some(&roots), || assert!(check_write(other.join("plan.dxf")).is_ok(), "the new write folder applies at once"));
-        assert_eq!(agent_settings::load(&dir), settings);
+        assert_eq!(agent_settings::load(&dir).settings, settings);
         drop(agents);
         let _ = std::fs::remove_dir_all(dir);
     }

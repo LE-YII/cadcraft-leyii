@@ -12,7 +12,7 @@ use crate::{Accept, DocState, Input, Interactive, Prompt, Result, Session, Step}
 
 /// Largest linked file read (bytes).
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_LINK_BYTES: usize = 8 << 20;
+pub(in crate::cmd) const MAX_LINK_BYTES: usize = 8 << 20;
 /// Most files remembered per drawing as linked by the user ([`DocState::chosen_links`]).
 const MAX_CHOSEN_LINKS: usize = 1000;
 

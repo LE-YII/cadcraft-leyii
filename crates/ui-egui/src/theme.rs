@@ -492,6 +492,17 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     stack
 }
 
+/// Prime only shared caches. The actual language and font stack are still chosen on the UI thread.
+#[cfg(windows)]
+pub fn warm_desktop_ui(language: &str) {
+    if language == "zh" {
+        let _ = crate::i18n::framework_chinese();
+    }
+    let _ = can_show(language);
+    let _ = system_ui_font(language);
+    let _ = hebrew_font();
+}
+
 /// Installs the interface font stack for `language` onto `ctx`.
 ///
 /// Uses [`ui_fonts`] for bundled and embedded fallbacks. Scripts missing from the installed stack,

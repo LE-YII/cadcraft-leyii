@@ -26,6 +26,8 @@ pub struct Workspace {
 /// Native first launch only. Keep saved layouts and the shared web defaults independent.
 pub fn desktop_defaults() -> UiState {
     let mut ui = UiState::default();
+    ui.save_format = cadcraft_ui_egui::SaveFormat::Dwg;
+    ui.save_version = "2007".into();
     ui.toolbars = cadcraft_ui_egui::toolbars::Layout::classic();
     ui.show_toolsets = false;
     ui.show_palettes = false;
@@ -268,6 +270,8 @@ mod tests {
         assert!(error.is_none());
         let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::empty(), Default::default());
         app.ui = restored.unwrap_or_else(desktop_defaults);
+        assert_eq!(app.ui.save_format, cadcraft_ui_egui::SaveFormat::Dwg);
+        assert_eq!(app.ui.save_version, "2007");
         app.session.new_drawing(false);
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {

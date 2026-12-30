@@ -51,6 +51,7 @@
 | 文件命令与文档切换 | `engine/src/cmd/file.rs` 负责注册、公共入口、浏览器文件交付和文档生命周期；脚本在 `file/script.rs` |
 | OPEN、后台读取与 RECOVER 来源状态 | `engine/src/cmd/file/open.rs` 的 `DrawingSource`；恢复入口 `engine/src/cmd/audit.rs` |
 | QSAVE、SAVEAS、document.bytes | `engine/src/cmd/file/save.rs`；保存图纸时由 `plotstyle_folder::save_snapshot` 暂存引用表，交付成功才提交；备份策略 `file/backup.rs`，版本及格式丢失提示 `file/loss.rs` |
+| ARCHIVE（桌面） | `engine/src/cmd/file/archive.rs` 与 `archive/{data,rewrite,support}.rs`；`ui-egui/src/archive.rs` 后台核对、打包和取消。省略 `path` 预览，从 `availableDataLinks` 显式勾选 `dataLinks` 后重新预览；创建时回传最终 `files` 和 `snapshot`，核对路径及内容。界面默认按类型整理文件，只改写副本中的引用路径。仅在版本不支持或副本校验失败时，才提供保留原路径打包的选项。 |
 | 原版本 DWG 快速保存 | `engine/src/disk_stamp.rs` 记录实际版本，`save.rs` 拒绝原路径覆盖早于 DWG 2000 的图纸；`engine/src/cmd/file/loss.rs`、`save.rs` 共用版本选择，`dwg2000.rs` 拦截不兼容内容；[子进程回归](../apps/cadcraft-cli/tests/legacy_dwg_save.rs) |
 | 旧版 DWG 丢失警告与受检副本 | `ui-egui/src/save_loss.rs` 提供 DWG 2018 新文件入口；`engine/src/cmd/file/checked_copy.rs` 核对代理与视觉样式并排他创建；真实样图验收见 [分支待办](leyii-backlog.md) |
 | IMPORT、PDFIMPORT、EXPORT | `engine/src/cmd/exchange.rs` 注册，`exchange/{import,export}.rs` 负责命令；与 OPEN 共用 `file/pdf.rs`，与保存共用 `file/save.rs` 的 `encode_output` |
@@ -71,7 +72,7 @@
 | 三端共享文件适配器 | `apps/cadcraft-host/src/lib.rs` + `engine/src/cmd/file/services.rs`；各格式接口和可选回退在 `file/hooks.rs` |
 | 原生启动、文件/窗口服务 | `apps/cadcraft/src/main.rs`、`launch_args.rs`、`apps/cadcraft/build.rs` |
 | 控制接口 | 桌面和无界面共用 `engine/src/control.rs`；桌面入口 `ui-egui/src/control.rs` + `apps/cadcraft/src/control_server.rs` |
-| MCP | `mcp/src/{tools,server,backend,control_token}.rs` |
+| MCP | `mcp/src/{live,tools,server,backend,control_token}.rs`；桌面连接、状态栏绿灯及权限 `ui-egui/src/{agents,chrome,options/dialog}.rs` 和 `engine/src/agent_settings.rs`；`drawing.list/select/request` 见 `ui-egui/src/control.rs` |
 | CLI | `apps/cadcraft-cli/src/args.rs`、`commands.rs` 和各子命令文件 |
 | 浏览器宿主 | `apps/cadcraft-web/src/main.rs`、`host.rs`、`upload.rs`、`download.rs` |
 | 分层/素材/开发工具 | `xtask/src/{layers,assets,main}.rs` |

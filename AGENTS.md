@@ -127,8 +127,13 @@ is justified only for explicitly concurrent independent builds.
   JSON lines with a per-session token. See `docs/control-protocol.md`.
 - Headless: `cargo run -p cadcraft-cli -- commands` or
   `cargo run -p cadcraft-cli -- run --sample --export out.png`.
-- MCP: `cadcraft-cli mcp` (headless) or
-  `cadcraft-cli mcp --connect 127.0.0.1:PORT` (desktop bridge).
+- When asked to draw in an open CADCraft window, use the desktop MCP tools.
+  If not registered, run the sibling `cadcraft-cli mcp` of the running CADCraft
+  executable (Windows: `Get-Process cadcraft | Select-Object Path`), using
+  JSON-RPC over stdio. Do not ask for a port, token or setup on a fresh profile.
+  Use `list_drawings`, then `select_drawing` by unique name/path and verify with
+  `inspect_drawing` before editing in that same session. Stop if ambiguous or
+  disabled. Never substitute `--headless` or reopen a disk copy for a live tab.
 - Use the current shell's native paths/commands; do not assume Unix tools or an
   installed AutoCAD instance on Windows.
 - Update only documentation affected by a change. The architecture and

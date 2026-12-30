@@ -273,7 +273,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             let c = &s.corners;
             let q = [c[0].xy(), c[1].xy(), c[3].xy(), c[2].xy()];
             if b.opts.fill && ctx.d.header.i64("FILLMODE", 1) != 0 {
-                b.tris(ctx, rgb, &[q[0], q[1], q[2], q[0], q[2], q[3]]);
+                b.tris(ctx, rgb, &solid_triangles(q));
             } else {
                 b.polyline(ctx, rgb, lw, &[q[0], q[1], q[2], q[3], q[0]]);
             }
@@ -341,6 +341,17 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
     }
+}
+
+// SOLID and TRACE can be concave. An exterior diagonal gives overlapping
+// triangles with opposite winding. Keep the original split for crossed outlines.
+fn solid_triangles([a, b, c, d]: [Vec2; 4]) -> [Vec2; 6] {
+    let overlaps = |u: Vec2, v: Vec2, p: Vec2, q: Vec2| {
+        let x = (v - u).cross(p - u);
+        let y = (v - u).cross(q - u);
+        (x > 0.0 && y > 0.0) || (x < 0.0 && y < 0.0)
+    };
+    if overlaps(a, c, b, d) && !overlaps(b, d, a, c) { [a, b, d, b, c, d] } else { [a, b, c, a, c, d] }
 }
 
 /// Keep the analytic circle alongside its tessellation when the transform and stroke allow it.

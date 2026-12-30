@@ -754,8 +754,10 @@ pub fn escape(app: &mut CadApp) {
 /// The app's dialogs that close (or cancel what they show) on Esc, each through
 /// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
 fn dialog_takes_escape(name: &str) -> bool {
-    matches!(name, "dsettings" | "hatch" | "wblock" | "preview" | "pdfimport" | "exportsvg" | "stylesmanager" | "plot" | "options")
-        || name.starts_with("options:")
+    matches!(
+        name,
+        "dsettings" | "hatch" | "wblock" | "preview" | "insertfile" | "archive" | "pdfimport" | "exportsvg" | "stylesmanager" | "plot" | "options"
+    ) || name.starts_with("options:")
 }
 
 /// Whether something other than the command line reads an Esc as things are now: a modal, menu
@@ -1261,6 +1263,7 @@ fn history_text(line: &str) -> std::borrow::Cow<'_, str> {
         "Requires Yes or No."
             | "Select boundary edges ..."
             | "Select cutting edges ..."
+            | "invalid parameters for `mspace`: no viewport at that point"
             | "Skipped proxy objects whose class does not allow this edit."
             | "The selection includes proxy objects that cannot be erased."
     ) {
@@ -1847,6 +1850,7 @@ mod autocomplete_tests {
         let mut app = app();
         app.start("move");
         crate::i18n::with_language("zh", || {
+            assert_eq!(history_text("invalid parameters for `mspace`: no viewport at that point"), "该位置没有视口，请在视口内双击。");
             for (id, label) in [("ortho", "正交"), ("polar", "极轴追踪")] {
                 let raw = app.run(id, serde_json::json!({"on": true})).unwrap();
                 let msg = app.session.log.last().unwrap();
